@@ -163,7 +163,8 @@ public final class RtPipeline {
                     .descriptorCount(1).stageFlags(VK_SHADER_STAGE_MISS_BIT_KHR);
             binds.get(WORLD_SKY_VIEW).binding(WORLD_SKY_VIEW)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(1).stageFlags(VK_SHADER_STAGE_MISS_BIT_KHR);
+                    .descriptorCount(1)
+                    .stageFlags(VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_RAYGEN_BIT_KHR);
             binds.get(WORLD_TRANSMITTANCE).binding(WORLD_TRANSMITTANCE)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
@@ -437,7 +438,7 @@ public final class RtPipeline {
         }
     }
 
-    /** Bind the vanilla celestials atlas (sun + moon phases), sampled by world.rmiss for the discs. */
+    /** Bind the reserved celestials-atlas slot; world.rmiss draws procedural discs and does not sample it. */
     public void setSkyAtlas(long imageView, long sampler) {
         writeAtlasBinding(WORLD_CELESTIALS, imageView, sampler);
     }

@@ -1,10 +1,10 @@
-// Ray miss = sky. Two sky-view LUT fetches (sun slice + moon slice) give the whole atmosphere; the disc
-// sprites, the starfield and the night airglow floor are added on top. Everything physical lives in
-// sky.slang, shared verbatim with the LUT bakes, so the sky a ray sees and the sky the LUT holds cannot
-// diverge.
+// Ray miss = sky. Two sky-view LUT fetches (sun slice + moon slice) give the whole atmosphere; the
+// procedural celestial discs, the starfield and the night airglow floor are added on top. Everything
+// physical lives in sky.slang, shared verbatim with the LUT bakes, so the sky a ray sees and the sky the
+// LUT holds cannot diverge.
 //
-// Atmospheric scattering is amortized into the per-frame LUT. Analytic stars, airglow, and textured
-// celestial discs are combined with that physical result here.
+// Atmospheric scattering is amortized into the per-frame LUT. Analytic stars, airglow, and procedural
+// sun/moon discs are combined with that physical result here.
 //
 // Celestial discs are gated by a packed payload flag, which raygen sets per-ray from the path state: true
 // on the primary ray and after every specular/dielectric bounce (so the sun/moon appear in water, glass
@@ -14,21 +14,15 @@
 import world_common;
 import sky;
 import bindings;
+import weather;
 
-// Vanilla celestials atlas (sun + moon-phase sprites), bound by RtComposite. Sampled with an explicit LOD
-// (a miss shader has no derivatives). Keeping the real sprites means a resource pack's sun and moon still
-// show up, which a procedural disc would silently drop.
-// Drawn disc radiance is derived from illuminance and the solid angle the body is actually DRAWN at
-// (L = E / Ω), deliberately not from its true surface luminance. Vanilla's sun quad subtends ~60x the real
-// sun, i.e. ~3900x its solid angle; painting it at the physical 1.6e9 cd/m² would put ~3900x the sun's
-// power into every path that sees it. Specular and dielectric bounces do see it and have already taken the
-// sun through NEE, so that double-count would go from harmless to dominant, with fireflies off every
-// glossy lobe. Deriving from illuminance keeps the drawn body's total power equal to the real one's at
-// whatever size it is drawn, and costs nothing visually: the result still sits ~15 EV over an 18%-grey
-// noon surface, which the ACES 2.0 output transform renders as pure white either way.
+// The vanilla celestials atlas is not sampled: both bodies are procedural discs. The disc radiance is
+// derived from the look package's total illuminance and the solid angle of the same spherical cap NEE
+// samples (L = E / Ω). That keeps the visible body's total power equal to the light on terrain and
+// guarantees that the disc and its specular reflection have the same angular size.
 float3 discRadiance(float illuminance, float halfAngle) {
-    float side = 2.0 * tan(halfAngle);      // the square spans this much on a side, gnomonically
-    return float3(illuminance / max(side * side, 1.0e-8));
+    float solidAngle = max(2.0 * SKY_PI * (1.0 - cos(halfAngle)), 1.0e-12);
+    return float3(illuminance / solidAngle);
 }
 
 // Dave Hoskins' hash13 (https://www.shadertoy.com/view/4djSRW): well-distributed and pattern-free.
@@ -36,6 +30,33 @@ float hash13(float3 p3) {
     p3 = frac(p3 * 0.1031);
     p3 += dot(p3, p3.zyx + 31.32);
     return frac((p3.x + p3.y) * p3.z);
+}
+
+float moonValueNoise(float3 p) {
+    float3 cell = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = hash13(cell + float3(0.0, 0.0, 0.0));
+    float n100 = hash13(cell + float3(1.0, 0.0, 0.0));
+    float n010 = hash13(cell + float3(0.0, 1.0, 0.0));
+    float n110 = hash13(cell + float3(1.0, 1.0, 0.0));
+    float n001 = hash13(cell + float3(0.0, 0.0, 1.0));
+    float n101 = hash13(cell + float3(1.0, 0.0, 1.0));
+    float n011 = hash13(cell + float3(0.0, 1.0, 1.0));
+    float n111 = hash13(cell + float3(1.0, 1.0, 1.0));
+    float x00 = lerp(n000, n100, f.x);
+    float x10 = lerp(n010, n110, f.x);
+    float x01 = lerp(n001, n101, f.x);
+    float x11 = lerp(n011, n111, f.x);
+    return lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z);
+}
+
+// Slight, mean-one maria modulation. Keeping the mean at one lets the visible disc and NEE share the
+// same photometric anchor without a texture-specific correction factor.
+float moonSurfaceAlbedo(float3 normal) {
+    float maria = moonValueNoise(normal * 4.0 + 1.7) * 0.65
+            + moonValueNoise(normal * 11.0 - 3.1) * 0.35;
+    return 1.0 + 0.12 * (maria - 0.5);
 }
 
 // Rotate v about a unit axis by angle (Rodrigues). Used to wheel the starfield about the celestial pole.
@@ -103,6 +124,7 @@ float3 skyDome(float3 dir, SkyState state) {
 void main(inout Payload payload) {
     WorldPush worldPush = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     SkyState state = skyState(worldPush);
+    float3 origin = WorldRayOrigin();
     float3 dir = normalize(WorldRayDirection());
     bool showCelestial = (payload.flags & PAYLOAD_SHOW_CELESTIAL) != 0u;
 
@@ -118,41 +140,55 @@ void main(inout Payload payload) {
     float3 extinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm, dir, 0.0);
     color += stars(dir, state, extinction);
 
+    // A storm dims the clear-sky background and stars. The visible discs are added below with
+    // weatherStormSunScale, the same direct-sun factor terrain NEE uses, so they are not attenuated
+    // by the sky-luminance scale a second time. Cloud and fog ambience is dimmed separately from the
+    // same pushed storm scale, so an overcast storm cannot retain the photometric daylight of a clear sky.
+    color *= weatherStormSkyScale(worldPush);
+
     if (showCelestial) {
+        float stormSunScale = weatherStormSunScale(worldPush);
         float2 local;
-        if (celestialSquareLocal(dir, state.sunDir, state.sunDiscHalfAngle, local)) {
-            // Tint from the body's CENTRE, not from this ray. The drawn quad spans ~33 degrees (vanilla's
-            // size, not the real sun's half degree), so per-ray extinction would redden its lower limb by
-            // several stops relative to its upper one — an accurate answer to a question about a body that
-            // is 60x too large. The centre keeps the sprite one colour, as vanilla draws it.
+        float3 normal;
+        float coneSpread = unpackHalf2(payload.rayCone).y;
+        if (state.sunAngularRadius > 1.0e-6
+                && celestialDiscLocal(dir, state.sunDir, state.sunAngularRadius, local, normal)) {
+            float coverage = celestialDiscCoverage(local, state.sunAngularRadius, coneSpread);
+            float mu = sqrt(max(1.0 - dot(local, local), 0.0));
+            float limb = sunLimbDarkening(mu)
+                    / sunLimbSolidAngleMean(state.sunAngularRadius);
             float3 sunExtinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
-                    state.sunDir, state.sunAngularRadius);
-            float2 uv = lerp(state.sunUv.xy, state.sunUv.zw, local * 0.5 + 0.5);
-            float3 texel = celestialsAtlas.SampleLevel(uv, 0.0).rgb;
-            // Vanilla's sun sprite bakes a soft glow gradient into its texels; scaling that raw to HDR
-            // makes a huge ring around the disc. Raising the texture luminance to a high power keeps only
-            // the bright core and collapses the painted halo to ~0 — the real halo comes from the Mie
-            // in-scatter in the LUT, which is where it belongs.
-            float core = pow(clamp(dot(texel, texel) * 0.45, 0.0, 1.0), 6.0);
-            color += discRadiance(state.sunIlluminance, state.sunDiscHalfAngle) * sunExtinction * core;
+                    dir, 0.0);
+            color += discRadiance(state.sunIlluminance, state.sunAngularRadius)
+                    * limb * coverage * sunExtinction * stormSunScale;
         }
-        if (celestialSquareLocal(dir, state.moonDir, state.moonDiscHalfAngle, local)) {
-            float2 uv = lerp(state.moonUv.xy, state.moonUv.zw, local * 0.5 + 0.5);
-            float3 texel = srgbToLinear(celestialsAtlas.SampleLevel(uv, 0.0).rgb);
+        if (state.moonAngularRadius > 1.0e-6
+                && celestialDiscLocal(dir, state.moonDir, state.moonAngularRadius, local, normal)) {
+            float coverage = celestialDiscCoverage(local, state.moonAngularRadius, coneSpread);
+            float3 phaseLightDir = moonPhaseLightDirection(state.moonDir, state.moonPhaseAngle);
+            float shade = moonPhaseMask(normal, phaseLightDir, state.moonPhaseAngle,
+                    state.moonEarthshine);
+            float maria = moonSurfaceAlbedo(normal);
             float3 moonExtinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
-                    state.moonDir, state.moonAngularRadius);
-            // The phase sprite already carries the lit shape; a contrast ramp suppresses its faint painted
-            // halo while keeping that shape.
-            float shape = smoothstep(0.0, 1.0, min(length(texel), 1.0));
-            color += discRadiance(state.moonIlluminance, state.moonDiscHalfAngle)
-                   * moonExtinction * texel * shape;
+                    dir, 0.0);
+            color += discRadiance(state.moonFullIlluminance, state.moonAngularRadius)
+                    * shade * maria * coverage * moonExtinction * stormSunScale;
         }
         // No separate horizon gate on either body. A set sun or moon goes dark because its extinction is
         // zero below the horizon, matching the NEE visibility test.
     }
 
+    // Volumetric weather is layered camera-to-background: front fog, the near deck, fog between the
+    // decks, the far deck, then fog behind both decks. weatherCompositeSky orders the two decks by
+    // their actual entry distance, so it also behaves correctly when the camera is between the decks.
+    if (weatherCloudsEnabled(worldPush) || weatherFogEnabled(worldPush)) {
+        CelestialLight weatherLight = dominantCelestialLight(state, transmittanceLut);
+        float rayConeSpread = unpackHalf2(payload.rayCone).y;
+        color = weatherCompositeSky(color, origin, dir, worldPush, state, weatherLight, rayConeSpread);
+    }
+
     // The sky goes out in absolute scene units at full fp32 — packSky writes the payload's three surface
-    // words as raw floats rather than halves, which is why the sun disc's ~1e5 cd/m² needs neither a
+    // words as raw floats rather than halves, which is why the small sun disc's high cd/m² needs neither a
     // pre-exposure scale nor a clamp to stay representable. The fp16 ceiling reappears only at world.rgen's
     // outImage store, where the finite-half clamp is applied. packSky also
     // overwrites the normal view, so there is no separate normal clear below.

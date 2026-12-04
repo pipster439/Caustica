@@ -31,14 +31,22 @@ import trace_ser;
 import lighting;
 import sky;
 import bindings;
+import weather;
 
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
 // to colour the NEE sun/moonlight, the miss shader reads it to tint the visible discs and stars.
-public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
-    float3 L = float3(0.0, 0.0, 0.0);
+public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState pathSky,
+                        CelestialLight pathCelestialLight, float3 prefixRadiance,
+                        float prefixTransmittance) {
+    // The primary pass consumes the camera-to-dielectric interface and queues the post-interface
+    // branches. The media in front of that interface is therefore not part of any segment traced here,
+    // so the caller integrates it once and hands in the in-scatter and transmittance. Both Fresnel
+    // branches carry complementary weights, so adding this to each branch reconstructs the single
+    // camera-prefix contribution after the branches are summed.
+    float3 L = seg.throughput * prefixRadiance;
     float3 ro = seg.ro;
     float3 rd = seg.rd;
-    float3 throughput = seg.throughput;
+    float3 throughput = seg.throughput * prefixTransmittance;
     // Pass A is fixed at one sample per pixel. Decorrelate each Pass B resample here so configured SPP
     // produces independent lighting/BSDF paths from the shared terminal continuation.
     uint seed = seg.seed ^ sampleIndex * 2246822519u;
@@ -111,6 +119,18 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         // the ordinary case costs one comparison.
         if (any(medium.current.extinction > 0.0)) {
             throughput *= exp(-medium.current.extinction * payload.hitT);
+        }
+
+        // Volumetric clouds and height fog occupy the air segment that ended at this hit. Miss rays are
+        // deliberately excluded: sky.rmiss has already composited the same media into its result. The
+        // finite-segment form lets a deck between the camera and terrain occlude the surface instead of
+        // only appearing against the sky.
+        if (!medium.current.water
+                && (weatherCloudsEnabled(worldPush) || weatherFogEnabled(worldPush))) {
+            WeatherMediaSample weather = weatherCompositeSegment(
+                    ro, rd, payload.hitT, worldPush, pathSky, pathCelestialLight, rayConeSpread);
+            L += throughput * bt709ToAcesCg(weather.color);
+            throughput *= weather.transmittance;
         }
 
         float3 n = payloadNormal(); // oriented toward the incoming ray by the closest-hit
@@ -202,16 +222,19 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             float3 lightDir = celestialLight.dir;
             float lightHalfAngle = celestialLight.halfAngle;
             if (lightHalfAngle > 0.0) {
-                lightDir = sampleSquare(lightDir, lightHalfAngle, seed);
+                lightDir = sampleCelestialDisc(lightDir, lightHalfAngle, seed);
             }
+            float radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
             // Billboards are effectively two-sided receivers. Bias from the side facing the light; shadow
             // rays exclude particles anyway, but this keeps the origin sane when the light is behind the
             // camera side.
             float signedNdl = dot(n, lightDir);
             float ndl = abs(signedNdl);
-            if (ndl > 0.0) {
+            if (ndl > 0.0 && radianceWeight > 0.0) {
                 float3 shadowOrigin = hitPos + (signedNdl >= 0.0 ? n : -n) * SURF_BIAS;
                 float3 vis = visibility(shadowOrigin, lightDir, 10000.0).transmittance;
+                vis *= weatherCelestialTransmittance(shadowOrigin, lightDir, worldPush);
+                vis *= radianceWeight;
                 if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
                     L += throughput * albedo * INV_PI * celestialLight.illuminance * ndl * vis;
                 }
@@ -275,17 +298,18 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         }
 
         // NEE: direct light from the dominant celestial body (sun by day, moon by night) — Lambert
-        // diffuse + GGX specular, one shadow ray. Jitter the light direction within its square angular
-        // extent (celestialLight.halfAngle) so the shadow ray samples the light's quad — soft penumbrae
-        // over accumulation. The same sampled direction drives ndl, the shadow ray, and the specular
-        // half-vector.
+        // diffuse + GGX specular, one shadow ray. The sample is uniform inside the same spherical cap
+        // world.rmiss draws, so the visible disc and the reflected highlight share one angular size.
+        // celestialRadianceWeight carries the sun's limb darkening and the moon's phase mask; its mean
+        // over the disc is one, so the look package's total irradiance remains the energy anchor.
         float3 lightDir = celestialLight.dir;
         float lightHalfAngle = celestialLight.halfAngle;
         if (lightHalfAngle > 0.0) {
-            lightDir = sampleSquare(lightDir, lightHalfAngle, seed);
+            lightDir = sampleCelestialDisc(lightDir, lightHalfAngle, seed);
         }
+        float radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
         float ndl = max(0.0, dot(n, lightDir));
-        if (ndl > 0.0) {
+        if (ndl > 0.0 && radianceWeight > 0.0) {
             VisibilityResult shadow = visibility(p, lightDir, 10000.0);
             float3 vis = shadow.transmittance;
             // Underwater receiver whose shadow ray crossed a water surface: scale the direct light by
@@ -294,6 +318,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             if (medium.current.water && waterWaves && shadow.waterHitT > 0.0) {
                 vis *= waterCaustic(p + lightDir * shadow.waterHitT, lightDir, shadow.waterHitT);
             }
+            // Cloud shadows belong only to the celestial NEE term. RIS/local emitters are sampled below
+            // with their own visibility and are intentionally unaffected.
+            vis *= weatherCelestialTransmittance(p, lightDir, worldPush);
+            vis *= radianceWeight;
             if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
                 float3 brdf = diffAlb * INV_PI; // Lambertian diffuse (f = albedo/PI)
                 float3 h = normalize(lightDir + v);
@@ -337,6 +365,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
                     visB *= waterCaustic(hitPos + lightDir * shadowBack.waterHitT,
                                          lightDir, shadowBack.waterHitT);
                 }
+                visB *= weatherCelestialTransmittance(hitPos - n * SURF_BIAS, lightDir, worldPush);
+                visB *= radianceWeight;
                 if (max(visB.r, max(visB.g, visB.b)) > 0.0) {
                     float cosT = dot(lightDir, rd);
                     L += throughput * diffAlb * sss * SSS_STRENGTH * hg(cosT, SSS_G) * backNdl * celestialLight.illuminance * visB;
@@ -402,7 +432,9 @@ void main() {
     worldPush = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     // Derive this dispatch's directional light once. The same transmittance LUT drives terrain lighting
     // and the visible sun/moon, keeping atmospheric tint consistent across both consumers.
-    celestialLight = dominantCelestialLight(skyState(worldPush), transmittanceLut);
+    SkyState pathSky = skyState(worldPush);
+    CelestialLight pathCelestialLight = dominantCelestialLight(pathSky, transmittanceLut);
+    celestialLight = pathCelestialLight;
     // The path integral is ACEScg end to end; sky.slang works in linear BT.709, so this is the one seam.
     celestialLight.illuminance = bt709ToAcesCg(celestialLight.illuminance);
     uint2 dispatchIndex = DispatchRaysIndex().xy;
@@ -412,12 +444,42 @@ void main() {
     uint pixelIndex = dispatchIndex.y * dimensions.x + dispatchIndex.x;
     ConstPtr<PackedPathSegment> queue = ConstPtr<PackedPathSegment>(pc.pathQueueAddr);
     float3 frameRadiance = float3(0.0, 0.0, 0.0);
+    float3 prefixRadiance = float3(0.0, 0.0, 0.0);
+    float prefixTransmittance = 1.0;
+    bool prefixComputed = false;
     uint recordIndex = pixelIndex;
     for (uint leaf = 0u; leaf < MAX_PATH_SEGMENTS; ++leaf) {
         PackedPathSegment packed = queue[recordIndex];
         PathSegment segment = unpackPathSegment(packed);
+        // The primary pass queues only the two bounce-1 branches from the first dielectric. Both start
+        // at that interface, so the camera-to-interface prefix is the one segment neither branch traces.
+        // Reconstruct the camera ray from this pixel and composite the weather media over that prefix
+        // once per pixel; deeper bounce records must not receive it again.
+        bool hasPrefix = segment.bounce == 1;
+        if (hasPrefix && !prefixComputed) {
+            prefixComputed = true;
+            if ((worldPush.flags & 1u) == 0u
+                    && (weatherCloudsEnabled(worldPush) || weatherFogEnabled(worldPush))) {
+                float2 size = float2(dimensions);
+                float2 uv = (float2(dispatchIndex) + 0.5) / size;
+                float2 ndc = (uv + worldPush.jitter / size) * 2.0 - 1.0;
+                float3 camOrigin = primaryRayOrigin(ndc);
+                float3 camDir = primaryRayDir(ndc);
+                float prefixDistance = max(dot(segment.ro - camOrigin, camDir), 0.0);
+                if (prefixDistance > 0.0) {
+                    WeatherMediaSample prefix = weatherCompositeSegment(
+                            camOrigin, camDir, prefixDistance, worldPush, pathSky,
+                            pathCelestialLight, segment.rayConeSpread);
+                    prefixRadiance = bt709ToAcesCg(prefix.color);
+                    prefixTransmittance = prefix.transmittance;
+                }
+            }
+        }
         for (uint s = 0u; s < spp; ++s) {
-            frameRadiance += tracePath(segment, uint2(pix), s + leaf * spp);
+            frameRadiance += tracePath(segment, uint2(pix), s + leaf * spp,
+                    pathSky, pathCelestialLight,
+                    hasPrefix ? prefixRadiance : float3(0.0),
+                    hasPrefix ? prefixTransmittance : 1.0);
         }
         if (packed.nextRecord == PATH_NO_NEXT) {
             break;

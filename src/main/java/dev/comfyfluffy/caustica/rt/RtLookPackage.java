@@ -26,7 +26,7 @@ public record RtLookPackage(
         Bloom bloom,
         Lighting lighting,
         Sky sky) {
-    public static final int SCHEMA_VERSION = 4;
+    public static final int SCHEMA_VERSION = 5;
     /** Mirrors RtBloomPipeline.MAX_LEVELS; validated here so a bad package fails at load, not at resize. */
     private static final int MAX_BLOOM_LEVELS = 8;
     public static final String DEFAULT_ID = "default";
@@ -113,23 +113,17 @@ public record RtLookPackage(
                 requiredFinite(skyJson, "sunNoonSouthTiltDegrees"),
                 nonNegative(skyJson, "sunAngularRadiusDegrees", jsonResource, "sky"),
                 nonNegative(skyJson, "moonAngularRadiusDegrees", jsonResource, "sky"),
-                positive(skyJson, "sunDiscHalfAngleDegrees", jsonResource, "sky"),
-                positive(skyJson, "moonDiscHalfAngleDegrees", jsonResource, "sky"),
                 nonNegative(skyJson, "groundAlbedo", jsonResource, "sky"),
                 nonNegative(skyJson, "horizonSoftenDegrees", jsonResource, "sky"));
         requireRange(sky.sunNoonSouthTiltDegrees(), -89.0f, 89.0f,
                 jsonResource, "sky.sunNoonSouthTiltDegrees");
-        // The NEE radius only jitters the shadow ray, so it sets penumbra softness; the disc half-angle is
-        // how large the body is DRAWN, matching vanilla's quads (which are ~60x the real sun). Both are
-        // angles on the sky, so both stay well inside a quarter turn.
+        // One angular radius per body drives the visible procedural disc, its NEE footprint and the
+        // atmospheric planet-shadow softness. Keeping it single-sourced is what makes a reflected
+        // sun/moon highlight the same size and shape as the disc in the sky.
         requireRange(sky.sunAngularRadiusDegrees(), 0.0f, 20.0f,
                 jsonResource, "sky.sunAngularRadiusDegrees");
         requireRange(sky.moonAngularRadiusDegrees(), 0.0f, 20.0f,
                 jsonResource, "sky.moonAngularRadiusDegrees");
-        requireRange(sky.sunDiscHalfAngleDegrees(), 0.0f, 45.0f,
-                jsonResource, "sky.sunDiscHalfAngleDegrees");
-        requireRange(sky.moonDiscHalfAngleDegrees(), 0.0f, 45.0f,
-                jsonResource, "sky.moonDiscHalfAngleDegrees");
         requireRange(sky.groundAlbedo(), 0.0f, 1.0f, jsonResource, "sky.groundAlbedo");
         // Beyond a quarter turn the fade would still be running at the nadir, leaving the lower hemisphere
         // with no settled colour at all.
@@ -283,10 +277,8 @@ public record RtLookPackage(
             float blockEmissionLuminanceCdM2,
             float nightAirglowLuminanceCdM2,
             float starLuminanceCdM2,
+            /** Unlit-side radiance as a fraction of the full-moon radiance. */
             float moonPhaseFixedFraction) {
-        public float moonPhaseFraction() {
-            return 1.0f - moonPhaseFixedFraction;
-        }
     }
 
     /**
@@ -296,12 +288,10 @@ public record RtLookPackage(
      */
     public record Sky(
             float sunNoonSouthTiltDegrees,
-            /** Half-angle the NEE shadow ray samples about the body: sets penumbra softness only. */
+            /** Visible and NEE half-angle of the sun's procedural disc. */
             float sunAngularRadiusDegrees,
+            /** Visible and NEE half-angle of the moon's procedural disc. */
             float moonAngularRadiusDegrees,
-            /** Half-angle the body is DRAWN at, matching vanilla's quads: atan(0.30) and atan(0.20). */
-            float sunDiscHalfAngleDegrees,
-            float moonDiscHalfAngleDegrees,
             float groundAlbedo,
             /**
              * Dip over which the atmosphere's ground fades in below the horizon. The surface is a real

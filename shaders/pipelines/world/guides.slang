@@ -10,6 +10,7 @@ import world_core;
 import bindings;
 import math;
 import medium;
+import sky;
 import water;
 import trace;
 
@@ -22,6 +23,7 @@ public static bool gv_emissive = false;
 public static float gv_rough = 0.0;
 public static float3 gv_hitCamRel = float3(0.0, 0.0, 0.0);       // primary-surface hit position relative to the current camera
 public static bool gv_motionUseRefracted = false; // true when the MV tracks the refracted hit (its own reprojection delta)
+public static bool gv_isSky = false;              // the primary ray missed: motion is angular, not a world-space hit
 // World-space displacement of the motion-guide surface since the previous frame (0 for static
 // terrain/sky, an entity's per-vertex/object motion for a dynamic hit).
 public static float3 gv_motionObjDisp = float3(0.0, 0.0, 0.0);
@@ -150,6 +152,7 @@ public void setTransmissionGuide(float3 hitCamRel, float3 motionPrev, float3 nor
     gv_hitCamRel = hitCamRel;
     gv_motionObjDisp = motionPrev;
     gv_motionUseRefracted = true;
+    gv_isSky = false;
     gv_normal = normal;
     gv_rough = roughness;
     gv_albedo = diffuseAlbedo;
@@ -232,6 +235,46 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
     }
 }
 
+// Celestial angles wrap at 2*pi. The shortest signed delta is the only one that can describe a
+// continuous frame-to-frame motion; a raw subtraction would turn a midnight wrap into a full-orbit
+// jump and poison the sky motion vector.
+float wrapSkyAngleDelta(float current, float previous) {
+    const float TWO_PI = 6.28318530718;
+    float delta = current - previous;
+    return delta - round(delta / TWO_PI) * TWO_PI;
+}
+
+// Rotate a sky direction by the same axis convention as sky.celestialDirection()/stars(). The
+// current direction is R(axis, angle) applied to the body's fixed base direction, so the same
+// feature one frame ago was at R(axis, -delta) times the current direction.
+float3 rotateSkyDirection(float3 dir, float3 axis, float angle) {
+    float c = cos(angle);
+    float s = sin(angle);
+    return dir * c + cross(axis, dir) * s + axis * dot(axis, dir) * (1.0 - c);
+}
+
+/**
+ * Previous-frame direction of the same sky feature at the current ray direction. Stars use the
+ * star rotation; a ray inside a sun or moon disc uses that body's angle, which is exact even if a
+ * datapack drives the three tracks at different rates. The atmosphere/cloud background falls back
+ * to the star rotation because it is the celestial track shared by the procedural sky.
+ */
+float3 previousSkyDirection(float3 dir) {
+    SkyState state = skyState(worldPush);
+    float3 axis = celestialAxis(state.noonTilt);
+    float delta = wrapSkyAngleDelta(worldPush.celestial.z, worldPush.skyPrev.z);
+    float2 local;
+    float3 normal;
+    if (state.sunAngularRadius > 1.0e-6
+            && celestialDiscLocal(dir, state.sunDir, state.sunAngularRadius, local, normal)) {
+        delta = wrapSkyAngleDelta(worldPush.celestial.x, worldPush.skyPrev.x);
+    } else if (state.moonAngularRadius > 1.0e-6
+            && celestialDiscLocal(dir, state.moonDir, state.moonAngularRadius, local, normal)) {
+        delta = wrapSkyAngleDelta(worldPush.celestial.y, worldPush.skyPrev.y);
+    }
+    return rotateSkyDirection(dir, axis, -delta);
+}
+
 // Resolve the captured gv_* guide state into the DLSS-RR guide images after Pass A queues continuations.
 public void writeGuides(int2 pix, float3 primaryDir, float2 jndc, float2 size, float primaryConeSpread) {
     // Reflection remains owned by the foreground interface even when a dielectric replaced the ordinary
@@ -253,25 +296,37 @@ public void writeGuides(int2 pix, float3 primaryDir, float2 jndc, float2 size, f
     // what DLSS expects with MVJittered unset. Scaled from NDC into render-pixel space.
     // For a dynamic surface, previous-frame position is the current point minus its world-space
     // displacement; subtracting gv_motionObjDisp de-cameras the MV.
-    float4 prevClip = mul(worldPush.prevViewProj,
-            float4(gv_hitCamRel + worldPush.camDelta - gv_motionObjDisp, 1.0));
-    float2 curNdc = jndc; // primary hit's current screen position is exactly the jittered ray ndc
-    // Transmitted content is its own feature: compare its previous and current projections rather than
-    // subtracting the primary interface's jittered NDC.
-    float4 curClipMotion = gv_motionUseRefracted
-            ? mul(worldPush.curViewProj, float4(gv_hitCamRel, 1.0))
-            : float4(0.0, 0.0, 0.0, 1.0); // unused; keeps the guard below uniform
-    // Guard both perspective divides the way the depth above does. A guide point can land behind either
-    // camera — most easily a transmitted destination seen at a grazing angle, or one that leaves the
-    // frustum as the camera turns — and w at or below zero turns the divide into an arbitrarily large
-    // vector that DLSS-RR reprojects with. No valid previous position exists in that case, so report no
-    // motion and let RR fall back instead of handing it garbage.
     float2 motion;
-    if (prevClip.w > 0.0 && (!gv_motionUseRefracted || curClipMotion.w > 0.0)) {
-        if (gv_motionUseRefracted) curNdc = curClipMotion.xy / curClipMotion.w;
-        motion = (prevClip.xy / prevClip.w - curNdc) * 0.5 * size;
+    if (gv_isSky) {
+        // Sky is at infinity: its reprojection is the same celestial direction under the previous
+        // camera, with the time-of-day rotation removed. Without this, a stationary camera reports
+        // zero motion while the sun/moon/starfield keeps moving, so RR accumulates a stale sky.
+        float3 previousDir = previousSkyDirection(primaryDir);
+        float4 prevClip = mul(worldPush.prevViewProj,
+                float4(previousDir * 1.0e6 + worldPush.camDelta, 1.0));
+        motion = prevClip.w > 0.0
+                ? (prevClip.xy / prevClip.w - jndc) * 0.5 * size
+                : float2(0.0);
     } else {
-        motion = float2(0.0, 0.0);
+        float4 prevClip = mul(worldPush.prevViewProj,
+                float4(gv_hitCamRel + worldPush.camDelta - gv_motionObjDisp, 1.0));
+        float2 curNdc = jndc; // primary hit's current screen position is exactly the jittered ray ndc
+        // Transmitted content is its own feature: compare its previous and current projections rather than
+        // subtracting the primary interface's jittered NDC.
+        float4 curClipMotion = gv_motionUseRefracted
+                ? mul(worldPush.curViewProj, float4(gv_hitCamRel, 1.0))
+                : float4(0.0, 0.0, 0.0, 1.0); // unused; keeps the guard below uniform
+        // Guard both perspective divides the way the depth above does. A guide point can land behind either
+        // camera — most easily a transmitted destination seen at a grazing angle, or one that leaves the
+        // frustum as the camera turns — and w at or below zero turns the divide into an arbitrarily large
+        // vector that DLSS-RR reprojects with. No valid previous position exists in that case, so report no
+        // motion and let RR fall back instead of handing it garbage.
+        if (prevClip.w > 0.0 && (!gv_motionUseRefracted || curClipMotion.w > 0.0)) {
+            if (gv_motionUseRefracted) curNdc = curClipMotion.xy / curClipMotion.w;
+            motion = (prevClip.xy / prevClip.w - curNdc) * 0.5 * size;
+        } else {
+            motion = float2(0.0, 0.0);
+        }
     }
 
     // Guide buffers: first-hit or coherently replaced attributes consumed by the denoiser/DLSS-RR.

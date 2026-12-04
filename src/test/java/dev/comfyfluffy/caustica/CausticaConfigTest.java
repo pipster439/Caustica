@@ -1,8 +1,15 @@
 package dev.comfyfluffy.caustica;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class CausticaConfigTest {
     @Test
@@ -18,5 +25,189 @@ final class CausticaConfigTest {
         } finally {
             setting.set(previous);
         }
+    }
+
+    @Test
+    void malformedConfigLoadFailsWithoutChangingTheFile(@TempDir Path tempDir) throws IOException {
+        Path path = tempDir.resolve("caustica.toml");
+        String malformed = "[weather\nmanual-rain = 0.4\n";
+        Files.writeString(path, malformed);
+
+        CausticaConfig.LoadedFile loaded = CausticaConfig.loadFile(path);
+        try {
+            assertTrue(loaded.existed());
+            assertFalse(loaded.loaded());
+            assertEquals(malformed, Files.readString(path));
+            assertTrue(loaded.config().valueMap().isEmpty());
+        } finally {
+            loaded.config().close();
+        }
+    }
+
+    @Test
+    void wrongTomlValueTypesDoNotThrowAndMarkTheSnapshot(@TempDir Path tempDir) throws IOException {
+        CausticaConfig.ensureRegistered();
+        Path path = tempDir.resolve("caustica.toml");
+        String wrongTypes = """
+                [weather]
+                manual-rain = "0.5"
+                mode = 5
+
+                [clouds]
+                enabled = 1
+                """;
+        Files.writeString(path, wrongTypes);
+
+        CausticaConfig.LoadedFile loaded = CausticaConfig.loadFile(path);
+        try {
+            assertTrue(loaded.loaded());
+            assertDoesNotThrow(() -> CausticaConfig.Rt.Weather.MANUAL_RAIN.resolveFrom(loaded.config()));
+            assertDoesNotThrow(() -> CausticaConfig.Rt.Weather.MODE.resolveFrom(loaded.config()));
+            assertDoesNotThrow(() -> CausticaConfig.Rt.Weather.CLOUDS_ENABLED.resolveFrom(loaded.config()));
+            assertDoesNotThrow(() -> {
+                for (CausticaConfig.RuntimeSetting<?> setting : CausticaConfig.settings()) {
+                    setting.resolveFrom(loaded.config());
+                }
+            });
+            assertTrue(CausticaConfig.hasTypeError(loaded.config()));
+            assertEquals(wrongTypes, Files.readString(path));
+        } finally {
+            loaded.config().close();
+        }
+    }
+
+    @Test
+    void scalarWhereTableExpectedIsMarkedAsATypeError(@TempDir Path tempDir) throws IOException {
+        CausticaConfig.ensureRegistered();
+        Path path = tempDir.resolve("caustica.toml");
+        String wrongTable = "clouds = 5\n";
+        Files.writeString(path, wrongTable);
+
+        CausticaConfig.LoadedFile loaded = CausticaConfig.loadFile(path);
+        try {
+            assertTrue(loaded.loaded());
+            assertDoesNotThrow(() -> {
+                for (CausticaConfig.RuntimeSetting<?> setting : CausticaConfig.settings()) {
+                    setting.resolveFrom(loaded.config());
+                }
+            });
+            assertTrue(CausticaConfig.hasTypeError(loaded.config()));
+            assertEquals(wrongTable, Files.readString(path));
+        } finally {
+            loaded.config().close();
+        }
+    }
+
+    @Test
+    void validNestedTablesAreNotMarkedAsTypeErrors(@TempDir Path tempDir) throws IOException {
+        CausticaConfig.ensureRegistered();
+        Path path = tempDir.resolve("caustica.toml");
+        String valid = """
+                [clouds]
+                coverage = 0.5
+
+                [clouds.high]
+                enabled = true
+                """;
+        Files.writeString(path, valid);
+
+        CausticaConfig.LoadedFile loaded = CausticaConfig.loadFile(path);
+        try {
+            assertDoesNotThrow(() -> {
+                for (CausticaConfig.RuntimeSetting<?> setting : CausticaConfig.settings()) {
+                    setting.resolveFrom(loaded.config());
+                }
+            });
+            assertFalse(CausticaConfig.hasTypeError(loaded.config()));
+            assertEquals(valid, Files.readString(path));
+        } finally {
+            loaded.config().close();
+        }
+    }
+
+    @Test
+    void systemPropertyOverrideDoesNotHideAFileTypeError(@TempDir Path tempDir) throws IOException {
+        CausticaConfig.ensureRegistered();
+        Path path = tempDir.resolve("caustica.toml");
+        Files.writeString(path, "[clouds]\ncoverage = \"0.5\"\n");
+
+        CausticaConfig.LoadedFile loaded = CausticaConfig.loadFile(path);
+        String propertyKey = CausticaConfig.Rt.Weather.CLOUD_COVERAGE.key();
+        String previousProperty = System.getProperty(propertyKey);
+        try {
+            System.setProperty(propertyKey, "0.2");
+            assertEquals(0.2f,
+                    CausticaConfig.Rt.Weather.CLOUD_COVERAGE.resolveFrom(loaded.config()), 0.0f);
+            assertTrue(CausticaConfig.hasTypeError(loaded.config()));
+        } finally {
+            if (previousProperty == null) {
+                System.clearProperty(propertyKey);
+            } else {
+                System.setProperty(propertyKey, previousProperty);
+            }
+            loaded.config().close();
+        }
+    }
+
+    @Test
+    void reloadRejectsWrongTomlValueTypesWithoutChangingLiveValues(@TempDir Path tempDir) throws IOException {
+        CausticaConfig.ensureRegistered();
+        Path path = tempDir.resolve("caustica.toml");
+        String wrongTypes = """
+                [weather]
+                manual-rain = "0.5"
+                mode = 5
+
+                [clouds]
+                enabled = 1
+                """;
+        Files.writeString(path, wrongTypes);
+
+        CausticaConfig.FloatSetting coverage = CausticaConfig.Rt.Weather.CLOUD_COVERAGE;
+        CausticaConfig.StringSetting mode = CausticaConfig.Rt.Weather.MODE;
+        float previousCoverage = coverage.value();
+        String previousMode = mode.get();
+        try {
+            CausticaConfig.resetLoadFailureForTests();
+            coverage.set(0.37f);
+            mode.set("manual");
+
+            assertFalse(CausticaConfig.reload(path));
+            assertEquals(0.37f, coverage.value());
+            assertEquals("manual", mode.get());
+            assertTrue(CausticaConfig.hasLoadFailure());
+            assertEquals(wrongTypes, Files.readString(path));
+        } finally {
+            coverage.set(previousCoverage);
+            mode.set(previousMode);
+            CausticaConfig.resetLoadFailureForTests();
+        }
+    }
+
+    @Test
+    void missingConfigLoadsEmptyAndIsEligibleForDefaultCreation(@TempDir Path tempDir) {
+        Path path = tempDir.resolve("caustica.toml");
+
+        CausticaConfig.LoadedFile loaded = CausticaConfig.loadFile(path);
+        try {
+            assertFalse(loaded.existed());
+            assertTrue(loaded.loaded());
+            assertTrue(Files.exists(path));
+            assertTrue(loaded.config().valueMap().isEmpty());
+        } finally {
+            loaded.config().close();
+        }
+    }
+
+    @Test
+    void ensureRegisteredIncludesTheStandaloneSettingsHolders() {
+        CausticaConfig.ensureRegistered();
+
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.ris-candidates")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("overlay.block-outline.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("diagnostics.heavy-crash-diagnostics")));
     }
 }

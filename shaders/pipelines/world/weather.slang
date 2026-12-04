@@ -1,0 +1,982 @@
+// Volumetric weather for the ray-traced world: two independently configured cloud decks plus a
+// height-falloff aerosol layer. All radiance produced here is linear BT.709, matching the sky module;
+// sky.rmiss converts the assembled sky once at the payload seam, and indirect.rgen converts fog
+// in-scatter once at the ACEScg transport seam.
+//
+// Layer heights are camera-relative, while traced positions and ray origins are rebased by an integer
+// terrain origin. Cloud noise reconstructs the camera's world XZ and wraps it to a 4096-block periodic
+// domain, so a terrain rebase changes only the integer multiple folded away by the noise lattice.
+module weather;
+
+import world_common;
+import sky;
+import bindings;
+
+public static const uint WEATHER_FLAG_CLOUDS = 1u << 8u;
+public static const uint WEATHER_FLAG_FOG = 1u << 9u;
+public static const uint WEATHER_FLAG_SNOW = 1u << 10u;
+
+public static const int WEATHER_CLOUD_MAX_STEPS = 64;
+public static const int WEATHER_CLOUD_LIGHT_MAX_STEPS = 8;
+public static const int WEATHER_FOG_STEPS = 6;
+public static const float WEATHER_PI = 3.14159265359;
+public static const float WEATHER_INV_PI = 0.31830988618;
+public static const float WEATHER_LOW_CLOUD_EXTINCTION = 0.11;
+public static const float WEATHER_HIGH_CLOUD_EXTINCTION = 0.065;
+
+public static const float WEATHER_WORLD_PERIOD_BLOCKS = 4096.0;
+public static const float WEATHER_CLOUD_BASE_CELL_BLOCKS = 128.0;
+
+// 32x32 void-and-cluster blue-noise ranks, quantised to bytes and packed four ranks per uint. The
+// tile is sampled modulo 32 in screen space and offset by a per-frame golden-ratio rotation, so the
+// cloud and light marches get a low-discrepancy temporal sequence without another descriptor.
+static const uint WEATHER_BLUE_NOISE_32[256] = {
+    0xD205745Eu, 0x43BE8E33u, 0xD0EE60FDu, 0x9FFAB77Bu, 0x7E62D114u, 0x3CCB31ADu,
+    0x622FD896u, 0x803593F8u, 0x833EE3B9u, 0xE2119EE9u, 0x4C219880u, 0x1E576692u,
+    0x22EBB36Fu, 0xE75574D9u, 0xCE70FCB7u, 0x47D40B42u, 0x56A8961Du, 0x2C6948FFu,
+    0xAE17D7B3u, 0xBFF1DA0Du, 0x488F0B40u, 0x12879D03u, 0xBF904B1Eu, 0xFDA15A23u,
+    0x29D70F6Au, 0x00CF78B6u, 0x86703D55u, 0x8BA73929u, 0x5AA430E6u, 0x6AC22BF5u,
+    0xAC067FA9u, 0xC98975F4u, 0x618AF533u, 0x8921EFC5u, 0x5DEBA2C2u, 0x5177F8C9u,
+    0x6CDD7DC7u, 0xE441B0CEu, 0xD95F38D2u, 0x4EB6E72Cu, 0x07437BABu, 0x65AA9339u,
+    0xBA0A31DFu, 0x24039A47u, 0x19BA0E63u, 0x10518119u, 0x50FEA029u, 0xDD013E99u,
+    0xA1EABF57u, 0x461354D4u, 0x1C8E74FAu, 0xD3B468DCu, 0x3D9A4CEDu, 0x9764F092u,
+    0x86B8EA77u, 0x228268C4u, 0x1A6790CDu, 0x2883F373u, 0xF4529BCCu, 0x8D3E1580u,
+    0x7214AE34u, 0xCABC31DCu, 0x1C6D4007u, 0x179DED0Du, 0xE10E2DF5u, 0x05BE33AEu,
+    0xA9D33BB1u, 0xA556C62Fu, 0x58C882FEu, 0x22AC4A01u, 0xDECF8F5Au, 0x73365C49u,
+    0x864EB542u, 0x6A975BCAu, 0x0C5FE67Bu, 0x76EA956Eu, 0x29E5671Fu, 0xEE85D4A1u,
+    0xF934A818u, 0xA5D5BCADu, 0xED9B5FDEu, 0x4CDAFC3Fu, 0x44C12115u, 0xBD0526DFu,
+    0x8DB543D9u, 0x6B3C78FAu, 0x947F52E0u, 0x088A286Fu, 0x0270C720u, 0x2DA57E24u,
+    0xF69F8BEEu, 0x5D4BB082u, 0x380A9BF0u, 0x9A11C360u, 0x4109BF2Bu, 0x7D4FE715u,
+    0xAC361393u, 0xD00C63C2u, 0x36B87159u, 0x318ED765u, 0xF351CB7Au, 0xB54D1CACu,
+    0xCE2165D5u, 0xF767C39Fu, 0x8A57D4B9u, 0x91B547E3u, 0x5001C83Cu, 0xABF9CB14u,
+    0x71872310u, 0x0481E6D0u, 0xEF79F78Cu, 0x3DAE2E5Bu, 0x9E28EE4Cu, 0xF21D78F9u,
+    0x9727DEA2u, 0x993F1B75u, 0x30E2B968u, 0x325AFB94u, 0x4BB2A23Fu, 0x72E3038Fu,
+    0x6B1780A3u, 0x1354D638u, 0xB2FA7D68u, 0xC15887E7u, 0xA4024918u, 0xCCA76A45u,
+    0x37135EDFu, 0x0F1B7CDBu, 0xB2D1325Cu, 0x2F87C509u, 0x345D45BDu, 0xF1DBA60Au,
+    0xD9618237u, 0xB71827C2u, 0xC4EB2072u, 0xCA96BA69u, 0x488FBEE1u, 0xAFE99B5Fu,
+    0xC5D58D07u, 0x79266B4Du, 0xF81FB1CFu, 0x4A7E0E8Cu, 0x9D840B95u, 0x40FC4F2Au,
+    0xF31F0070u, 0x6F40277Cu, 0xE49920F0u, 0x93FBBB81u, 0x719CE952u, 0xE8CF3756u,
+    0xD355BD2Eu, 0x88E8A906u, 0xD8A053AFu, 0xC9E0AA16u, 0xF465A450u, 0x600F432Cu,
+    0x42C00832u, 0x61A0B0EFu, 0xF2426CFDu, 0x26643B78u, 0xC33D79F7u, 0x32845569u,
+    0x023B7A10u, 0xE49DD2B4u, 0xD32884AAu, 0x7A1A0491u, 0x228BA7DBu, 0x11D892C6u,
+    0x2DEC94CCu, 0xF69505B6u, 0x59ABD8BFu, 0x6E1D8973u, 0x75124DC7u, 0xC84EE25Cu,
+    0xB1E4093Au, 0x35BA59FEu, 0x8B0B6146u, 0x601AD149u, 0xF9238D45u, 0x19DA4BC4u,
+    0xA6B8F13Au, 0xB485FC30u, 0x725D2A94u, 0xA1800C4Au, 0xDD23B8E5u, 0xB3E99E73u,
+    0x97DE166Eu, 0x5BB10934u, 0xDC66987Fu, 0x116DBE40u, 0x9CBDF646u, 0x6E1CDF30u,
+    0xAB831556u, 0x7E0D37FBu, 0x7C53CD2Eu, 0xEC9E64E5u, 0x8C20002Du, 0xD5259CF4u,
+    0xEDCD8163u, 0xF5A8D089u, 0x673FC82Fu, 0x924ECE58u, 0x41A304BBu, 0x458827B7u,
+    0xCA57E2BCu, 0xE8530777u, 0x54011EA6u, 0x9008663Au, 0xC099DB76u, 0xE6A526F0u,
+    0x6CF31F5Eu, 0x740CC917u, 0x47FFA2D1u, 0x8EC539B2u, 0xB4754114u, 0xB344C3FBu,
+    0x021E104Fu, 0xC4196F88u, 0x91D6793Au, 0x50A9EF35u, 0x2B836938u, 0x2E7C62ECu,
+    0x2A9FE1B9u, 0xE3247D95u, 0x36AA6285u, 0x8444DAB6u, 0xC14AB00Eu, 0xDC1B7F58u,
+    0xA70A91F6u, 0xD29A0FD6u, 0xD7186B59u, 0xFEA3EC5Eu, 0x7BEBD63Bu, 0x662C9651u,
+    0xE025F89Cu, 0xC0639812u, 0xBC5B25AFu, 0x46E51D71u, 0xC63985F7u, 0xCB6D0448u,
+    0x1649A090u, 0xDD08F1C7u, 0x6D8853CDu, 0x0344E8A4u, 0x3EFDE176u, 0xC0A38A4Fu,
+    0x8C0DAF25u, 0x2A54BB1Au, 0x6C24C1F2u, 0x761B5CADu, 0x06BB35A8u, 0x86CC2B3Cu,
+    0xC698334Du, 0x066416F2u, 0xA6EA527Au, 0x12ADE077u
+};
+
+public struct WeatherCloudSample {
+    public float3 color;          // BT.709 in-scattered cloud radiance
+    public float transmittance;   // fraction of the background reaching the camera through the deck
+    public float entryDistance;   // near slab intersection distance
+    public float exitDistance;    // far slab intersection distance
+    public bool intersects;       // false when the ray never crosses the deck
+};
+
+public struct WeatherFogSample {
+    public float3 color;          // BT.709 in-scattered fog radiance
+    public float transmittance;   // fraction of the background reaching the camera through the fog
+};
+
+public struct WeatherMediaSample {
+    public float3 color;          // BT.709 in-scattered radiance over the sampled segment
+    public float transmittance;   // fraction of the background that survives the segment
+};
+
+float weatherHash13(float3 p) {
+    float3 p3 = frac(p * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float weatherHash12(float2 p) {
+    float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+int weatherWrapCell(int cell, int period) {
+    int wrapped = cell % period;
+    if (wrapped < 0) {
+        wrapped += period;
+    }
+    return wrapped;
+}
+
+float weatherHash12Periodic(int2 cell, int period) {
+    return weatherHash12(float2(
+            float(weatherWrapCell(cell.x, period)),
+            float(weatherWrapCell(cell.y, period))));
+}
+
+// Three-dimensional value noise with independent XZ lattice periods. Y is intentionally not wrapped:
+// cloud layers are bounded vertically and the camera remains inside the same finite altitude range.
+float weatherHash13Periodic(int3 cell, int periodX, int periodZ, int salt) {
+    return weatherHash13(float3(
+            float(weatherWrapCell(cell.x, periodX)),
+            float(cell.y) + float(salt) * 19.0,
+            float(weatherWrapCell(cell.z, periodZ))));
+}
+
+float weatherNoise2Periodic(float2 p, int period) {
+    int2 cell = int2(floor(p));
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n00 = weatherHash12Periodic(cell, period);
+    float n10 = weatherHash12Periodic(cell + int2(1, 0), period);
+    float n01 = weatherHash12Periodic(cell + int2(0, 1), period);
+    float n11 = weatherHash12Periodic(cell + int2(1, 1), period);
+    return lerp(lerp(n00, n10, f.x), lerp(n01, n11, f.x), f.y);
+}
+
+float weatherNoise3Periodic(float3 p, int periodX, int periodZ, int salt) {
+    int3 cell = int3(floor(p));
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = weatherHash13Periodic(cell + int3(0, 0, 0), periodX, periodZ, salt);
+    float n100 = weatherHash13Periodic(cell + int3(1, 0, 0), periodX, periodZ, salt);
+    float n010 = weatherHash13Periodic(cell + int3(0, 1, 0), periodX, periodZ, salt);
+    float n110 = weatherHash13Periodic(cell + int3(1, 1, 0), periodX, periodZ, salt);
+    float n001 = weatherHash13Periodic(cell + int3(0, 0, 1), periodX, periodZ, salt);
+    float n101 = weatherHash13Periodic(cell + int3(1, 0, 1), periodX, periodZ, salt);
+    float n011 = weatherHash13Periodic(cell + int3(0, 1, 1), periodX, periodZ, salt);
+    float n111 = weatherHash13Periodic(cell + int3(1, 1, 1), periodX, periodZ, salt);
+    float x00 = lerp(n000, n100, f.x);
+    float x10 = lerp(n010, n110, f.x);
+    float x01 = lerp(n001, n101, f.x);
+    float x11 = lerp(n011, n111, f.x);
+    return lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z);
+}
+
+float weatherFbm2Periodic(float2 p, int period) {
+    float value = 0.0;
+    float amplitude = 0.5;
+    float2 q = p;
+    int octavePeriod = period;
+    for (int i = 0; i < 3; i++) {
+        value += amplitude * weatherNoise2Periodic(q, octavePeriod);
+        q = q * 2.0 + float2(17.1, -9.7);
+        octavePeriod *= 2;
+        amplitude *= 0.5;
+    }
+    return value / 0.875;
+}
+
+float weatherFbm3Periodic(float3 p, int periodX, int periodZ, int salt) {
+    float value = 0.0;
+    float amplitude = 0.5;
+    float3 q = p;
+    int octaveX = periodX;
+    int octaveZ = periodZ;
+    for (int i = 0; i < 3; i++) {
+        value += amplitude * weatherNoise3Periodic(q, octaveX, octaveZ, salt + i * 17);
+        q = q * 2.0 + float3(17.1, -9.7, 13.3);
+        octaveX *= 2;
+        octaveZ *= 2;
+        amplitude *= 0.5;
+    }
+    return value / 0.875;
+}
+
+// Periodic 2D Worley F1 with one feature point per lattice cell. The 3x3 neighbourhood is
+// sufficient for F1: no cell farther away can contain a closer feature point. The returned value
+// is one at a feature centre and falls to zero at the cell boundary, so it is used as a rounded
+// density shape rather than as an unnormalised distance field.
+float weatherWorleyF1Periodic(float2 p, int period, int salt) {
+    int2 baseCell = int2(floor(p));
+    float2 local = frac(p);
+    float nearestSquared = 8.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            int2 cell = baseCell + int2(x, y);
+            int2 hashCell = cell + int2(salt * 17, salt * 31);
+            float2 feature = float2(
+                    weatherHash12Periodic(hashCell, period),
+                    weatherHash12Periodic(hashCell + int2(53, 97), period));
+            float2 delta = local - (float2(x, y) + feature);
+            nearestSquared = min(nearestSquared, dot(delta, delta));
+        }
+    }
+    return 1.0 - saturate(sqrt(nearestSquared));
+}
+
+// Three octaves of the Worley field. Every octave doubles both the coordinate and the lattice
+// period, so the result remains exactly periodic over the original 4096-block weather domain.
+float weatherWorleyFbmPeriodic(float2 p, int period, int salt) {
+    float value = 0.0;
+    float amplitude = 0.5;
+    float2 q = p;
+    int octavePeriod = period;
+    for (int i = 0; i < 3; i++) {
+        value += amplitude * weatherWorleyF1Periodic(q, octavePeriod, salt + i * 19);
+        q = q * 2.0 + float2(17.1, -9.7);
+        octavePeriod *= 2;
+        amplitude *= 0.5;
+    }
+    return value / 0.875;
+}
+
+int weatherCloudDetailPeriod(float detailScale, bool high) {
+    float cells = WEATHER_WORLD_PERIOD_BLOCKS
+            * clamp(detailScale, 0.05, 16.0)
+            / (high ? WEATHER_CLOUD_BASE_CELL_BLOCKS * 1.55 : WEATHER_CLOUD_BASE_CELL_BLOCKS);
+    // Keep the lattice period divisible by the quarter-scale warp and base/top noise periods.
+    return clamp(int(round(cells / 4.0)) * 4, 8, 512);
+}
+
+public bool weatherLowCloudsEnabled(WorldPush push) {
+    return (push.flags & WEATHER_FLAG_CLOUDS) != 0u
+            && push.weatherClouds.x > 0.0
+            && push.weatherClouds.y > 0.0
+            && push.weatherClouds.w > 0.0;
+}
+
+public bool weatherHighCloudsEnabled(WorldPush push) {
+    return (push.flags & WEATHER_FLAG_CLOUDS) != 0u
+            && push.weatherHighClouds.x > 0.0
+            && push.weatherHighClouds.y > 0.0
+            && push.weatherHighClouds.w > 0.0;
+}
+
+public bool weatherCloudsEnabled(WorldPush push) {
+    return weatherLowCloudsEnabled(push) || weatherHighCloudsEnabled(push);
+}
+
+public bool weatherFogEnabled(WorldPush push) {
+    return (push.flags & WEATHER_FLAG_FOG) != 0u
+            && push.weatherFog.x > 0.0
+            && push.weatherFog.w > 0.0;
+}
+
+float weatherSnowAmount(WorldPush push) {
+    if ((push.flags & WEATHER_FLAG_SNOW) == 0u) {
+        return 0.0;
+    }
+    return saturate(push.weatherLight.z);
+}
+
+public float weatherStormAmount(WorldPush push) {
+    return saturate(max(push.weatherMotion.w, push.weatherLight.y * 0.9));
+}
+
+public float weatherStormSunScale(WorldPush push) {
+    return saturate(push.weatherStorm.x);
+}
+
+public float weatherStormSkyScale(WorldPush push) {
+    return saturate(push.weatherStorm.y);
+}
+
+/**
+ * The terrain rebase origin modulo 4096, reconstructed from the camera anchor and the camera's offset
+ * from that origin. `camOffset` is camera-minus-rebase-origin, so its floor is exactly the integer
+ * difference between the camera floor and the rebase origin.
+ */
+float2 weatherRebaseOriginXZ(WorldPush push) {
+    return push.weatherAnchor.xy - floor(push.camOffset.xz);
+}
+
+float2 weatherWrapWorldXZ(float2 worldXZ) {
+    return worldXZ - floor(worldXZ * (1.0 / WEATHER_WORLD_PERIOD_BLOCKS))
+            * WEATHER_WORLD_PERIOD_BLOCKS;
+}
+
+/**
+ * Wind-advected world-XZ noise domain. Subtracting the displacement translates the pattern toward
+ * positive wind; the final wrap is exact because the value-noise lattice repeats over this period.
+ */
+float2 weatherCloudDomainXZ(float3 rebasedP, WorldPush push) {
+    float2 wind = float2(push.weatherMotion.x, push.weatherMotion.y);
+    float seconds = max(push.weatherMotion.z, 0.0);
+    float2 worldXZ = rebasedP.xz + weatherRebaseOriginXZ(push) - wind * seconds;
+    return weatherWrapWorldXZ(worldXZ);
+}
+
+float weatherLowCloudBaseY(WorldPush push) {
+    return push.camOffset.y + push.weatherClouds.z;
+}
+
+float weatherHighCloudBaseY(WorldPush push) {
+    float base = push.camOffset.y + push.weatherHighClouds.z;
+    // The two deck intervals must not overlap in height: weatherCompositeSky treats each deck as one
+    // disjoint slab. Keep the high deck above the low deck's top even for a hand-edited TOML.
+    if (weatherLowCloudsEnabled(push)) {
+        base = max(base, weatherLowCloudBaseY(push) + push.weatherClouds.w + 2.0);
+    }
+    return base;
+}
+
+float weatherFogBaseY(WorldPush push) {
+    return push.camOffset.y + push.weatherFog.y;
+}
+
+/** Sky-view atmosphere without the visible celestial sprites. Used as the cloud/fog ambient source. */
+float3 weatherSkyAmbient(float3 dir, SkyState state) {
+    float2 sunUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
+            lightViewCosine(dir, state.sunDir), SKY_VIEW_BODY_SUN);
+    float2 moonUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
+            lightViewCosine(dir, state.moonDir), SKY_VIEW_BODY_MOON);
+    float3 color = skyViewLut.SampleLevel(sunUv, 0.0).rgb
+            + skyViewLut.SampleLevel(moonUv, 0.0).rgb;
+    return max(color + state.airglowLuminance, float3(0.0));
+}
+
+float weatherPhase(float cosTheta, float g) {
+    float g2 = g * g;
+    float denominator = pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1.0e-4), 1.5);
+    return (1.0 - g2) / (4.0 * WEATHER_PI * denominator);
+}
+
+// Two-lobe Henyey-Greenstein phase for cloud droplets: a strong forward lobe plus a weak back
+// lobe. The lobe weights sum to one, so the phase function remains energy-normalised.
+float weatherDualLobePhase(float cosTheta) {
+    return 0.70 * weatherPhase(cosTheta, 0.75)
+            + 0.30 * weatherPhase(cosTheta, -0.30);
+}
+
+// Multiple-scattering attenuation approximation. The three terms describe light that has crossed
+// the cloud zero, one, and two or more times; the weights sum to one and preserve T = 0 and T = 1.
+float weatherMultipleScatterTransmittance(float transmittance) {
+    float t = saturate(transmittance);
+    return 0.45 * t + 0.35 * sqrt(t) + 0.20 * sqrt(sqrt(t));
+}
+
+// Blue-noise dither with a golden-ratio temporal rotation. The salt shifts the tile phase so the
+// cloud march, the light march, and the two decks do not share one sample pattern. The tile is a
+// resource-free constant, so this adds no descriptor or binding to the weather pass.
+float weatherBlueNoiseJitter(uint2 pixel, uint frameIndex, uint salt) {
+    uint2 p = pixel + uint2(salt * 13u, salt * 29u);
+    uint index = ((p.y & 31u) << 5u) | (p.x & 31u);
+    uint packed = WEATHER_BLUE_NOISE_32[index >> 2u];
+    float blue = float((packed >> ((index & 3u) * 8u)) & 0xFFu) * (1.0 / 255.0);
+    float temporal = frac(float(frameIndex & 1023u) * 0.61803398875
+            + float(salt) * 0.271828);
+    return frac(blue + temporal);
+}
+
+float3 weatherStormTint(WorldPush push, float3 color) {
+    float storm = weatherStormAmount(push);
+    float3 overcast = float3(0.72, 0.78, 0.88);
+    return color * lerp(float3(1.0), overcast, storm * 0.55);
+}
+
+void weatherCloudDomainWarp(float2 domain, int period, int salt, out float2 warped) {
+    int warpPeriod = max(period / 2, 2);
+    int clusterPeriod = max(period / 4, 2);
+    float saltOffset = float(salt) * 1.7;
+    float2 warp = float2(
+            weatherNoise2Periodic(domain * 0.5 + float2(19.7 + saltOffset, -3.1), warpPeriod) - 0.5,
+            weatherNoise2Periodic(domain * 0.5 + float2(-7.3, 11.9 - saltOffset), warpPeriod) - 0.5);
+    float2 broad = float2(
+            weatherNoise2Periodic(domain * 0.25 + float2(5.1, 9.7 + saltOffset), clusterPeriod) - 0.5,
+            weatherNoise2Periodic(domain * 0.25 + float2(-13.7, 3.3), clusterPeriod) - 0.5);
+    warped = domain + warp * 0.72 + broad * 1.45;
+}
+
+/**
+ * Low-deck cumulus. A broad weather map decides where cloud clusters exist; a 3D billow field and a
+ * periodic Worley field shape their edges. Base and top noise move each cloud independently inside
+ * the configured altitude envelope, so neighbouring clouds do not share one flat slab.
+ */
+float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
+    float coverage = saturate(push.weatherClouds.x);
+    float densityScale = saturate(push.weatherClouds.y);
+    float thickness = max(push.weatherClouds.w, 1.0e-3);
+    if (coverage <= 0.0 || densityScale <= 0.0) {
+        return 0.0;
+    }
+    float envelopeH = (p.y - weatherLowCloudBaseY(push)) / thickness;
+    if (envelopeH <= -0.02 || envelopeH >= 1.02) {
+        return 0.0;
+    }
+
+    float detailScale = clamp(push.weatherLight.w, 0.05, 16.0);
+    int period = weatherCloudDetailPeriod(detailScale, false);
+    float2 domain = weatherCloudDomainXZ(p, push)
+            * (float(period) / WEATHER_WORLD_PERIOD_BLOCKS);
+    float2 warped;
+    weatherCloudDomainWarp(domain, period, 3, warped);
+
+    int basePeriod = max(period / 4, 2);
+    int topPeriod = max(period / 4, 2);
+    float baseNoise = weatherNoise2Periodic(warped * 0.25 + float2(7.7, 3.1), basePeriod);
+    float topNoise = weatherNoise2Periodic(warped * 0.25 + float2(-4.2, 9.3), topPeriod);
+    float baseY = weatherLowCloudBaseY(push)
+            + thickness * (0.015 + 0.14 * baseNoise);
+    float topY = weatherLowCloudBaseY(push)
+            + thickness * (0.62 + 0.35 * topNoise);
+    if (topY <= baseY + 1.0e-3) {
+        topY = baseY + thickness * 0.18;
+    }
+    float h = (p.y - baseY) / (topY - baseY);
+    if (h <= 0.0 || h >= 1.0) {
+        return 0.0;
+    }
+
+    float evolution = sin(push.weatherMotion.z * 0.013) * 0.55
+            + sin(push.weatherMotion.z * 0.031 + 1.7) * 0.25;
+    float shape = weatherFbm3Periodic(
+            float3(warped, h * 2.4 + 1.3 + evolution), period, period, 17);
+    int clusterPeriod = max(period / 4, 2);
+    float cluster = weatherFbm2Periodic(
+            domain * 0.25 + float2(5.1, 9.7), clusterPeriod);
+    float weatherMap = shape * 0.58 + cluster * 0.55;
+    float threshold = 1.0 - coverage;
+    float body = smoothstep(threshold - 0.04, threshold + 0.20, weatherMap);
+    if (body <= 0.0) {
+        return 0.0;
+    }
+
+    // Rounded top, flat-ish shaded base. The height-dependent profile is deliberately asymmetric.
+    float vertical = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.70, 1.0, h));
+    float billow = 0.5;
+    if (detail) {
+        billow = weatherNoise3Periodic(float3(warped * 3.0, h * 4.5 + 7.1),
+                period * 3, period * 3, 41);
+    }
+    float worleyDetail = 0.5;
+    float cavity = 0.0;
+    if (detail) {
+        // The Worley field adds the rounded, cauliflower-like lobes that value noise alone cannot
+        // produce. The top and silhouette masks keep the effect off the dense base, and the
+        // replacement keeps the detail=false mean density used by the light march.
+        float worley = weatherWorleyFbmPeriodic(
+                warped * 2.0 + float2(11.3, -7.9), period * 2, 73);
+        float topMask = smoothstep(0.18, 0.88, h);
+        float edgeMask = 1.0 - smoothstep(0.25, 0.78, body);
+        float detailMask = max(topMask, edgeMask);
+        worleyDetail = lerp(0.5, worley, detailMask);
+        cavity = (1.0 - worley) * detailMask;
+    }
+    float detailBody = 0.62 + 0.55 * billow + 0.22 * worleyDetail;
+    float densityValue = body * vertical * detailBody - cavity * 0.16;
+    return saturate(max(densityValue, 0.0) * densityScale);
+}
+
+/**
+ * High-deck cirrus: a thin, horizontally stretched field with a sharp vertical falloff. The anisotropic
+ * X/Z periods keep the field exactly periodic while producing long fibrous bands instead of another
+ * cumulus deck at a higher altitude.
+ */
+float weatherHighCloudDensity(float3 p, WorldPush push, bool detail) {
+    float coverage = saturate(push.weatherHighClouds.x);
+    float densityScale = saturate(push.weatherHighClouds.y);
+    float thickness = max(push.weatherHighClouds.w, 1.0e-3);
+    if (coverage <= 0.0 || densityScale <= 0.0) {
+        return 0.0;
+    }
+    float envelopeH = (p.y - weatherHighCloudBaseY(push)) / thickness;
+    if (envelopeH <= -0.02 || envelopeH >= 1.02) {
+        return 0.0;
+    }
+
+    float detailScale = clamp(push.weatherStorm.z, 0.05, 16.0);
+    int period = weatherCloudDetailPeriod(detailScale, true);
+    float2 domain = weatherCloudDomainXZ(p, push)
+            * (float(period) / WEATHER_WORLD_PERIOD_BLOCKS);
+    float2 warped;
+    weatherCloudDomainWarp(domain, period, 29, warped);
+
+    int basePeriod = max(period / 4, 2);
+    int topPeriod = max(period / 4, 2);
+    float baseNoise = weatherNoise2Periodic(warped * 0.25 + float2(-4.7, 7.3), basePeriod);
+    float topNoise = weatherNoise2Periodic(warped * 0.25 + float2(8.8, -2.1), topPeriod);
+    float baseY = weatherHighCloudBaseY(push)
+            + thickness * (0.01 + 0.08 * baseNoise);
+    float topY = weatherHighCloudBaseY(push)
+            + thickness * (0.58 + 0.34 * topNoise);
+    if (topY <= baseY + 1.0e-3) {
+        topY = baseY + thickness * 0.20;
+    }
+    float h = (p.y - baseY) / (topY - baseY);
+    if (h <= 0.0 || h >= 1.0) {
+        return 0.0;
+    }
+
+    float evolution = sin(push.weatherMotion.z * 0.009 + 0.7) * 0.45
+            + sin(push.weatherMotion.z * 0.023 + 2.1) * 0.20;
+    // Integer X/Z magnification keeps the exact periodic wrap: periodX doubles, periodZ stays fixed.
+    float2 fibre = float2(warped.x * 2.0, warped.y);
+    float shape = weatherFbm3Periodic(
+            float3(fibre, h * 3.8 + 4.7 + evolution), period * 2, period, 47);
+    int clusterPeriod = max(period / 4, 2);
+    float cluster = weatherFbm2Periodic(
+            domain * 0.25 + float2(-8.3, 3.9), clusterPeriod);
+    float weatherMap = shape * 0.62 + cluster * 0.50;
+    float threshold = 1.0 - coverage;
+    float body = smoothstep(threshold - 0.03, threshold + 0.18, weatherMap);
+    if (body <= 0.0) {
+        return 0.0;
+    }
+
+    float vertical = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.55, 1.0, h));
+    float wisp = detail
+            ? weatherNoise3Periodic(float3(fibre * 3.0, h * 5.5 + 2.7),
+                    period * 6, period * 3, 89)
+            : 0.5;
+    float filament = 1.0 - abs(2.0 * wisp - 1.0);
+    float densityValue = body * vertical * (0.28 + 0.72 * filament);
+    return saturate(densityValue * densityScale);
+}
+
+float weatherCloudDensity(float3 p, WorldPush push, bool high, bool detail) {
+    return high
+            ? weatherHighCloudDensity(p, push, detail)
+            : weatherLowCloudDensity(p, push, detail);
+}
+
+/** Ray/slab interval for one deck; t0/t1 are clamped to the supplied valid segment. */
+bool weatherDeckInterval(float3 ro, float3 rd, float baseY, float thickness,
+                         float tMin, float tMax, out float t0, out float t1) {
+    t0 = 0.0;
+    t1 = 0.0;
+    if (thickness <= 0.0) {
+        return false;
+    }
+    float topY = baseY + thickness;
+    float y0 = ro.y - baseY;
+    float y1 = ro.y - topY;
+    if (abs(rd.y) < 1.0e-5) {
+        if (y0 >= 0.0 && y1 <= 0.0) {
+            t0 = tMin;
+            t1 = tMax;
+            return t1 > t0;
+        }
+        return false;
+    }
+
+    float a = -y0 / rd.y;
+    float b = -y1 / rd.y;
+    t0 = max(min(a, b), tMin);
+    t1 = min(max(a, b), tMax);
+    return t1 > t0;
+}
+
+bool weatherDeckInterval(float3 ro, float3 rd, WorldPush push, bool high,
+                         float tMin, float tMax, out float t0, out float t1) {
+    if (high) {
+        if (!weatherHighCloudsEnabled(push)) {
+            t0 = 0.0;
+            t1 = 0.0;
+            return false;
+        }
+        return weatherDeckInterval(ro, rd, weatherHighCloudBaseY(push),
+                push.weatherHighClouds.w, tMin, tMax, t0, t1);
+    }
+    if (!weatherLowCloudsEnabled(push)) {
+        t0 = 0.0;
+        t1 = 0.0;
+        return false;
+    }
+    return weatherDeckInterval(ro, rd, weatherLowCloudBaseY(push),
+            push.weatherClouds.w, tMin, tMax, t0, t1);
+}
+
+/** Optical depth through one deck from a point toward the dominant celestial light. */
+float weatherDeckLightTransmittance(float3 p, float3 lightDir, WorldPush push,
+                                    int lightSteps, bool high) {
+    if (high ? !weatherHighCloudsEnabled(push) : !weatherLowCloudsEnabled(push)) {
+        return 1.0;
+    }
+    float t0;
+    float t1;
+    if (!weatherDeckInterval(p, lightDir, push, high, 0.0, 10000.0, t0, t1)) {
+        return 1.0;
+    }
+    int steps = clamp(lightSteps, 1, WEATHER_CLOUD_LIGHT_MAX_STEPS);
+    if (weatherLowCloudsEnabled(push) && weatherHighCloudsEnabled(push)) {
+        steps = max(2, (steps + 1) / 2);
+    }
+    float dt = max(t1 - t0, 0.0) / float(steps);
+    if (dt <= 0.0) {
+        return 1.0;
+    }
+
+    uint2 pixel = DispatchRaysIndex().xy;
+    float jitter = weatherBlueNoiseJitter(pixel, push.frameIndex, high ? 0xA7u : 0x5Bu);
+    float opticalDepth = 0.0;
+    for (int i = 0; i < WEATHER_CLOUD_LIGHT_MAX_STEPS; i++) {
+        if (i >= steps) {
+            break;
+        }
+        float t = t0 + (float(i) + jitter) * dt;
+        opticalDepth += weatherCloudDensity(p + lightDir * t, push, high, false) * dt;
+    }
+    float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
+    return exp(-min(opticalDepth * extinction, 60.0));
+}
+
+float weatherCloudLightTransmittance(float3 p, float3 lightDir, WorldPush push, int lightSteps) {
+    float low = weatherDeckLightTransmittance(p, lightDir, push, lightSteps, false);
+    float high = weatherDeckLightTransmittance(p, lightDir, push, lightSteps, true);
+    return saturate(low * high);
+}
+
+/**
+ * The CPU's broad cloud transmittance carries the configured shadow strength. The deck optical depth
+ * below uses the same coverage/density/thickness shape as the density field; inverting the broad
+ * opacity recovers that strength. The local march then supplies spatial detail without attenuating
+ * direct light twice.
+ */
+float weatherBroadShadowStrength(WorldPush push) {
+    float lowDepth = saturate(push.weatherClouds.x) * saturate(push.weatherClouds.y)
+            * max(push.weatherClouds.w, 0.0) * 0.05;
+    float highDepth = saturate(push.weatherHighClouds.x) * saturate(push.weatherHighClouds.y)
+            * max(push.weatherHighClouds.w, 0.0) * 0.05;
+    float deckOpticalDepth = lowDepth + highDepth;
+    if (deckOpticalDepth <= 1.0e-5) {
+        return 0.0;
+    }
+    float broadTransmittance = max(saturate(push.weatherLight.x), 1.0e-4);
+    float broadOpacity = 1.0 - exp(-deckOpticalDepth);
+    return broadOpacity <= 1.0e-5
+            ? 0.0
+            : clamp((1.0 - broadTransmittance) / broadOpacity, 0.0, 1.0);
+}
+
+float weatherBroadCloudTransmittance(WorldPush push) {
+    // The CPU folds both decks into this single global transmittance; applying the high deck again
+    // here would darken the broad-shadow path twice.
+    return saturate(push.weatherLight.x);
+}
+
+/**
+ * Celestial visibility at a terrain, particle, or SSS vertex. Storm attenuation applies even when the
+ * volumetric cloud switches are off, so rain and thunder cannot leave full sunny illumination behind.
+ * A zero configured light-step count uses the CPU's broad cloud transmittance instead of marching.
+ */
+public float weatherCelestialTransmittance(float3 p, float3 lightDir, WorldPush push) {
+    float stormTransmittance = weatherStormSunScale(push);
+    if (!weatherCloudsEnabled(push)) {
+        return stormTransmittance;
+    }
+    int lightSteps = int(push.weatherAnchor.w);
+    float cloudTransmittance;
+    if (lightSteps <= 0) {
+        cloudTransmittance = weatherBroadCloudTransmittance(push);
+    } else {
+        float localTransmittance = weatherCloudLightTransmittance(p, lightDir, push, lightSteps);
+        cloudTransmittance = 1.0
+                - (1.0 - localTransmittance) * weatherBroadShadowStrength(push);
+    }
+    return saturate(cloudTransmittance * stormTransmittance);
+}
+
+float3 weatherCloudAmbient(WorldPush push, SkyState state, float3 dir) {
+    float3 zenith = weatherSkyAmbient(float3(0.0, 1.0, 0.0), state);
+    float3 view = weatherSkyAmbient(dir, state);
+    float3 ground = weatherSkyAmbient(float3(0.0, -1.0, 0.0), state);
+    float3 ambient = zenith * 0.58 + view * 0.27 + ground * 0.15;
+    float storm = weatherStormAmount(push);
+    ambient *= weatherStormSkyScale(push);
+    ambient *= lerp(1.0, 0.58, storm);
+    float snow = weatherSnowAmount(push);
+    return ambient * lerp(float3(1.0), float3(0.94, 0.98, 1.06), snow * 0.60);
+}
+
+float3 weatherCloudSource(float3 p, float3 rd, float density, bool high, WorldPush push,
+                          CelestialLight light, float3 ambient) {
+    int lightSteps = int(push.weatherAnchor.w);
+    float lightT = lightSteps > 0
+            ? weatherCloudLightTransmittance(p, light.dir, push, lightSteps)
+            : weatherBroadCloudTransmittance(push);
+    float multipleScatter = weatherMultipleScatterTransmittance(lightT);
+    float phase = weatherDualLobePhase(dot(rd, light.dir));
+    float stormSun = weatherStormSunScale(push);
+    float3 direct = light.illuminance * (phase * 0.34 + 0.040)
+            * multipleScatter * stormSun;
+    float powder = 1.0 - exp(-2.5 * max(density, 0.0));
+    float storm = weatherStormAmount(push);
+    float snow = weatherSnowAmount(push);
+    float3 color = direct * (0.55 + 0.45 * powder) + ambient * (high ? 0.60 : 0.72);
+    color *= lerp(1.0, 0.72, storm * 0.55);
+    color = weatherStormTint(push, color);
+    color *= lerp(float3(1.0), float3(0.93, 0.98, 1.07), snow * 0.55);
+    return min(max(color, float3(0.0)), float3(HALF_MAX));
+}
+
+int weatherDeckSteps(WorldPush push, bool high, float rayConeSpread, float span) {
+    int total = clamp(int(push.weatherAnchor.z), 1, WEATHER_CLOUD_MAX_STEPS);
+    // A near-horizontal ray can spend thousands of blocks inside one slab. Raising the shared budget to
+    // roughly one base-noise cell per sample prevents the fixed vertical-ray budget from turning the
+    // horizon into aliased bands. The split below keeps the two-deck total at this budget.
+    int adaptiveTotal = clamp(int(ceil(max(span, 0.0) / WEATHER_CLOUD_BASE_CELL_BLOCKS)),
+            1, WEATHER_CLOUD_MAX_STEPS);
+    total = max(total, adaptiveTotal);
+    bool lowOn = weatherLowCloudsEnabled(push);
+    bool highOn = weatherHighCloudsEnabled(push);
+    int steps;
+    if (high) {
+        steps = highOn ? (lowOn ? max(2, total / 3) : total) : 0;
+    } else {
+        steps = lowOn ? (highOn ? max(2, total - max(2, total / 3)) : total) : 0;
+    }
+    if (rayConeSpread > 0.08) {
+        steps = max(1, (steps + 1) / 2);
+    }
+    if (rayConeSpread > 0.30) {
+        steps = max(1, (steps + 1) / 2);
+    }
+    return clamp(steps, 0, WEATHER_CLOUD_MAX_STEPS);
+}
+
+/**
+ * Front-to-back march through one deck. The slab and step count are bounded; narrow primary or
+ * specular cones receive the configured quality, while broad diffuse cones use a reduced budget.
+ * Sample extinction is integrated exactly per step, so the returned transmittance is the
+ * Beer-Lambert transmittance of the sampled field rather than an emission-only approximation.
+ */
+public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push, SkyState state,
+                                           CelestialLight light, float rayConeSpread, float tMax,
+                                           bool high) {
+    WeatherCloudSample result;
+    result.color = float3(0.0);
+    result.transmittance = 1.0;
+    result.entryDistance = 10000.0;
+    result.exitDistance = 10000.0;
+    result.intersects = false;
+    if (high ? !weatherHighCloudsEnabled(push) : !weatherLowCloudsEnabled(push)) {
+        return result;
+    }
+
+    float t0;
+    float t1;
+    if (!weatherDeckInterval(ro, rd, push, high, 0.0, max(tMax, 0.0), t0, t1)) {
+        return result;
+    }
+    result.entryDistance = t0;
+    result.exitDistance = t1;
+    result.intersects = true;
+
+    int steps = weatherDeckSteps(push, high, rayConeSpread, t1 - t0);
+    if (steps <= 0) {
+        return result;
+    }
+    float dt = max(t1 - t0, 0.0) / float(steps);
+    if (dt <= 0.0) {
+        return result;
+    }
+
+    uint2 pixel = DispatchRaysIndex().xy;
+    float jitter = weatherBlueNoiseJitter(pixel, push.frameIndex, high ? 0x51u : 0x13u);
+    float3 ambient = weatherCloudAmbient(push, state, rd);
+    bool fogOn = weatherFogEnabled(push);
+    float fogLimit = max(push.weatherFog.w, 0.0);
+    float fogDensityBase = max(push.weatherFog.x, 0.0);
+    float fogFalloff = max(push.weatherFog.z, 0.0);
+    float fogBaseY = weatherFogBaseY(push);
+    float3 fogSource = fogOn ? weatherFogSource(push, state, light, rd) : float3(0.0);
+    float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
+    float transmittance = 1.0;
+    float3 color = float3(0.0);
+
+    for (int i = 0; i < WEATHER_CLOUD_MAX_STEPS; i++) {
+        if (i >= steps) {
+            break;
+        }
+        float t = t0 + (float(i) + jitter) * dt;
+        float3 p = ro + rd * t;
+        float density = weatherCloudDensity(p, push, high, true);
+        float fogDensity = 0.0;
+        if (fogOn && t <= fogLimit) {
+            float fogHeight = max(p.y - fogBaseY, 0.0);
+            fogDensity = fogDensityBase * exp(-min(fogFalloff * fogHeight, 60.0));
+        }
+        if (density <= 1.0e-4 && fogDensity <= 1.0e-6) {
+            continue;
+        }
+        float cloudSigma = density * extinction;
+        float fogSigma = fogDensity;
+        float sigma = cloudSigma + fogSigma;
+        if (sigma <= 0.0) {
+            continue;
+        }
+        float stepT = exp(-min(sigma * dt, 60.0));
+        float3 source = float3(0.0);
+        if (cloudSigma > 0.0) {
+            source += weatherCloudSource(p, rd, density, high, push, light, ambient) * cloudSigma;
+        }
+        if (fogSigma > 0.0) {
+            source += fogSource * fogSigma;
+        }
+        source /= sigma;
+        color += transmittance * source * (1.0 - stepT);
+        transmittance *= stepT;
+        if (transmittance < 0.015) {
+            transmittance = 0.0;
+            break;
+        }
+    }
+
+    result.color = min(max(color, float3(0.0)), float3(HALF_MAX));
+    result.transmittance = saturate(transmittance);
+    return result;
+}
+
+/** Low-deck convenience wrapper retained for callers that only need the main cumulus layer. */
+public WeatherCloudSample weatherMarchClouds(float3 ro, float3 rd, WorldPush push, SkyState state,
+                                             CelestialLight light, float rayConeSpread) {
+    return weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, 10000.0, false);
+}
+
+float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, float3 rd) {
+    float3 ambient = weatherSkyAmbient(rd, state);
+    float storm = weatherStormAmount(push);
+    ambient *= weatherStormSkyScale(push);
+    ambient *= lerp(1.0, 0.60, storm);
+    float phase = weatherPhase(dot(rd, light.dir), 0.45);
+    float3 sun = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
+            * weatherStormSunScale(push);
+    float snow = weatherSnowAmount(push);
+    float3 color = ambient * (0.42 + 0.48 * weatherStormSunScale(push)) + sun * 0.22;
+    color *= lerp(1.0, 0.72, storm * 0.55);
+    color = weatherStormTint(push, color);
+    color *= lerp(float3(1.0), float3(0.94, 0.98, 1.06), snow * 0.65);
+    return min(max(color, float3(0.0)), float3(HALF_MAX));
+}
+
+/**
+ * Height-falloff aerosol march over [tMin, tMax], clipped to the configured maximum distance. Midpoint
+ * sampling and scalar transmittance keep the result finite, energy-conserving, and cheap enough for the
+ * per-bounce segment integration in indirect.rgen.
+ */
+public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
+                                        SkyState state, CelestialLight light) {
+    WeatherFogSample result;
+    result.color = float3(0.0);
+    result.transmittance = 1.0;
+    if (!weatherFogEnabled(push)) {
+        return result;
+    }
+
+    float fogLimit = max(push.weatherFog.w, 0.0);
+    float start = clamp(tMin, 0.0, fogLimit);
+    float end = min(max(tMax, 0.0), fogLimit);
+    if (end <= start) {
+        return result;
+    }
+
+    float dt = (end - start) / float(WEATHER_FOG_STEPS);
+    float baseY = weatherFogBaseY(push);
+    float densityBase = max(push.weatherFog.x, 0.0);
+    float falloff = max(push.weatherFog.z, 0.0);
+    float3 source = weatherFogSource(push, state, light, rd);
+    float transmittance = 1.0;
+    float3 color = float3(0.0);
+
+    for (int i = 0; i < WEATHER_FOG_STEPS; i++) {
+        float t = start + (float(i) + 0.5) * dt;
+        float y = ro.y + rd.y * t;
+        float height = max(y - baseY, 0.0);
+        float density = densityBase * exp(-min(falloff * height, 60.0));
+        float stepT = exp(-min(max(density, 0.0) * dt, 60.0));
+        color += transmittance * source * (1.0 - stepT);
+        transmittance *= stepT;
+        if (transmittance < 0.01) {
+            transmittance = 0.0;
+            break;
+        }
+    }
+
+    result.color = min(max(color, float3(0.0)), float3(HALF_MAX));
+    result.transmittance = saturate(transmittance);
+    return result;
+}
+
+WeatherMediaSample weatherApplyFog(WeatherMediaSample media, float3 ro, float3 rd,
+                                   float t0, float t1, WorldPush push, SkyState state,
+                                   CelestialLight light) {
+    if (t1 <= t0) {
+        return media;
+    }
+    WeatherFogSample fog = weatherMarchFog(ro, rd, t0, t1, push, state, light);
+    media.color = fog.color + fog.transmittance * media.color;
+    media.transmittance *= fog.transmittance;
+    return media;
+}
+
+WeatherMediaSample weatherApplyDeck(WeatherMediaSample media, WeatherCloudSample deck) {
+    media.color = deck.color + deck.transmittance * media.color;
+    media.transmittance *= deck.transmittance;
+    return media;
+}
+
+/**
+ * Composite the two decks and the height fog over one camera-to-background segment. Decks are clipped
+ * to {@code tMax}; a finite segment therefore lets cloud and fog in-scatter occlude terrain as well as
+ * sky. Fog inside a deck interval is integrated by the deck march itself, while the segments around the
+ * decks are filled here, so no height range is counted twice or skipped.
+ */
+WeatherMediaSample weatherCompositeMedia(WeatherMediaSample media, float3 ro, float3 rd, float tMax,
+                                         WorldPush push, SkyState state, CelestialLight light,
+                                         float rayConeSpread) {
+    tMax = max(tMax, 0.0);
+    float fogLimit = min(max(push.weatherFog.w, 0.0), tMax);
+    WeatherCloudSample low = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, false);
+    WeatherCloudSample high = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, true);
+
+    if (!low.intersects && !high.intersects) {
+        return weatherApplyFog(media, ro, rd, 0.0, fogLimit, push, state, light);
+    }
+
+    if (low.intersects && high.intersects) {
+        if (low.entryDistance <= high.entryDistance) {
+            media = weatherApplyFog(media, ro, rd, high.exitDistance, fogLimit, push, state, light);
+            media = weatherApplyDeck(media, high);
+            media = weatherApplyFog(media, ro, rd, low.exitDistance, high.entryDistance,
+                    push, state, light);
+            media = weatherApplyDeck(media, low);
+            return weatherApplyFog(media, ro, rd, 0.0, low.entryDistance, push, state, light);
+        }
+        media = weatherApplyFog(media, ro, rd, low.exitDistance, fogLimit, push, state, light);
+        media = weatherApplyDeck(media, low);
+        media = weatherApplyFog(media, ro, rd, high.exitDistance, low.entryDistance,
+                push, state, light);
+        media = weatherApplyDeck(media, high);
+        return weatherApplyFog(media, ro, rd, 0.0, high.entryDistance, push, state, light);
+    }
+
+    WeatherCloudSample deck = low.intersects ? low : high;
+    media = weatherApplyFog(media, ro, rd, deck.exitDistance, fogLimit, push, state, light);
+    media = weatherApplyDeck(media, deck);
+    return weatherApplyFog(media, ro, rd, 0.0, deck.entryDistance, push, state, light);
+}
+
+/**
+ * Composite weather over a finite segment that ends at a surface. The returned in-scattered color and
+ * transmittance multiply the surface contribution in the caller's path throughput.
+ */
+public WeatherMediaSample weatherCompositeSegment(float3 ro, float3 rd, float tMax, WorldPush push,
+                                                  SkyState state, CelestialLight light,
+                                                  float rayConeSpread) {
+    WeatherMediaSample media;
+    media.color = float3(0.0);
+    media.transmittance = 1.0;
+    return weatherCompositeMedia(media, ro, rd, tMax, push, state, light, rayConeSpread);
+}
+
+/**
+ * Composite the two decks and the height fog in camera-to-background order. The caller has already
+ * attenuated the clear sky by weatherStormSkyScale() and the celestial discs by
+ * weatherStormSunScale(); this function owns only the participating media. Building from the far side
+ * backward keeps opacity energy-conserving even when the camera sits between or inside the decks.
+ */
+public float3 weatherCompositeSky(float3 background, float3 ro, float3 rd, WorldPush push,
+                                  SkyState state, CelestialLight light, float rayConeSpread) {
+    WeatherMediaSample media;
+    media.color = background;
+    media.transmittance = 1.0;
+    media = weatherCompositeMedia(media, ro, rd, 10000.0, push, state, light, rayConeSpread);
+    return media.color;
+}

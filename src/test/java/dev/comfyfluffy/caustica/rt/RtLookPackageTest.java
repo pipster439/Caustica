@@ -8,17 +8,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class RtLookPackageTest {
     private static final String VALID = """
-            {"schemaVersion":4,"id":"test","packageVersion":1,
+            {"schemaVersion":5,"id":"test","packageVersion":1,
              "exposure":{"minEv":-15,"maxEv":-2,"curve":"-2:-3,2:-2,8:0,15:1"},
              "lmt":{"resource":"lmt.bin"},
              "bloom":{"strength":0.08,"thresholdSceneLinear":1,"softKneeFraction":0.5,"radius":1,
              "levels":6},
              "lighting":{"sunIlluminanceLux":128000,"moonIlluminanceLux":5,
              "blockEmissionLuminanceCdM2":2000,"nightAirglowLuminanceCdM2":0.002,
-             "starLuminanceCdM2":10,"moonPhaseFixedFraction":0.1},
+             "starLuminanceCdM2":10,"moonPhaseFixedFraction":0.00001},
              "sky":{"sunNoonSouthTiltDegrees":30,"sunAngularRadiusDegrees":0.6,
-             "moonAngularRadiusDegrees":1.5,"sunDiscHalfAngleDegrees":16.7,
-             "moonDiscHalfAngleDegrees":11.31,"groundAlbedo":0.1,"horizonSoftenDegrees":15}}
+             "moonAngularRadiusDegrees":0.65,"groundAlbedo":0.1,"horizonSoftenDegrees":15}}
             """;
 
     @Test
@@ -26,13 +25,23 @@ final class RtLookPackageTest {
         RtLookPackage look = parse(VALID);
         assertEquals(6, look.bloom().levels());
         assertEquals(30.0f, look.sky().sunNoonSouthTiltDegrees());
+        assertEquals(0.6f, look.sky().sunAngularRadiusDegrees());
+        assertEquals(0.65f, look.sky().moonAngularRadiusDegrees());
         assertEquals(0.1f, look.sky().groundAlbedo());
     }
 
     @Test
+    void defaultPackageUsesMatchingProceduralDiscRadii() {
+        RtLookPackage look = RtLookPackage.current();
+        assertEquals(0.6f, look.sky().sunAngularRadiusDegrees());
+        assertEquals(0.65f, look.sky().moonAngularRadiusDegrees());
+        assertEquals(0.00001f, look.lighting().moonPhaseFixedFraction());
+    }
+
+    @Test
     void rejectsUnknownSchema() {
-        assertThrows(IllegalArgumentException.class, () -> parse(VALID.replace("\"schemaVersion\":4",
-                "\"schemaVersion\":3")));
+        assertThrows(IllegalArgumentException.class, () -> parse(VALID.replace("\"schemaVersion\":5",
+                "\"schemaVersion\":4")));
     }
 
     @Test

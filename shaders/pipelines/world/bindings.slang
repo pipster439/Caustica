@@ -16,6 +16,7 @@ import world_common;
 [[vk::binding(8, 0)]] [format("rg16f")] public RWTexture2D<float2> gSpecMotion;
 
 [[vk::binding(2, 0)]] public Sampler2D blockAlbedoAtlas;
+// Reserved descriptor slot. The miss shader draws procedural discs and does not sample this atlas.
 [[vk::binding(9, 0)]] public Sampler2D celestialsAtlas;
 [[vk::binding(10, 0)]] public Sampler2D skyViewLut;
 [[vk::binding(11, 0)]] public Sampler2D transmittanceLut;

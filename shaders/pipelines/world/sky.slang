@@ -431,12 +431,12 @@ public float3 celestialAxis(float noonTiltRad) {
 }
 
 /**
- * Tangent frame for a celestial body's square, kept level with the horizon: {@code right} is horizontal
- * and {@code up} lies in the vertical plane through the body. This keeps the sun and moon from rolling
- * about their own centres as they cross the sky. The same frame
- * builds the NEE shadow-ray square in math.slang, so the sampled light and the drawn body stay identical.
+ * Tangent frame for a celestial body, kept level with the horizon: {@code right} is horizontal and
+ * {@code up} lies in the vertical plane through the body. This keeps the sun and moon from rolling
+ * about their own centres as they cross the sky. The same frame builds the visible disc and the NEE
+ * light sample in math.slang, so the sampled light and the drawn body stay identical.
  */
-public void celestialSquareFrame(float3 bodyDir, out float3 right, out float3 up) {
+public void celestialTangentFrame(float3 bodyDir, out float3 right, out float3 up) {
     // Near the zenith the horizontal reference degenerates; the arc's tilt keeps the sun/moon well away
     // from it in practice, so any stable fallback will do.
     float3 reference = abs(bodyDir.y) > 0.9995 ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
@@ -445,22 +445,82 @@ public void celestialSquareFrame(float3 bodyDir, out float3 right, out float3 up
 }
 
 /**
- * Gnomonic projection of {@code dir} into a body's tangent square, in units of its half-angle:
- * {@code local} within [-1,1]² is on the body. A square (not a disc) because vanilla draws both bodies as
- * textured quads, and the sprite's own alpha then shapes what is actually visible.
+ * Project {@code dir} into a body's tangent frame. {@code local} is the tangent-plane displacement
+ * normalised by {@code sin(halfAngle)}, so {@code length(local) == 1} is the spherical-cap rim.
+ * {@code normal} is the outward surface normal of the visible hemisphere, pointing toward the viewer
+ * at the centre. The small margin outside the rim lets the caller antialias the edge with a narrow
+ * smoothstep without clipping it.
  */
-public bool celestialSquareLocal(float3 dir, float3 bodyDir, float halfAngle, out float2 local) {
-    local = float2(2.0, 2.0);
+public bool celestialDiscLocal(float3 dir, float3 bodyDir, float halfAngle,
+                               out float2 local, out float3 normal) {
+    local = float2(0.0);
+    normal = -bodyDir;
+    if (halfAngle <= 1.0e-6) {
+        return dot(dir, bodyDir) > 0.0;
+    }
     float c = dot(dir, bodyDir);
-    if (c <= 1.0e-3) {
+    if (c <= 1.0e-4) {
         return false;
     }
     float3 right;
     float3 up;
-    celestialSquareFrame(bodyDir, right, up);
-    float3 planar = dir / c; // the point where the ray pierces the body's tangent plane
-    local = float2(dot(planar, right), dot(planar, up)) / tan(halfAngle);
-    return all(abs(local) < float2(1.0, 1.0));
+    celestialTangentFrame(bodyDir, right, up);
+    float sinHalf = max(sin(halfAngle), 1.0e-8);
+    float2 tangent = float2(dot(dir, right), dot(dir, up)) / sinHalf;
+    float radius = length(tangent);
+    if (radius > 1.10) {
+        return false;
+    }
+    float radial = min(radius, 1.0);
+    float2 tangentDir = radius > 1.0e-8 ? tangent / radius : float2(0.0);
+    normal = normalize(-bodyDir * sqrt(max(1.0 - radial * radial, 0.0))
+            + right * tangentDir.x * radial + up * tangentDir.y * radial);
+    local = tangent;
+    return true;
+}
+
+/** Narrow antialiased coverage of the disc; {@code coneSpread} is one ray's angular footprint. */
+public float celestialDiscCoverage(float2 local, float halfAngle, float coneSpread) {
+    float edge = clamp(coneSpread / max(sin(halfAngle), 1.0e-5), 0.002, 0.12);
+    return 1.0 - smoothstep(1.0 - edge, 1.0 + edge, length(local));
+}
+
+/** The direction from the moon toward the sun that produces Minecraft's 0..7 phase sequence. */
+public float3 moonPhaseLightDirection(float3 moonDir, float phaseAngle) {
+    float3 right;
+    float3 up;
+    celestialTangentFrame(moonDir, right, up);
+    return normalize(-cos(phaseAngle) * moonDir + sin(phaseAngle) * right);
+}
+
+/**
+ * Illuminated fraction of the visible lunar disc. A sphere lit from angle {@code phaseAngle} has a
+ * projected lit fraction of (1 + cos(phaseAngle)) / 2; using that exact fraction keeps the visible
+ * phase and the phase-weighted NEE irradiance on the same energy budget.
+ */
+public float moonLitFraction(float moonPhaseIndex) {
+    float phaseAngle = clamp(moonPhaseIndex, 0.0, 8.0) * (SKY_PI / 4.0);
+    return 0.5 * (1.0 + cos(phaseAngle));
+}
+
+/**
+ * Lunar phase mask on the visible hemisphere. The terminator is narrow but not a hard step: the
+ * smoothstep represents the finite angular size of the solar source and keeps the mask stable under
+ * temporal accumulation. {@code earthshine} is the unlit-side floor.
+ */
+public float moonPhaseMask(float3 normal, float3 phaseLightDir, float phaseAngle, float earthshine) {
+    // The projected terminator is widest at quarter phase. At full and new moon it collapses to the
+    // limb, so the tiny floor keeps the mask numerically smooth without lighting a visible ring there.
+    float sinPhase = sin(phaseAngle);
+    if (abs(sinPhase) < 1.0e-5) {
+        // At the two discrete end states the terminator is exactly on the limb. A symmetric soft
+        // threshold would put a half-lit ring around the disc there, so resolve the end states
+        // directly: full moon is entirely lit and new moon is entirely earthshine.
+        return cos(phaseAngle) > 0.0 ? 1.0 : saturate(earthshine);
+    }
+    float width = 0.02 * abs(sinPhase);
+    float lit = smoothstep(-width, width, dot(normal, phaseLightDir));
+    return lerp(saturate(earthshine), 1.0, lit);
 }
 
 // ---- Per-frame sky state ------------------------------------------------------------------------
@@ -473,27 +533,22 @@ public struct SkyState {
     public float3 sunDir;
     public float3 moonDir;
     public float  sunIlluminance;      // lux, top of atmosphere
-    public float  moonIlluminance;     // lux, already scaled by the visible phase
+    public float  moonFullIlluminance; // lux, top of atmosphere at full moon
+    public float  moonIlluminance;     // lux, scaled by phase and earthshine
     public float  viewerRadiusKm;      // planet centre to viewer
-    public float  sunAngularRadius;    // NEE sampling half-angle, also the planet-shadow softness
+    public float  sunAngularRadius;    // visible/NEE half-angle, also the planet-shadow softness
     public float  moonAngularRadius;
-    public float  sunDiscHalfAngle;    // drawn size, decoupled from the NEE radius (vanilla quads are huge)
-    public float  moonDiscHalfAngle;
     public float  starAngle;
     public float  starLuminance;       // cd/m², MC's star brightness times the look package's anchor
     public float  airglowLuminance;    // cd/m², the real moonless-night floor (airglow + unresolved stars)
     public float  noonTilt;
     public float  groundAlbedo;
     public float  horizonSoften;       // radians below the horizon over which the ground fades in
-    public float  moonPhaseIndex;      // 0 full .. 4 new
-    public float4 sunUv;
-    public float4 moonUv;
+    public float  moonPhaseIndex;      // 0 full .. 4 new .. 7 waxing gibbous
+    public float  moonPhaseAngle;      // radians, 0 full .. π new
+    public float  moonEarthshine;      // unlit-side radiance fraction
+    public float  moonPhaseFactor;     // mean visible radiance / full-moon radiance
 };
-
-/** Minecraft's moon phases run 0 = full to 4 = new, then mirror back toward full through phase 7. */
-public float moonLitFraction(float moonPhaseIndex) {
-    return abs(moonPhaseIndex - 4.0) / 4.0;
-}
 
 public SkyState skyState(WorldPush push) {
     SkyState s;
@@ -501,32 +556,86 @@ public SkyState skyState(WorldPush push) {
     s.sunDir = celestialDirection(push.celestial.x, s.noonTilt);
     s.moonDir = celestialDirection(push.celestial.y, s.noonTilt);
     s.sunIlluminance = push.skyLook0.x;
-    // A fixed floor plus the visible phase: a new moon still casts a little directional light, which is
-    // a gameplay decision the look package owns rather than an astronomical one.
-    float phaseFixed = push.skyLook1.w;
-    s.moonIlluminance = push.skyLook0.y
-            * (phaseFixed + (1.0 - phaseFixed) * moonLitFraction(push.skyLook2.w));
+    s.moonFullIlluminance = push.skyLook0.y;
+    s.moonPhaseIndex = push.skyLook2.w;
+    s.moonPhaseAngle = clamp(s.moonPhaseIndex, 0.0, 8.0) * (SKY_PI / 4.0);
+    // Earthshine is the unlit-side floor. The phase-weighted total irradiance is what NEE consumes;
+    // the visible disc uses the same floor and the same projected lit fraction.
+    s.moonEarthshine = saturate(push.skyLook1.w);
+    s.moonPhaseFactor = s.moonEarthshine
+            + (1.0 - s.moonEarthshine) * moonLitFraction(s.moonPhaseIndex);
+    s.moonIlluminance = s.moonFullIlluminance * s.moonPhaseFactor;
     s.viewerRadiusKm = ATMOS_BOTTOM_KM + max(push.skyLook2.z, MIN_VIEWER_ALTITUDE_KM);
     s.sunAngularRadius = push.skyLook1.y;
     s.moonAngularRadius = push.skyLook1.z;
-    s.sunDiscHalfAngle = push.skyLook2.x;
-    s.moonDiscHalfAngle = push.skyLook2.y;
     s.starAngle = push.celestial.z;
     s.starLuminance = push.celestial.w * push.skyLook0.w;
     s.airglowLuminance = push.skyLook0.z;
     s.groundAlbedo = push.skyLook3.x;
     s.horizonSoften = push.skyLook3.y;
-    s.moonPhaseIndex = push.skyLook2.w;
-    s.sunUv = push.sunUv;
-    s.moonUv = push.moonUv;
     return s;
 }
 
 public struct CelestialLight {
     public float3 dir;
     public float3 illuminance;  // linear BT.709, lux at the viewer
-    public float  halfAngle;
+    public float  halfAngle;    // the same visible/NEE radius used by world.rmiss
+    public bool   isMoon;
+    public float  moonPhaseAngle;
+    public float  moonEarthshine;
+    public float  moonPhaseFactor;
 };
+
+// Solar limb darkening. The mean is the solid-angle average of the physical limb law, so dividing by
+// it preserves the look package's total solar irradiance while shaping the disc and its specular NEE
+// footprint.
+public static const float SUN_LIMB_U1 = 0.55;
+public static const float SUN_LIMB_U2 = 0.25;
+
+public float sunLimbDarkening(float mu) {
+    float oneMinusMu = 1.0 - saturate(mu);
+    return saturate(1.0 - SUN_LIMB_U1 * oneMinusMu
+            - SUN_LIMB_U2 * oneMinusMu * oneMinusMu);
+}
+
+/**
+ * Solid-angle mean of {@link sunLimbDarkening} over a spherical cap of half-angle {@code halfAngle}.
+ *
+ * <p>At sky position r (normalised by the cap rim), the physical limb coordinate is
+ * mu = sqrt(1 - r^2), and dOmega is proportional to r dr. The integral is therefore
+ * 2 * integral_0^1 I(sqrt(1-r^2)) r dr, not the mean over angular distance. The coefficients are a
+ * least-squares fit to that integral over the package's 0..20 degree range; the fit is within 1.5e-7
+ * of a 128-point quadrature, and at the default 0.6 degree radius it evaluates to 0.7749973.
+ */
+public float sunLimbSolidAngleMean(float halfAngle) {
+    float x = sin(halfAngle);
+    x *= x;
+    return 0.775 - x * (0.0245828435 + x * (0.0135519817
+            + x * (0.0088205733 + x * 0.0085018860)));
+}
+
+/**
+ * Relative radiance at one sample inside a celestial disc. The mean over the disc is one, so NEE can
+ * keep using the look package's total illuminance while reproducing the visible sun's limb darkening
+ * and the moon's phase mask. A sample outside the disc contributes zero.
+ */
+public float celestialRadianceWeight(CelestialLight light, float3 dir) {
+    if (light.halfAngle <= 1.0e-6) {
+        return 1.0;
+    }
+    float2 local;
+    float3 normal;
+    if (!celestialDiscLocal(dir, light.dir, light.halfAngle, local, normal)) {
+        return 0.0;
+    }
+    if (!light.isMoon) {
+        float mu = sqrt(max(1.0 - dot(local, local), 0.0));
+        return sunLimbDarkening(mu) / sunLimbSolidAngleMean(light.halfAngle);
+    }
+    float3 phaseLightDir = moonPhaseLightDirection(light.dir, light.moonPhaseAngle);
+    float mask = moonPhaseMask(normal, phaseLightDir, light.moonPhaseAngle, light.moonEarthshine);
+    return mask / max(light.moonPhaseFactor, 1.0e-6);
+}
 
 /**
  * The single directional light NEE samples: whichever of the two bodies actually delivers more light
@@ -550,10 +659,18 @@ public CelestialLight dominantCelestialLight(SkyState s, Sampler2D transmittance
         light.dir = s.sunDir;
         light.illuminance = sunLux;
         light.halfAngle = s.sunAngularRadius;
+        light.isMoon = false;
+        light.moonPhaseAngle = 0.0;
+        light.moonEarthshine = 0.0;
+        light.moonPhaseFactor = 1.0;
     } else {
         light.dir = s.moonDir;
         light.illuminance = moonLux;
         light.halfAngle = s.moonAngularRadius;
+        light.isMoon = true;
+        light.moonPhaseAngle = s.moonPhaseAngle;
+        light.moonEarthshine = s.moonEarthshine;
+        light.moonPhaseFactor = s.moonPhaseFactor;
     }
     return light;
 }

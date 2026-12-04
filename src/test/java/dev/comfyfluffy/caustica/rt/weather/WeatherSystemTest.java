@@ -1,0 +1,665 @@
+package dev.comfyfluffy.caustica.rt.weather;
+
+import dev.comfyfluffy.caustica.rt.weather.WeatherSystem.Tuning;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class WeatherSystemTest {
+    private static final float EPSILON = 1.0e-5f;
+    private static final double CAMERA_Y = 100.0;
+    private static final int SEA_LEVEL = 63;
+
+    @Test
+    void offModeClearsPrecipitationThunderAndSnow() {
+        WeatherState state = compute("off", 1.0f, 1.0f, true);
+
+        assertEquals(0.0f, state.precipitation());
+        assertEquals(0.0f, state.thunder());
+        assertFalse(state.snow());
+    }
+
+    @Test
+    void vanillaModeMirrorsAndClampsTheClientLevelValues() {
+        WeatherState state = compute("vanilla", 0.73f, 0.42f, false);
+        assertEquals(0.73f, state.precipitation(), EPSILON);
+        assertEquals(0.42f, state.thunder(), EPSILON);
+
+        WeatherState clamped = compute("VANILLA", 1.5f, -0.2f, false);
+        assertEquals(1.0f, clamped.precipitation());
+        assertEquals(0.0f, clamped.thunder());
+    }
+
+    @Test
+    void manualModeUsesConfiguredWeatherInsteadOfVanillaValues() {
+        Tuning tuning = tuning().manual(0.8f, 0.35f).build();
+        WeatherState state = compute("manual", 0.1f, 0.05f, false, tuning);
+
+        assertEquals(0.8f, state.precipitation(), EPSILON);
+        assertEquals(0.35f, state.thunder(), EPSILON);
+
+        WeatherState clamped = compute("manual", 0.0f, 0.0f, false, tuning().manual(2.0f, -1.0f).build());
+        assertEquals(1.0f, clamped.precipitation());
+        assertEquals(0.0f, clamped.thunder());
+    }
+
+    @Test
+    void unknownModeFallsBackToVanilla() {
+        WeatherState state = compute("storm-front", 0.31f, 0.17f, false);
+
+        assertEquals(0.31f, state.precipitation(), EPSILON);
+        assertEquals(0.17f, state.thunder(), EPSILON);
+    }
+
+    @Test
+    void dynamicModeIsDeterministicAndCombinesVanillaWeatherValues() {
+        for (long ticks : new long[]{0L, 1L, 12_345L, 95_999L, 192_002L}) {
+            WeatherState clearInputs = compute("dynamic", 0.0f, 0.0f, false, ticks, 7L,
+                    0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+            WeatherState stormInputs = compute("DYNAMIC", 1.0f, 1.0f, false, ticks, 7L,
+                    0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+            WeatherState repeated = compute("dynamic", 1.0f, 1.0f, false, ticks, 7L,
+                    0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+
+            assertEquals(stormInputs, repeated, "dynamic weather must stay deterministic");
+            assertTrue(stormInputs.precipitation() >= 1.0f - EPSILON);
+            assertTrue(stormInputs.thunder() >= 1.0f - EPSILON);
+            assertTrue(stormInputs.precipitation() >= clearInputs.precipitation());
+            assertTrue(stormInputs.thunder() >= clearInputs.thunder());
+        }
+    }
+
+    @Test
+    void dynamicModeKeepsItsCycleWhenTheServerIsClearButHonorsExplicitRain() {
+        WeatherState clear = compute("dynamic", 0.0f, 0.0f, false, 0L, 11L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+        WeatherState serverRain = compute("dynamic", 0.55f, 0.0f, false, 0L, 11L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+        WeatherState serverThunder = compute("dynamic", 0.0f, 0.4f, false, 0L, 11L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+
+        assertEquals(clear.precipitation(), compute("dynamic", 0.0f, 0.0f, false, 0L, 11L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults()).precipitation(), EPSILON);
+        assertTrue(serverRain.precipitation() >= 0.55f - EPSILON);
+        assertTrue(serverThunder.thunder() >= 0.4f - EPSILON);
+        assertTrue(serverThunder.precipitation() >= serverThunder.thunder() - EPSILON);
+    }
+
+    @Test
+    void dynamicModeProducesABoundedStormCycle() {
+        float minimumRain = 1.0f;
+        float maximumRain = 0.0f;
+        for (long ticks = 0; ticks < 96_000; ticks += 250) {
+            WeatherState state = compute("dynamic", 0.0f, 0.0f, false, ticks, 19L,
+                    0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+            float rain = state.precipitation();
+            float thunder = state.thunder();
+
+            assertTrue(rain >= 0.0f && rain <= 1.0f);
+            assertTrue(thunder >= 0.0f && thunder <= rain + EPSILON);
+            minimumRain = Math.min(minimumRain, rain);
+            maximumRain = Math.max(maximumRain, rain);
+        }
+
+        assertTrue(minimumRain <= 0.01f, "the cycle must contain clear weather");
+        assertTrue(maximumRain >= 0.5f, "the cycle must contain a substantial storm");
+    }
+
+    @Test
+    void dynamicModeUsesTheDimensionSeed() {
+        boolean foundDifference = false;
+        for (long ticks = 0; ticks < 96_000; ticks += 500) {
+            WeatherState first = compute("dynamic", 0.0f, 0.0f, false, ticks, 1L,
+                    0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+            WeatherState second = compute("dynamic", 0.0f, 0.0f, false, ticks, 2L,
+                    0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+            if (!first.equals(second)) {
+                foundDifference = true;
+                break;
+            }
+        }
+
+        assertTrue(foundDifference, "dimension identity must shift the storm cycle");
+    }
+
+    @Test
+    void stormIncreasesCloudsAndFogWhileReducingSunTransmission() {
+        WeatherState clear = compute("vanilla", 0.0f, 0.0f, false);
+        WeatherState storm = compute("vanilla", 1.0f, 1.0f, false);
+
+        assertTrue(storm.cloudCoverage() > clear.cloudCoverage());
+        assertTrue(storm.cloudDensity() > clear.cloudDensity());
+        assertTrue(storm.fogDensity() > clear.fogDensity());
+        assertTrue(storm.fogDensity() - clear.fogDensity() <= 0.01f);
+        assertTrue(storm.sunTransmittance() < clear.sunTransmittance());
+        assertTrue(storm.cloudCoverage() <= 1.0f);
+        assertTrue(storm.cloudDensity() <= 1.0f);
+    }
+
+    @Test
+    void stormDarkensSunAndSkyEvenWhenVolumetricCloudsAreDisabled() {
+        Tuning tuning = tuning()
+                .clouds(false)
+                .fog(false)
+                .storm(0.90f, 0.80f)
+                .build();
+        WeatherState clear = compute("vanilla", 0.0f, 0.0f, false, tuning);
+        WeatherState fullStorm = compute("vanilla", 1.0f, 1.0f, false, tuning);
+
+        assertEquals(1.0f, clear.stormSunTransmittance(), EPSILON);
+        assertEquals(1.0f, clear.stormSkyScale(), EPSILON);
+        assertEquals(0.10f, fullStorm.stormSunTransmittance(), EPSILON);
+        assertEquals(0.20f, fullStorm.stormSkyScale(), EPSILON);
+        assertTrue(fullStorm.stormSunTransmittance() < clear.stormSunTransmittance());
+        assertTrue(fullStorm.stormSkyScale() < clear.stormSkyScale());
+    }
+
+    @Test
+    void stormDimmingIsMonotonicAndClamped() {
+        float previousSun = 2.0f;
+        float previousSky = 2.0f;
+        for (int step = 0; step <= 20; step++) {
+            float intensity = step / 20.0f;
+            WeatherState state = compute("vanilla", intensity, intensity, false,
+                    tuning().storm(0.85f, 0.72f).build());
+            assertTrue(state.stormSunTransmittance() >= 0.15f - EPSILON);
+            assertTrue(state.stormSkyScale() >= 0.28f - EPSILON);
+            assertTrue(state.stormSunTransmittance() <= previousSun + EPSILON);
+            assertTrue(state.stormSkyScale() <= previousSky + EPSILON);
+            previousSun = state.stormSunTransmittance();
+            previousSky = state.stormSkyScale();
+        }
+    }
+
+    @Test
+    void cloudAndFogTogglesAreIndependentAndZeroTheirEffectiveDensity() {
+        WeatherState noClouds = compute("vanilla", 1.0f, 1.0f, false,
+                tuning().clouds(false).build());
+        assertFalse(noClouds.cloudsEnabled());
+        assertTrue(noClouds.fogEnabled());
+        assertEquals(0.0f, noClouds.cloudCoverage());
+        assertEquals(0.0f, noClouds.cloudDensity());
+        assertTrue(noClouds.fogDensity() > 0.0f);
+        assertEquals(1.0f, noClouds.sunTransmittance());
+
+        WeatherState noFog = compute("vanilla", 1.0f, 1.0f, false,
+                tuning().fog(false).build());
+        assertTrue(noFog.cloudsEnabled());
+        assertFalse(noFog.fogEnabled());
+        assertTrue(noFog.cloudCoverage() > 0.0f);
+        assertTrue(noFog.cloudDensity() > 0.0f);
+        assertEquals(0.0f, noFog.fogDensity());
+        assertTrue(noFog.sunTransmittance() < 1.0f);
+    }
+
+    @Test
+    void snowRequiresASnowyBiomeAndPositivePrecipitation() {
+        assertTrue(compute("vanilla", 0.2f, 0.0f, true).snow());
+        assertTrue(compute("vanilla", 0.0001f, 0.0f, true).snow());
+        assertFalse(compute("vanilla", 0.0f, 1.0f, true).snow());
+        assertFalse(compute("vanilla", 0.2f, 0.0f, false).snow());
+        assertFalse(compute("off", 1.0f, 1.0f, true).snow());
+
+        Tuning manual = tuning().manual(0.3f, 1.0f).build();
+        assertTrue(compute("manual", 0.0f, 0.0f, true, manual).snow());
+    }
+
+    @Test
+    void highCloudDeckUsesItsOwnCoverageHeightThicknessAndDetail() {
+        Tuning defaults = Tuning.defaults();
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, defaults);
+
+        assertTrue(state.highCloudsEnabled());
+        assertEquals(defaults.highCloudCoverage(), state.highCloudCoverage(), EPSILON);
+        assertEquals(defaults.highCloudDensity(), state.highCloudDensity(), EPSILON);
+        assertEquals((float) (SEA_LEVEL + defaults.highCloudBaseAltitude() - CAMERA_Y),
+                state.highCloudBaseRelative(), EPSILON);
+        assertEquals(defaults.highCloudThickness(), state.highCloudThickness(), EPSILON);
+        assertEquals(defaults.highCloudDetail(), state.highCloudDetailScale(), EPSILON);
+
+        Tuning custom = tuning()
+                .highClouds(true)
+                .highCloud(0.80f, 0.60f, 400, 90.0f, 3.0f)
+                .build();
+        WeatherState customState = compute("vanilla", 0.0f, 0.0f, false, custom);
+        assertEquals(0.80f, customState.highCloudCoverage(), EPSILON);
+        assertEquals(0.60f, customState.highCloudDensity(), EPSILON);
+        assertEquals((float) (SEA_LEVEL + 400 - CAMERA_Y), customState.highCloudBaseRelative(), EPSILON);
+        assertEquals(90.0f, customState.highCloudThickness(), EPSILON);
+        assertEquals(3.0f, customState.highCloudDetailScale(), EPSILON);
+    }
+
+    @Test
+    void cloudMasterSwitchAndHighDeckSwitchComposeAsOneFeature() {
+        Tuning noHigh = tuning().highClouds(false).build();
+        WeatherState state = compute("vanilla", 0.5f, 0.2f, false, noHigh);
+        assertFalse(state.highCloudsEnabled());
+        assertEquals(0.0f, state.highCloudCoverage());
+        assertEquals(0.0f, state.highCloudDensity());
+        assertTrue(state.cloudCoverage() > 0.0f);
+
+        Tuning masterOff = tuning().clouds(false).highClouds(true).build();
+        WeatherState noClouds = compute("vanilla", 0.5f, 0.2f, false, masterOff);
+        assertFalse(noClouds.cloudsEnabled());
+        assertFalse(noClouds.highCloudsEnabled());
+        assertEquals(0.0f, noClouds.cloudCoverage());
+        assertEquals(0.0f, noClouds.highCloudCoverage());
+
+        Tuning highOnly = tuning().cloudCoverage(0.0f).highCloud(0.8f, 0.6f, 640, 96.0f, 2.0f).build();
+        WeatherState highOnlyState = compute("vanilla", 0.0f, 0.0f, false, highOnly);
+        assertTrue(highOnlyState.cloudsEnabled());
+        assertEquals(0.0f, highOnlyState.cloudCoverage());
+        assertTrue(highOnlyState.highCloudsEnabled());
+        assertTrue(highOnlyState.highCloudCoverage() > 0.0f);
+    }
+
+    @Test
+    void highCloudsThickenDuringStormsWithoutChangingTheirConfiguredBase() {
+        Tuning tuning = tuning().highCloud(0.20f, 0.20f, 300, 48.0f, 1.5f).build();
+        WeatherState clear = compute("vanilla", 0.0f, 0.0f, false, tuning);
+        WeatherState storm = compute("vanilla", 1.0f, 1.0f, false, tuning);
+
+        assertTrue(storm.highCloudCoverage() > clear.highCloudCoverage());
+        assertTrue(storm.highCloudDensity() > clear.highCloudDensity());
+        assertEquals(clear.highCloudBaseRelative(), storm.highCloudBaseRelative(), EPSILON);
+        assertEquals(clear.highCloudThickness(), storm.highCloudThickness(), EPSILON);
+    }
+
+    @Test
+    void overlappingDeckAltitudesKeepTheHighDeckAboveTheLowDeckTop() {
+        Tuning overlapping = tuning()
+                .cloudCoverage(0.5f)
+                .cloudDensity(0.5f)
+                .cloudBase(128)
+                .cloudThickness(64.0f)
+                .highCloud(0.5f, 0.4f, 150, 40.0f, 1.5f)
+                .build();
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, overlapping);
+
+        assertEquals(state.cloudBaseRelative() + state.cloudThickness() + 2.0f,
+                state.highCloudBaseRelative(), EPSILON);
+
+        Tuning lowDeckOff = tuning()
+                .cloudCoverage(0.0f)
+                .cloudDensity(0.0f)
+                .cloudBase(128)
+                .cloudThickness(64.0f)
+                .highCloud(0.5f, 0.4f, 150, 40.0f, 1.5f)
+                .build();
+        WeatherState highOnly = compute("vanilla", 0.0f, 0.0f, false, lowDeckOff);
+        assertEquals((float) (SEA_LEVEL + 150 - CAMERA_Y), highOnly.highCloudBaseRelative(), EPSILON);
+    }
+
+    @Test
+    void layerHeightsAreRelativeToTheCamera() {
+        Tuning tuning = tuning().cloudBase(128).fogBase(-12).highCloud(0.3f, 0.3f, 320, 56.0f, 1.5f).build();
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, tuning);
+
+        assertEquals((float) (SEA_LEVEL + 128 - CAMERA_Y), state.cloudBaseRelative());
+        assertEquals((float) (SEA_LEVEL - 12 - CAMERA_Y), state.fogBaseRelative());
+        assertEquals((float) (SEA_LEVEL + 320 - CAMERA_Y), state.highCloudBaseRelative());
+    }
+
+    @Test
+    void windUsesConfiguredSpeedAndDirection() {
+        WeatherState northeast = compute("vanilla", 0.0f, 0.0f, false,
+                tuning().wind(10.0f, 45.0f).build());
+        assertEquals(10.0f * Math.sin(Math.toRadians(45.0)), northeast.windX(), EPSILON);
+        assertEquals(-10.0f * Math.cos(Math.toRadians(45.0)), northeast.windZ(), EPSILON);
+        assertEquals(10.0f, Math.hypot(northeast.windX(), northeast.windZ()), EPSILON);
+
+        WeatherState east = compute("vanilla", 0.0f, 0.0f, false,
+                tuning().wind(7.0f, 90.0f).build());
+        assertEquals(7.0f, east.windX(), EPSILON);
+        assertEquals(0.0f, east.windZ(), EPSILON);
+
+        WeatherState wrapped = compute("vanilla", 0.0f, 0.0f, false,
+                tuning().wind(4.0f, 360.0f).build());
+        assertEquals(0.0f, wrapped.windX(), EPSILON);
+        assertEquals(-4.0f, wrapped.windZ(), EPSILON);
+    }
+
+    @Test
+    void anchorUsesFloorModuloAcrossNegativeCoordinates() {
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, 0L, 0L,
+                4_097.75, CAMERA_Y, -0.01, SEA_LEVEL, Tuning.defaults());
+
+        assertEquals(1.0f, state.anchorX());
+        assertEquals(4_095.0f, state.anchorZ());
+    }
+
+    @Test
+    void animationTimeTracksWorldTicksAndNeverGoesNegative() {
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, 12_345L, 0L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+        assertEquals(617.25f, state.animationSeconds(), EPSILON);
+
+        WeatherState clamped = compute("vanilla", 0.0f, 0.0f, false, -40L, 0L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+        assertEquals(0.0f, clamped.animationSeconds());
+    }
+
+    @Test
+    void sunTransmittanceFollowsCloudOpticalDepth() {
+        Tuning tuning = tuning()
+                .cloudCoverage(0.5f)
+                .cloudDensity(0.5f)
+                .cloudThickness(100.0f)
+                .cloudShadowStrength(1.0f)
+                .highClouds(false)
+                .build();
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, tuning);
+        float expected = (float) Math.exp(-0.5 * 0.5 * 100.0 * 1.0 * 0.05);
+
+        assertEquals(expected, state.sunTransmittance(), EPSILON);
+        for (float rain = 0.0f; rain <= 1.0f; rain += 0.1f) {
+            WeatherState storm = compute("vanilla", rain, rain, false, tuning);
+            assertTrue(storm.sunTransmittance() >= 0.0f);
+            assertTrue(storm.sunTransmittance() <= 1.0f);
+        }
+
+        Tuning noShadow = tuning()
+                .cloudCoverage(0.5f)
+                .cloudDensity(0.5f)
+                .cloudThickness(100.0f)
+                .cloudShadowStrength(0.0f)
+                .highClouds(false)
+                .build();
+        assertEquals(1.0f, compute("vanilla", 0.0f, 0.0f, false, noShadow).sunTransmittance());
+    }
+
+    @Test
+    void cloudShadowStrengthCapsTheBroadTransmittanceReduction() {
+        Tuning tuning = tuning()
+                .cloudCoverage(1.0f)
+                .cloudDensity(1.0f)
+                .cloudThickness(200.0f)
+                .cloudShadowStrength(0.6f)
+                .highClouds(false)
+                .build();
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, tuning);
+        float denseExpected = 1.0f - 0.6f * (1.0f - (float) Math.exp(-10.0f));
+        assertEquals(denseExpected, state.sunTransmittance(), EPSILON);
+
+        Tuning partial = tuning().cloudCoverage(0.5f).cloudDensity(0.5f)
+                .cloudThickness(100.0f).cloudShadowStrength(0.6f).highClouds(false).build();
+        float rawDepth = 0.5f * 0.5f * 100.0f * 0.05f;
+        float expected = 1.0f - 0.6f * (1.0f - (float) Math.exp(-rawDepth));
+        assertEquals(expected, compute("vanilla", 0.0f, 0.0f, false, partial).sunTransmittance(),
+                EPSILON);
+    }
+
+    @Test
+    void highCloudDeckContributesToBroadSunTransmittance() {
+        Tuning tuning = tuning()
+                .cloudCoverage(0.0f)
+                .cloudDensity(0.0f)
+                .highCloud(0.6f, 0.5f, 640, 80.0f, 1.0f)
+                .cloudShadowStrength(1.0f)
+                .build();
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, tuning);
+        float expected = (float) Math.exp(-0.6 * 0.5 * 80.0 * 0.05);
+
+        assertEquals(expected, state.sunTransmittance(), EPSILON);
+        assertTrue(state.sunTransmittance() < 1.0f);
+    }
+
+    @Test
+    void weatherStateClampsNonFiniteAndOutOfRangeValues() {
+        WeatherState state = new WeatherState(
+                true, true,
+                -1.0f, 2.0f,
+                Float.NaN, Float.POSITIVE_INFINITY,
+                Float.NEGATIVE_INFINITY, Float.NaN,
+                -5.0f, 0.1f, -3, 99,
+                1.0f, Float.NaN, -1.0f, 1.0e6f,
+                2.0f, -1.0f, 2.0f, false,
+                8_193.5f, -1.5f,
+                true, -1.0f, 2.0f, Float.NaN, -5.0f, 99.0f, 2.0f, -1.0f);
+
+        assertEquals(0.0f, state.cloudCoverage());
+        assertEquals(1.0f, state.cloudDensity());
+        assertEquals(0.0f, state.cloudBaseRelative());
+        assertEquals(16.0f, state.cloudThickness());
+        assertEquals(0.0f, state.windX());
+        assertEquals(0.0f, state.windZ());
+        assertEquals(0.0f, state.animationSeconds());
+        assertEquals(0.25f, state.cloudDetailScale());
+        assertEquals(8, state.cloudSteps());
+        assertEquals(8, state.cloudLightSteps());
+        assertEquals(0.1f, state.fogDensity());
+        assertEquals(0.0f, state.fogBaseRelative());
+        assertEquals(0.0f, state.fogFalloff());
+        assertEquals(2_048.0f, state.fogMaxDistance());
+        assertEquals(1.0f, state.precipitation());
+        assertEquals(0.0f, state.thunder());
+        assertEquals(1.0f, state.sunTransmittance());
+        assertEquals(1.5f, state.anchorX());
+        assertEquals(4_094.5f, state.anchorZ());
+        assertEquals(0.0f, state.highCloudCoverage());
+        assertEquals(1.0f, state.highCloudDensity());
+        assertEquals(0.0f, state.highCloudBaseRelative());
+        assertEquals(8.0f, state.highCloudThickness());
+        assertEquals(4.0f, state.highCloudDetailScale());
+        assertEquals(1.0f, state.stormSunTransmittance());
+        assertEquals(0.0f, state.stormSkyScale());
+    }
+
+    @Test
+    void allModesStayFiniteAndBoundedForExtremeInputs() {
+        String[] modes = {null, "off", "vanilla", "dynamic", "manual", "unknown"};
+        float[] levels = {Float.NaN, Float.POSITIVE_INFINITY, -1.0f, 0.0f, 0.5f, 1.0f, 2.0f};
+        long[] ticks = {Long.MIN_VALUE, -96_000L, -1L, 0L, 1L, 95_999L, Long.MAX_VALUE};
+        double[] coordinates = {
+                Double.NEGATIVE_INFINITY, -1.0e200, -4096.25, -0.5, 0.0,
+                0.5, 4097.75, 1.0e200, Double.POSITIVE_INFINITY, Double.NaN};
+        int[] seaLevels = {Integer.MIN_VALUE, -64, 0, 63, 320, Integer.MAX_VALUE};
+
+        for (int index = 0; index < 240; index++) {
+            String mode = modes[index % modes.length];
+            float rain = levels[(index * 3 + 1) % levels.length];
+            float thunder = levels[(index * 5 + 2) % levels.length];
+            boolean snowy = (index & 1) == 0;
+            long worldTicks = ticks[(index * 7 + 3) % ticks.length];
+            long seed = (index * 2_654_435_761L) ^ ticks[(index * 11 + 5) % ticks.length];
+            double camX = coordinates[(index * 13 + 7) % coordinates.length];
+            double camY = coordinates[(index * 17 + 11) % coordinates.length];
+            double camZ = coordinates[(index * 19 + 13) % coordinates.length];
+            int seaLevel = seaLevels[(index * 23 + 17) % seaLevels.length];
+
+            WeatherState state = WeatherSystem.compute(mode, rain, thunder, snowy, worldTicks, seed,
+                    camX, camY, camZ, seaLevel, Tuning.defaults());
+            assertValidState(state);
+        }
+    }
+
+    private static WeatherState compute(String mode, float rain, float thunder, boolean snow) {
+        return compute(mode, rain, thunder, snow, Tuning.defaults());
+    }
+
+    private static WeatherState compute(String mode, float rain, float thunder, boolean snow, Tuning tuning) {
+        return compute(mode, rain, thunder, snow, 0L, 0L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, tuning);
+    }
+
+    private static WeatherState compute(
+            String mode,
+            float rain,
+            float thunder,
+            boolean snow,
+            long worldTicks,
+            long dimensionSeed,
+            double camX,
+            double camY,
+            double camZ,
+            int seaLevel,
+            Tuning tuning) {
+        return WeatherSystem.compute(mode, rain, thunder, snow, worldTicks, dimensionSeed,
+                camX, camY, camZ, seaLevel, tuning);
+    }
+
+    private static void assertValidState(WeatherState state) {
+        assertTrue(state.cloudCoverage() >= 0.0f && state.cloudCoverage() <= 1.0f);
+        assertTrue(state.cloudDensity() >= 0.0f && state.cloudDensity() <= 1.0f);
+        assertTrue(Float.isFinite(state.cloudBaseRelative()));
+        assertTrue(state.cloudThickness() >= 16.0f && state.cloudThickness() <= 256.0f);
+        assertTrue(Float.isFinite(state.windX()));
+        assertTrue(Float.isFinite(state.windZ()));
+        assertTrue(Float.isFinite(state.animationSeconds()) && state.animationSeconds() >= 0.0f);
+        assertTrue(state.cloudDetailScale() >= 0.25f && state.cloudDetailScale() <= 4.0f);
+        assertTrue(state.cloudSteps() >= 8 && state.cloudSteps() <= 64);
+        assertTrue(state.cloudLightSteps() >= 0 && state.cloudLightSteps() <= 8);
+        assertTrue(state.fogDensity() >= 0.0f && state.fogDensity() <= 0.1f);
+        assertTrue(Float.isFinite(state.fogBaseRelative()));
+        assertTrue(state.fogFalloff() >= 0.0f && state.fogFalloff() <= 0.1f);
+        assertTrue(state.fogMaxDistance() >= 32.0f && state.fogMaxDistance() <= 2048.0f);
+        assertTrue(state.precipitation() >= 0.0f && state.precipitation() <= 1.0f);
+        assertTrue(state.thunder() >= 0.0f && state.thunder() <= 1.0f);
+        assertTrue(state.sunTransmittance() >= 0.0f && state.sunTransmittance() <= 1.0f);
+        assertTrue(state.anchorX() >= 0.0f && state.anchorX() < 4096.0f);
+        assertTrue(state.anchorZ() >= 0.0f && state.anchorZ() < 4096.0f);
+        assertTrue(state.highCloudCoverage() >= 0.0f && state.highCloudCoverage() <= 1.0f);
+        assertTrue(state.highCloudDensity() >= 0.0f && state.highCloudDensity() <= 1.0f);
+        assertTrue(Float.isFinite(state.highCloudBaseRelative()));
+        assertTrue(state.highCloudThickness() >= 8.0f && state.highCloudThickness() <= 128.0f);
+        assertTrue(state.highCloudDetailScale() >= 0.25f && state.highCloudDetailScale() <= 4.0f);
+        assertTrue(state.stormSunTransmittance() >= 0.0f && state.stormSunTransmittance() <= 1.0f);
+        assertTrue(state.stormSkyScale() >= 0.0f && state.stormSkyScale() <= 1.0f);
+    }
+
+    private static TuningBuilder tuning() {
+        return new TuningBuilder();
+    }
+
+    private static final class TuningBuilder {
+        private float manualRain;
+        private float manualThunder;
+        private boolean cloudsEnabled = true;
+        private float cloudCoverage = 0.45f;
+        private float cloudDensity = 0.55f;
+        private int cloudBaseAltitude = 128;
+        private float cloudThickness = 64.0f;
+        private float cloudShadowStrength = 0.65f;
+        private float windSpeed = 10.0f;
+        private float windDirection = 45.0f;
+        private boolean fogEnabled = true;
+        private float fogDensity = 0.0012f;
+        private int fogBaseAltitude;
+        private float fogFalloff = 0.012f;
+        private float fogMaxDistance = 512.0f;
+        private boolean highCloudsEnabled = true;
+        private float highCloudCoverage = 0.28f;
+        private float highCloudDensity = 0.32f;
+        private int highCloudBaseAltitude = 320;
+        private float highCloudThickness = 56.0f;
+        private float highCloudDetail = 1.7f;
+        private float stormLightStrength = 0.85f;
+        private float stormSkyDarkening = 0.72f;
+
+        private TuningBuilder manual(float rain, float thunder) {
+            this.manualRain = rain;
+            this.manualThunder = thunder;
+            return this;
+        }
+
+        private TuningBuilder clouds(boolean enabled) {
+            this.cloudsEnabled = enabled;
+            return this;
+        }
+
+        private TuningBuilder cloudCoverage(float coverage) {
+            this.cloudCoverage = coverage;
+            return this;
+        }
+
+        private TuningBuilder cloudDensity(float density) {
+            this.cloudDensity = density;
+            return this;
+        }
+
+        private TuningBuilder cloudBase(int altitude) {
+            this.cloudBaseAltitude = altitude;
+            return this;
+        }
+
+        private TuningBuilder cloudThickness(float thickness) {
+            this.cloudThickness = thickness;
+            return this;
+        }
+
+        private TuningBuilder cloudShadowStrength(float strength) {
+            this.cloudShadowStrength = strength;
+            return this;
+        }
+
+        private TuningBuilder wind(float speed, float direction) {
+            this.windSpeed = speed;
+            this.windDirection = direction;
+            return this;
+        }
+
+        private TuningBuilder fog(boolean enabled) {
+            this.fogEnabled = enabled;
+            return this;
+        }
+
+        private TuningBuilder fogBase(int altitude) {
+            this.fogBaseAltitude = altitude;
+            return this;
+        }
+
+        private TuningBuilder highClouds(boolean enabled) {
+            this.highCloudsEnabled = enabled;
+            return this;
+        }
+
+        private TuningBuilder highCloud(float coverage, float density, int baseAltitude,
+                                        float thickness, float detail) {
+            this.highCloudCoverage = coverage;
+            this.highCloudDensity = density;
+            this.highCloudBaseAltitude = baseAltitude;
+            this.highCloudThickness = thickness;
+            this.highCloudDetail = detail;
+            return this;
+        }
+
+        private TuningBuilder storm(float lightStrength, float skyDarkening) {
+            this.stormLightStrength = lightStrength;
+            this.stormSkyDarkening = skyDarkening;
+            return this;
+        }
+
+        private Tuning build() {
+            return new Tuning(
+                    manualRain,
+                    manualThunder,
+                    2.0f,
+                    cloudsEnabled,
+                    cloudCoverage,
+                    cloudDensity,
+                    cloudBaseAltitude,
+                    cloudThickness,
+                    1.0f,
+                    24,
+                    4,
+                    windSpeed,
+                    windDirection,
+                    cloudShadowStrength,
+                    fogEnabled,
+                    fogDensity,
+                    fogBaseAltitude,
+                    fogFalloff,
+                    fogMaxDistance,
+                    highCloudsEnabled,
+                    highCloudCoverage,
+                    highCloudDensity,
+                    highCloudBaseAltitude,
+                    highCloudThickness,
+                    highCloudDetail,
+                    stormLightStrength,
+                    stormSkyDarkening);
+        }
+    }
+}

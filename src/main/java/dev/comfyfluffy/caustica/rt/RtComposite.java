@@ -21,15 +21,12 @@ import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Int4;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.texture.TextureAtlas;
-import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.ModelBakery;
 import net.minecraft.core.BlockPos;
 import net.minecraft.data.AtlasIds;
-import net.minecraft.resources.Identifier;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.attribute.EnvironmentAttributes;
-import net.minecraft.world.level.MoonPhase;
 import net.minecraft.world.level.material.FluidState;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -70,6 +67,8 @@ import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtToneLut;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
+import dev.comfyfluffy.caustica.rt.weather.WeatherState;
+import dev.comfyfluffy.caustica.rt.weather.WeatherSystem;
 
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
@@ -122,6 +121,8 @@ public final class RtComposite {
     }
 
     private static final int WATER_ANCHOR_MASK = 4095;
+    private static final float SKY_ANGLE_JUMP_RAD = 0.25f;
+    private static final float SKY_TILT_JUMP_RAD = 1.0e-4f;
     // The versioned look package owns every photometric anchor and the sky geometry. Its sun illuminance is the
     // photometric solar constant at the top of the atmosphere; the shader's transmittance LUT brings that
     // to ~117,000 lux under a zenith sun and reddens/dims it through sunset, and because world.rmiss tints
@@ -129,11 +130,9 @@ public final class RtComposite {
     //
     // world.rgen consumes it as ILLUMINANCE at normal incidence (lux) — the NEE term is brdf·E·ndl with no
     // solid-angle factor, and the diffuse BRDF's 1/π turns 100,000 lux into
-    // 31,800 cd/m² white / 5,730 cd/m² 18%-grey noon surface. It is therefore independent of the sky
-    // package's angular radii, which only jitter the shadow ray and so only set penumbra softness.
+    // 31,800 cd/m² white / 5,730 cd/m² 18%-grey noon surface. The angular radii therefore set the
+    // visible disc and NEE footprint, not the total irradiance; both consumers use the same radius.
     private static final RtLookPackage LOOK = RtLookPackage.current();
-    private static final Identifier SUN_ID = Identifier.withDefaultNamespace("sun");
-    private static final Identifier[] MOON_IDS = createMoonIds();
     // Sign of the sub-pixel jitter as reported to DLSS-RR + applied to the primary ray, mirroring the
     // validated DLSS-SR convention (Vulkan flipped clip space wants Y negated).
     private static float jitterSignX() {
@@ -274,6 +273,15 @@ public final class RtComposite {
     private float mvCamDeltaZ;
     private boolean mvHasPrev;
     private float previousWaterWaveTime;
+    private float previousSunAngle;
+    private float previousMoonAngle;
+    private float previousStarAngle;
+    private float previousNoonTilt;
+    private float pendingSunAngle;
+    private float pendingMoonAngle;
+    private float pendingStarAngle;
+    private float pendingNoonTilt;
+    private boolean skyAngleHistoryValid;
     private boolean waterWaveTimeValid;
     private long atlasSampler;
     private boolean failed;
@@ -286,17 +294,6 @@ public final class RtComposite {
     private double camY;
     private double camZ;
     private boolean frameCaptured;
-    private long celestialUvAtlasHandle;
-    private int celestialUvMoonPhase = -1;
-    private float sunU0;
-    private float sunV0;
-    private float sunU1 = 1f;
-    private float sunV1 = 1f;
-    private float moonU0;
-    private float moonV0;
-    private float moonU1 = 1f;
-    private float moonV1 = 1f;
-
     // Per-frame TLAS resources, rebuilt in place from a small ring of persistent slots (see
     // RtAccel.TlasRing — replaces the old create-and-defer-destroy-per-frame churn whose VMA slow path
     // showed up as rare multi-ms prepareTlas spikes).
@@ -316,15 +313,6 @@ public final class RtComposite {
     /** This frame's TLAS handle (0 if none built yet), for {@code dev.comfyfluffy.caustica.rt.overlay} occlusion queries. */
     public long currentTlasHandle() {
         return currentTlasHandle;
-    }
-
-    private static Identifier[] createMoonIds() {
-        MoonPhase[] phases = MoonPhase.values();
-        Identifier[] ids = new Identifier[phases.length];
-        for (int i = 0; i < phases.length; i++) {
-            ids[i] = Identifier.withDefaultNamespace("moon/" + phases[i].getSerializedName());
-        }
-        return ids;
     }
 
     public boolean hasFailed() {
@@ -504,6 +492,12 @@ public final class RtComposite {
     /** Reset exposure filtering after an explicit render-state invalidation such as F3+A. */
     public void resetExposureHistory() {
         exposure.requestReset();
+        invalidateSkyAngleHistory();
+    }
+
+    /** Drop the previous celestial angles when the next RT frame has no valid predecessor. */
+    private void invalidateSkyAngleHistory() {
+        skyAngleHistoryValid = false;
     }
 
     /**
@@ -585,6 +579,7 @@ public final class RtComposite {
             // linger until an explicit invalidate, which would otherwise present a stale/empty HDR image as a
             // black menu background). Skip RT so the present path falls back to vanilla SDR / the PQ SDR
             // convert path, which shows the menu + panorama correctly.
+            invalidateSkyAngleHistory();
             return false;
         }
         try {
@@ -668,6 +663,7 @@ public final class RtComposite {
             refreshMaterialBindingsIfNeeded(ctx);
             updateMotion();
             recordFrame(ctx, active, nativeColor);
+            commitSkyAngleHistory();
             if (!loggedActive) {
                 loggedActive = true;
                 CausticaMod.LOGGER.info("RT composite active (terrain): {}x{}, RT output replaces the world target", width, height);
@@ -779,9 +775,9 @@ public final class RtComposite {
         RtBlockMaterials.INSTANCE.bindPages(worldPipeline, sampler);
         RtMaterialRegistry.INSTANCE.rebuild(ctx, RtBlockMaterials.INSTANCE, materialOverrides);
         materialBindingsReady = true;
-        // Sky rewrite: bind the vanilla celestials atlas (sun + moon phases) for world.rmiss. The view
-        // handle is stable across frames; the shader only samples it inside the sun/moon discs (sky
-        // directions), so the block-atlas fallback is never read if the celestials atlas isn't ready.
+        // The world descriptor layout reserves a celestials-atlas slot. The miss shader draws
+        // procedural discs and does not sample this image; binding the atlas keeps the layout valid
+        // across resource reloads and avoids a separate descriptor-set variant.
         long celView = celestialsAtlasView();
         if (worldPipeline.hasSkyAtlas()) {
             worldPipeline.setSkyAtlas(celView != 0L ? celView : atlasView, sampler);
@@ -792,7 +788,6 @@ public final class RtComposite {
                         skyLut.sampler());
             }
         }
-        setCelestialUvAtlas(celView);
         // Atlas UVs and material IDs are one resource epoch. Drop old terrain as a unit rather than
         // incrementally displaying old UVs/IDs against the new atlas/table.
         RtTerrain.requestFullClear();
@@ -832,7 +827,7 @@ public final class RtComposite {
     public void onResourceReloadStart() {
         reloadRebindRequested = true;
         materialBindingsReady = false;
-        setCelestialUvAtlas(0L);
+        invalidateSkyAngleHistory();
         RtEntities.INSTANCE.onResourceReload();
         RtContext ctx = RtContext.currentOrNull();
         if (ctx != null) {
@@ -973,6 +968,7 @@ public final class RtComposite {
         exposure.ensureResources(ctx);
 
         mvHasPrev = false; // recreated images -> first MV frame is zero
+        invalidateSkyAngleHistory();
         waterWaveTimeValid = false;
         if (worldPipeline != null) {
             worldPipeline.setStorageImage(output.view);
@@ -1079,6 +1075,18 @@ public final class RtComposite {
             if (waterWaves()) {
                 flags |= 0b10000; // animated water wave normals
             }
+            WeatherState weather = WeatherSystem.sample(
+                    level, camX, camY, camZ,
+                    Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false));
+            if (weather.cloudsEnabled() || weather.highCloudsEnabled()) {
+                flags |= 1 << 8;
+            }
+            if (weather.fogEnabled()) {
+                flags |= 1 << 9;
+            }
+            if (weather.snow()) {
+                flags |= 1 << 10;
+            }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint
             // comes from the primitive; this is the fallback for a camera already inside the medium.
@@ -1137,8 +1145,23 @@ public final class RtComposite {
                     sky.look1(),
                     sky.look2(),
                     sky.look3(),
+                    sky.skyPrev(),
                     sky.sunUv(),
                     sky.moonUv(),
+                    new Float4(weather.cloudCoverage(), weather.cloudDensity(),
+                            weather.cloudBaseRelative(), weather.cloudThickness()),
+                    new Float4(weather.fogDensity(), weather.fogBaseRelative(),
+                            weather.fogFalloff(), weather.fogMaxDistance()),
+                    new Float4(weather.windX(), weather.windZ(),
+                            weather.animationSeconds(), weather.precipitation()),
+                    new Float4(weather.sunTransmittance(), weather.thunder(),
+                            weather.snow() ? 1f : 0f, weather.cloudDetailScale()),
+                    new Float4(weather.anchorX(), weather.anchorZ(),
+                            weather.cloudSteps(), weather.cloudLightSteps()),
+                    new Float4(weather.highCloudCoverage(), weather.highCloudDensity(),
+                            weather.highCloudBaseRelative(), weather.highCloudThickness()),
+                    new Float4(weather.stormSunTransmittance(), weather.stormSkyScale(),
+                            weather.highCloudDetailScale(), 0f),
                     waterParams,
                     waterAnchor,
                     mvCurProjView,
@@ -1335,9 +1358,8 @@ public final class RtComposite {
     }
 
     private record SkyPush(Float4 celestial, Float4 look0, Float4 look1, Float4 look2, Float4 look3,
+                           Float4 skyPrev,
                            Float4 sunUv, Float4 moonUv) {}
-
-    private record CelestialUv(Float4 sun, Float4 moon) {}
 
     /**
      * This frame's sky state: Minecraft's four eased celestial angles, its star brightness, the moon
@@ -1375,70 +1397,55 @@ public final class RtComposite {
         // dusk/dawn exactly like vanilla's.
         float starAngle = probe.getValue(EnvironmentAttributes.STAR_ANGLE, partial) * toRadians;
         float starBrightness = probe.getValue(EnvironmentAttributes.STAR_BRIGHTNESS, partial);
-        float moonPhase = probe.getValue(EnvironmentAttributes.MOON_PHASE, partial).index(); // 0 full .. 4 new
+        // 0 full, 4 new, then back toward full through waxing phases.
+        float moonPhase = probe.getValue(EnvironmentAttributes.MOON_PHASE, partial).index();
 
         RtLookPackage.Sky sky = LOOK.sky();
         RtLookPackage.Lighting lighting = LOOK.lighting();
-        CelestialUv uv = celestialUv(moonPhase);
-        return new SkyPush(
+        float noonTilt = sky.sunNoonSouthTiltDegrees() * toRadians;
+        // A teleport/time-set/dimension switch changes the angles by much more than one rendered
+        // frame. Treating that as ordinary angular motion would feed a full-screen MV to RR and smear
+        // the old sky across the new one; zero motion for that frame is the correct fallback.
+        boolean historyUsable = skyAngleHistoryValid
+                && Math.abs(wrappedAngleDelta(sunAngle, previousSunAngle)) <= SKY_ANGLE_JUMP_RAD
+                && Math.abs(wrappedAngleDelta(moonAngle, previousMoonAngle)) <= SKY_ANGLE_JUMP_RAD
+                && Math.abs(wrappedAngleDelta(starAngle, previousStarAngle)) <= SKY_ANGLE_JUMP_RAD
+                && Math.abs(noonTilt - previousNoonTilt) <= SKY_TILT_JUMP_RAD;
+        float previousSun = historyUsable ? previousSunAngle : sunAngle;
+        float previousMoon = historyUsable ? previousMoonAngle : moonAngle;
+        float previousStar = historyUsable ? previousStarAngle : starAngle;
+        pendingSunAngle = sunAngle;
+        pendingMoonAngle = moonAngle;
+        pendingStarAngle = starAngle;
+        pendingNoonTilt = noonTilt;
+        SkyPush result = new SkyPush(
                 new Float4(sunAngle, moonAngle, starAngle, starBrightness),
                 new Float4(lighting.sunIlluminanceLux(), lighting.moonIlluminanceLux(),
                         lighting.nightAirglowLuminanceCdM2(), lighting.starLuminanceCdM2()),
-                new Float4(sky.sunNoonSouthTiltDegrees() * toRadians,
+                new Float4(noonTilt,
                         sky.sunAngularRadiusDegrees() * toRadians,
                         sky.moonAngularRadiusDegrees() * toRadians,
                         lighting.moonPhaseFixedFraction()),
-                new Float4(sky.sunDiscHalfAngleDegrees() * toRadians,
-                        sky.moonDiscHalfAngleDegrees() * toRadians,
-                        viewerAltitudeKm, moonPhase),
+                new Float4(0f, 0f, viewerAltitudeKm, moonPhase),
                 new Float4(sky.groundAlbedo(), sky.horizonSoftenDegrees() * toRadians, 0f, 0f),
-                uv.sun(),
-                uv.moon());
+                new Float4(previousSun, previousMoon, previousStar, 0f),
+                new Float4(0f, 0f, 1f, 1f),
+                new Float4(0f, 0f, 1f, 1f));
+        return result;
     }
 
-    /**
-     * Push the celestials-atlas UV rects (u0,v0,u1,v1) for the sun sprite and the current moon-phase
-     * sprite, so world.rmiss can sample the real vanilla textures on the discs. Atlas-not-ready (early
-     * boot / no resources) leaves full-range UVs and the shader's block-atlas fallback covers it.
-     */
-    private CelestialUv celestialUv(float moonPhaseIndex) {
-        if (celestialUvAtlasHandle == 0L) {
-            setCelestialUvAtlas(celestialsAtlasView());
-        }
-        int phase = Math.clamp((int) moonPhaseIndex, 0, MOON_IDS.length - 1);
-        if (phase != celestialUvMoonPhase) {
-            refreshCelestialUvCache(phase);
-        }
-        return new CelestialUv(
-                new Float4(sunU0, sunV0, sunU1, sunV1),
-                new Float4(moonU0, moonV0, moonU1, moonV1));
+    private void commitSkyAngleHistory() {
+        previousSunAngle = pendingSunAngle;
+        previousMoonAngle = pendingMoonAngle;
+        previousStarAngle = pendingStarAngle;
+        previousNoonTilt = pendingNoonTilt;
+        skyAngleHistoryValid = true;
     }
 
-    private void setCelestialUvAtlas(long atlasHandle) {
-        if (celestialUvAtlasHandle == atlasHandle) {
-            return;
-        }
-        celestialUvAtlasHandle = atlasHandle;
-        celestialUvMoonPhase = -1;
-        sunU0 = 0f; sunV0 = 0f; sunU1 = 1f; sunV1 = 1f;
-        moonU0 = 0f; moonV0 = 0f; moonU1 = 1f; moonV1 = 1f;
-    }
-
-    private void refreshCelestialUvCache(int moonPhase) {
-        sunU0 = 0f; sunV0 = 0f; sunU1 = 1f; sunV1 = 1f;
-        moonU0 = 0f; moonV0 = 0f; moonU1 = 1f; moonV1 = 1f;
-        try {
-            if (celestialUvAtlasHandle != 0L) {
-                TextureAtlas atlas = Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.CELESTIALS);
-                TextureAtlasSprite sun = atlas.getSprite(SUN_ID);
-                sunU0 = sun.getU0(); sunV0 = sun.getV0(); sunU1 = sun.getU1(); sunV1 = sun.getV1();
-                TextureAtlasSprite moon = atlas.getSprite(MOON_IDS[moonPhase]);
-                moonU0 = moon.getU0(); moonV0 = moon.getV0(); moonU1 = moon.getU1(); moonV1 = moon.getV1();
-            }
-        } catch (Exception ignored) {
-            // celestials atlas not yet loaded — keep full-range UVs (fallback texture is the block atlas)
-        }
-        celestialUvMoonPhase = moonPhase;
+    private static float wrappedAngleDelta(float current, float previous) {
+        float delta = current - previous;
+        float turn = (float) (Math.PI * 2.0);
+        return delta - (float) Math.rint(delta / turn) * turn;
     }
 
     private static Float4 linearAcesCgFromSrgb(double r, double g, double b, float w) {

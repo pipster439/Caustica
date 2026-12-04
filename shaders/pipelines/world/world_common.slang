@@ -53,7 +53,7 @@ public struct WorldPush {
     public float3   camDelta;
     public uint     spp;
     public float2   jitter;
-    public uint     flags;            // bit0 submerged, bit4 waves
+    public uint     flags;            // bit0 submerged, bit4 waves, bit8 clouds, bit9 fog, bit10 snow
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
     // 26.2 timeline drives them through a cubic-bezier ease and a datapack may replace the track, so
@@ -64,15 +64,27 @@ public struct WorldPush {
     // x sun illuminance (lux, top of atmosphere), y full-moon illuminance (lux), z night airglow
     // (cd/m²), w star luminance anchor (cd/m²).
     public float4   skyLook0;
-    // x noon south tilt (rad), y sun NEE half-angle (rad), z moon NEE half-angle (rad),
-    // w moon-phase fixed light fraction.
+    // x noon south tilt (rad), y sun angular radius (rad), z moon angular radius (rad),
+    // w moon earthshine fraction.
     public float4   skyLook1;
-    // x drawn sun half-angle (rad), y drawn moon half-angle (rad), z viewer altitude (km),
-    // w moon phase index (0 full .. 4 new).
+    // x/y reserved, z viewer altitude (km), w moon phase index (0 full .. 4 new).
     public float4   skyLook2;
-    public float4   skyLook3;         // x ground albedo, yzw reserved
-    public float4   sunUv;            // vanilla sun sprite atlas rect (u0,v0,u1,v1)
-    public float4   moonUv;           // vanilla current-moon-phase sprite atlas rect
+    public float4   skyLook3;         // x ground albedo, y horizon soften, zw reserved
+    // xyz = previous frame's sun/moon/star angles (rad), w reserved. Rendering uses the current
+    // angles above; the guide pass uses this history to reproject the moving celestial sphere.
+    public float4   skyPrev;
+    public float4   sunUv;            // reserved atlas rect; procedural discs do not sample it
+    public float4   moonUv;           // reserved atlas rect; procedural discs do not sample it
+    // Volumetric weather. The CPU anchors the cloud domain to the camera's world XZ modulo 4096 so
+    // terrain rebasing cannot move the cloud field; all layer heights are relative to the camera so a
+    // rebase only changes the shared origin, not the layer geometry.
+    public float4   weatherClouds;    // x coverage 0..1, y density 0..1, z base relative camera blocks, w thickness blocks
+    public float4   weatherFog;       // x density at base 1/block, y base relative camera blocks, z falloff 1/block, w max distance blocks
+    public float4   weatherMotion;    // x wind x blocks/s, y wind z blocks/s, z animation seconds, w precipitation 0..1
+    public float4   weatherLight;     // x global sun transmittance 0..1, y thunder 0..1, z snow 0..1, w detail scale
+    public float4   weatherAnchor;    // x camera world X mod 4096, y world Z mod 4096, z cloud steps, w light steps
+    public float4   weatherHighClouds; // x coverage 0..1, y density 0..1, z base relative camera blocks, w thickness blocks
+    public float4   weatherStorm;      // x storm sun transmittance 0..1, y storm sky luminance scale 0..1, z high-cloud detail, w reserved
     public float4   waterParams;      // xyz linear ACEScg camera-biome water tint, w wave time (s)
     public float4   waterAnchor;      // xy world-stable wave-domain anchor, z previous wave time
     public float4x4 curViewProj;      // forward camera-relative view-projection

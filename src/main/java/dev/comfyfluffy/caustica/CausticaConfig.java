@@ -1,10 +1,14 @@
 package dev.comfyfluffy.caustica;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
+import com.electronwill.nightconfig.core.Config;
 import com.electronwill.nightconfig.core.file.CommentedFileConfig;
 import com.electronwill.nightconfig.core.file.FileNotFoundAction;
 import com.electronwill.nightconfig.toml.TomlFormat;
+import java.lang.ref.WeakReference;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.DoubleUnaryOperator;
@@ -27,9 +31,14 @@ import org.slf4j.LoggerFactory;
 public final class CausticaConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger("Caustica");
     private static final List<RuntimeSetting<?>> SETTINGS = new CopyOnWriteArrayList<>();
+    // CommentedConfig equality is content-based; weak references plus identity checks track snapshots safely.
+    private static final List<WeakReference<CommentedConfig>> TYPE_ERRORS = new CopyOnWriteArrayList<>();
 
     private static final Path CONFIG_PATH = resolveConfigPath();
-    private static final CommentedFileConfig FILE = loadFile(CONFIG_PATH);
+    private static final LoadedFile STARTUP_FILE = loadFile(CONFIG_PATH);
+    private static final boolean CONFIG_EXISTED = STARTUP_FILE.existed();
+    private static volatile boolean CONFIG_LOAD_FAILED = !STARTUP_FILE.loaded();
+    private static volatile CommentedFileConfig FILE = STARTUP_FILE.config();
 
     private CausticaConfig() {
     }
@@ -40,6 +49,11 @@ public final class CausticaConfig {
 
     public static Path configPath() {
         return CONFIG_PATH;
+    }
+
+    /** Whether the active config file has not been loaded successfully. Automatic writes must not replace it. */
+    public static boolean hasLoadFailure() {
+        return CONFIG_LOAD_FAILED || hasTypeError(FILE);
     }
 
     public static void reloadFromSystemProperties() {
@@ -59,14 +73,23 @@ public final class CausticaConfig {
             Rt.ENABLED, Rt.Composite.SPP, Rt.Composite.MAX_BOUNCES, Rt.Terrain.ASYNC_DISPATCH_PER_PASS, Rt.Omm.ENABLED,
             Rt.Entities.ENABLED, Rt.Entities.GLOW_ENABLED, Rt.EntityTextures.MAX_TEXTURES, Rt.DlssRr.ENABLED, Rt.Fg.ENABLED,
             Rt.Reflex.ENABLED, Rt.Exposure.MODE, Rt.Tonemap.GAMMA, Rt.FrameStats.ENABLED,
-            Rt.Screenshots.EXR_ENABLED, Rt.Hdr.ENABLED, Ngx.PATH,
+            Rt.Screenshots.EXR_ENABLED, Rt.Hdr.ENABLED, Rt.Weather.MODE,
+            Rt.Lights.RIS_CANDIDATES, Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
+            Ngx.PATH,
         };
     }
 
-    /** Writes the default config file if it does not exist yet. */
-    public static void saveIfMissing() {
+    /** Writes the default config only when the file was absent at startup and loaded successfully. */
+    public static synchronized void saveIfMissing() {
         ensureRegistered();
-        if (FILE.valueMap().isEmpty()) {
+        if (hasLoadFailure()) {
+            LOGGER.error("Skipping default Caustica config write because {} could not be loaded; "
+                    + "the config file was not written and live settings fall back to defaults "
+                    + "or system properties",
+                    CONFIG_PATH);
+            return;
+        }
+        if (!CONFIG_EXISTED) {
             save();
         }
     }
@@ -79,6 +102,53 @@ public final class CausticaConfig {
             setting.writeToFile(FILE);
         }
         FILE.save();
+        clearTypeErrors(FILE);
+        CONFIG_LOAD_FAILED = false;
+    }
+
+    /**
+     * Re-reads {@code caustica.toml} and applies every setting using the same system-property
+     * precedence as startup. A malformed or ill-typed file is rejected as a whole, leaving the live values intact.
+     */
+    public static synchronized boolean reload() {
+        return reload(CONFIG_PATH);
+    }
+
+    /** Loads and stages a config snapshot from the given path; the public overload uses {@link #CONFIG_PATH}. */
+    static synchronized boolean reload(Path path) {
+        ensureRegistered();
+        CommentedFileConfig loaded = createFileConfig(path);
+        List<PendingSetting<?>> pending = new ArrayList<>(SETTINGS.size());
+        try {
+            loaded.load();
+            for (RuntimeSetting<?> setting : SETTINGS) {
+                pending.add(stage(setting, loaded));
+            }
+        } catch (Exception e) {
+            closeQuietly(loaded);
+            CONFIG_LOAD_FAILED = true;
+            LOGGER.warn("Failed to reload Caustica config {}", path, e);
+            return false;
+        }
+        if (hasTypeError(loaded)) {
+            closeQuietly(loaded);
+            CONFIG_LOAD_FAILED = true;
+            LOGGER.error("Rejected Caustica config {} because it contains a value of the wrong TOML type; "
+                    + "live values were left unchanged", path);
+            return false;
+        }
+
+        CommentedFileConfig previous = FILE;
+        FILE = loaded;
+        for (PendingSetting<?> setting : pending) {
+            setting.apply();
+        }
+        writeComments();
+        CONFIG_LOAD_FAILED = false;
+        closeQuietly(previous);
+        clearTypeErrors(previous);
+        LOGGER.info("Reloaded Caustica config from {}", path);
+        return true;
     }
 
     private static void writeComments() {
@@ -106,6 +176,16 @@ public final class CausticaConfig {
                         + " ui-nits controls UI brightness; peak-nits must be 500, 1000, 2000, or 4000.");
         FILE.setComment("screenshots",
                 " exr-enabled saves an ACEScg EXR beside the normal F2 PNG while ray tracing is active.");
+        FILE.setComment("weather",
+                " Visual weather driven by vanilla rain, a deterministic storm cycle, or manual values.\n"
+                        + " Only the visual rain/thunder state is changed; this does not modify server weather.\n"
+                        + " storm-light-strength and storm-sky-darkening control how strongly rain and thunder dim sunlight and the sky.");
+        FILE.setComment("clouds",
+                " Two volumetric cloud decks. Low clouds use the top-level coverage/density/altitude/thickness values;\n"
+                        + " high clouds use the clouds.high table. Altitudes are above the dimension's sea level.\n"
+                        + " steps and light-steps trade raymarch quality for GPU cost.");
+        FILE.setComment("fog",
+                " Height fog applied to the ray-traced image. base-altitude is above sea level.");
     }
 
     private static Path resolveConfigPath() {
@@ -116,30 +196,135 @@ public final class CausticaConfig {
         }
     }
 
-    private static CommentedFileConfig loadFile(Path path) {
-        CommentedFileConfig config = CommentedFileConfig.builder(path, TomlFormat.instance())
+    static LoadedFile loadFile(Path path) {
+        boolean existed = Files.isRegularFile(path);
+        CommentedFileConfig config = createFileConfig(path);
+        try {
+            config.load();
+            return new LoadedFile(config, existed, true);
+        } catch (Exception e) {
+            LOGGER.error("Failed to read Caustica config {}; leaving it untouched and using defaults "
+                    + "or system properties", path, e);
+            closeQuietly(config);
+            return new LoadedFile(emptyFileConfig(path), existed, false);
+        }
+    }
+
+    private static CommentedFileConfig createFileConfig(Path path) {
+        return CommentedFileConfig.builder(path, TomlFormat.instance())
                 .onFileNotFound(FileNotFoundAction.CREATE_EMPTY)
                 .preserveInsertionOrder()
                 .sync()
                 .build();
+    }
+
+    private static CommentedFileConfig emptyFileConfig(Path path) {
+        return CommentedFileConfig.builder(path, TomlFormat.instance())
+                .onFileNotFound(FileNotFoundAction.READ_NOTHING)
+                .preserveInsertionOrder()
+                .sync()
+                .build();
+    }
+
+    private static void closeQuietly(CommentedFileConfig config) {
         try {
-            config.load();
-        } catch (Exception e) {
-            LOGGER.warn("Failed to read Caustica config {}: {}", path, e.toString());
+            config.close();
+        } catch (Exception ignored) {
         }
-        return config;
     }
 
-    private static Boolean fileBoolean(String tomlPath) {
-        return FILE.contains(tomlPath) ? FILE.<Boolean>get(tomlPath) : null;
+    private static <T> PendingSetting<T> stage(RuntimeSetting<T> setting, CommentedConfig config) {
+        return new PendingSetting<>(setting, setting.resolveFrom(config));
     }
 
-    private static Number fileNumber(String tomlPath) {
-        return FILE.contains(tomlPath) ? FILE.<Number>get(tomlPath) : null;
+    private static Boolean fileBoolean(CommentedConfig config, String tomlPath) {
+        return fileValue(config, tomlPath, Boolean.class, "a boolean");
     }
 
-    private static String fileString(String tomlPath) {
-        return FILE.contains(tomlPath) ? FILE.<String>get(tomlPath) : null;
+    private static Number fileNumber(CommentedConfig config, String tomlPath) {
+        return fileValue(config, tomlPath, Number.class, "a number");
+    }
+
+    private static String fileString(CommentedConfig config, String tomlPath) {
+        return fileValue(config, tomlPath, String.class, "a string");
+    }
+
+    private static <T> T fileValue(CommentedConfig config, String tomlPath, Class<T> expectedType, String expectedName) {
+        if (!config.contains(tomlPath)) {
+            String parentPath = nonTableParent(config, tomlPath);
+            if (parentPath != null) {
+                if (!hasTypeError(config)) {
+                    LOGGER.error("Invalid Caustica config structure at '{}': expected a table while reading '{}'; "
+                                    + "automatic writes are disabled for this config until it is fixed or explicitly saved",
+                            parentPath, tomlPath);
+                }
+                markTypeError(config);
+            }
+            return null;
+        }
+        Object value = config.get(tomlPath);
+        if (expectedType.isInstance(value)) {
+            return expectedType.cast(value);
+        }
+        markTypeError(config);
+        LOGGER.error("Invalid Caustica config value at '{}': expected {}, got {}; automatic writes are disabled "
+                        + "for this config until it is fixed or explicitly saved",
+                tomlPath, expectedName, value == null ? "null" : value.getClass().getSimpleName());
+        return null;
+    }
+
+    /** Returns the first parent path that is not a table, or {@code null} when every parent is a table. */
+    private static String nonTableParent(CommentedConfig config, String tomlPath) {
+        Config current = config;
+        int start = 0;
+        while (true) {
+            int end = tomlPath.indexOf('.', start);
+            if (end < 0) {
+                return null;
+            }
+            String segment = tomlPath.substring(start, end);
+            if (!current.contains(segment)) {
+                return null;
+            }
+            Object value = current.get(segment);
+            if (!(value instanceof Config next)) {
+                return tomlPath.substring(0, end);
+            }
+            current = next;
+            start = end + 1;
+        }
+    }
+
+    static boolean hasTypeError(CommentedConfig config) {
+        for (WeakReference<CommentedConfig> reference : TYPE_ERRORS) {
+            CommentedConfig candidate = reference.get();
+            if (candidate == config) {
+                return true;
+            }
+            if (candidate == null) {
+                TYPE_ERRORS.remove(reference);
+            }
+        }
+        return false;
+    }
+
+    private static void markTypeError(CommentedConfig config) {
+        if (!hasTypeError(config)) {
+            TYPE_ERRORS.add(new WeakReference<>(config));
+        }
+    }
+
+    private static void clearTypeErrors(CommentedConfig config) {
+        TYPE_ERRORS.removeIf(reference -> {
+            CommentedConfig candidate = reference.get();
+            return candidate == null || candidate == config;
+        });
+    }
+
+    /** Test isolation hook: clears in-memory load failures without reading or writing the config file. */
+    static void resetLoadFailureForTests() {
+        CONFIG_LOAD_FAILED = false;
+        TYPE_ERRORS.clear();
     }
 
     public interface RuntimeSetting<T> {
@@ -156,6 +341,12 @@ public final class CausticaConfig {
         void set(T value);
 
         void reloadFromSystemProperties();
+
+        /** Resolves a value from the given TOML snapshot without changing this setting. */
+        T resolveFrom(CommentedConfig config);
+
+        /** Commits a previously resolved value. */
+        void applyResolved(T value);
 
         /** Writes this setting's current value into the given config at {@link #tomlPath()}. */
         void writeToFile(CommentedConfig config);
@@ -210,17 +401,27 @@ public final class CausticaConfig {
         }
 
         @Override
+        public Boolean resolveFrom(CommentedConfig config) {
+            Boolean fromFile = fileBoolean(config, tomlPath);
+            String prop = System.getProperty(key);
+            if (prop != null) {
+                return Boolean.parseBoolean(prop.trim());
+            }
+            return fromFile != null ? fromFile : defaultValue;
+        }
+
+        @Override
+        public void applyResolved(Boolean value) {
+            this.value = value;
+        }
+
+        @Override
         public void writeToFile(CommentedConfig config) {
             config.set(tomlPath, value);
         }
 
         private boolean resolveInitial() {
-            String prop = System.getProperty(key);
-            if (prop != null) {
-                return Boolean.parseBoolean(prop.trim());
-            }
-            Boolean fromFile = fileBoolean(tomlPath);
-            return fromFile != null ? fromFile : defaultValue;
+            return resolveFrom(FILE);
         }
     }
 
@@ -284,11 +485,8 @@ public final class CausticaConfig {
         }
 
         @Override
-        public void writeToFile(CommentedConfig config) {
-            config.set(tomlPath, value);
-        }
-
-        private int resolveInitial() {
+        public Integer resolveFrom(CommentedConfig config) {
+            Number fromFile = fileNumber(config, tomlPath);
             String prop = System.getProperty(key);
             if (prop != null) {
                 try {
@@ -297,8 +495,21 @@ public final class CausticaConfig {
                     return defaultValue;
                 }
             }
-            Number fromFile = fileNumber(tomlPath);
             return fromFile != null ? sanitize.applyAsInt(fromFile.intValue()) : defaultValue;
+        }
+
+        @Override
+        public void applyResolved(Integer value) {
+            this.value = value;
+        }
+
+        @Override
+        public void writeToFile(CommentedConfig config) {
+            config.set(tomlPath, value);
+        }
+
+        private int resolveInitial() {
+            return resolveFrom(FILE);
         }
     }
 
@@ -377,6 +588,29 @@ public final class CausticaConfig {
         }
 
         @Override
+        public Float resolveFrom(CommentedConfig config) {
+            Number fromFile = fileNumber(config, tomlPath);
+            String prop = System.getProperty(key);
+            if (prop != null) {
+                try {
+                    return (float) valueClamp.applyAsDouble(
+                            inputTransform.applyAsDouble(Double.parseDouble(prop.trim())));
+                } catch (NumberFormatException e) {
+                    return defaultValue;
+                }
+            }
+            if (fromFile == null) {
+                return defaultValue;
+            }
+            return (float) valueClamp.applyAsDouble(inputTransform.applyAsDouble(fromFile.doubleValue()));
+        }
+
+        @Override
+        public void applyResolved(Float value) {
+            this.value = value;
+        }
+
+        @Override
         public void writeToFile(CommentedConfig config) {
             // Round-trip through Float.toString() so the file gets the shortest decimal that reproduces
             // this float (e.g. "0.6"), not outputTransform's raw double with float's binary noise spelled
@@ -386,19 +620,7 @@ public final class CausticaConfig {
         }
 
         private float resolveInitial() {
-            String prop = System.getProperty(key);
-            if (prop != null) {
-                try {
-                    return (float) valueClamp.applyAsDouble(inputTransform.applyAsDouble(Double.parseDouble(prop.trim())));
-                } catch (NumberFormatException e) {
-                    return defaultValue;
-                }
-            }
-            Number fromFile = fileNumber(tomlPath);
-            if (fromFile == null) {
-                return defaultValue;
-            }
-            return (float) valueClamp.applyAsDouble(inputTransform.applyAsDouble(fromFile.doubleValue()));
+            return resolveFrom(FILE);
         }
     }
 
@@ -449,17 +671,27 @@ public final class CausticaConfig {
         }
 
         @Override
+        public String resolveFrom(CommentedConfig config) {
+            String fromFile = fileString(config, tomlPath);
+            String prop = System.getProperty(key);
+            if (prop != null) {
+                return sanitize.apply(prop);
+            }
+            return sanitize.apply(fromFile != null ? fromFile : defaultValue);
+        }
+
+        @Override
+        public void applyResolved(String value) {
+            this.value = value;
+        }
+
+        @Override
         public void writeToFile(CommentedConfig config) {
             config.set(tomlPath, value);
         }
 
         private String resolveInitial() {
-            String prop = System.getProperty(key);
-            if (prop != null) {
-                return sanitize.apply(prop);
-            }
-            String fromFile = fileString(tomlPath);
-            return sanitize.apply(fromFile != null ? fromFile : defaultValue);
+            return resolveFrom(FILE);
         }
     }
 
@@ -506,6 +738,18 @@ public final class CausticaConfig {
         }
 
         @Override
+        public String resolveFrom(CommentedConfig config) {
+            String fromFile = fileString(config, tomlPath);
+            String prop = System.getProperty(key);
+            return prop != null ? prop : fromFile;
+        }
+
+        @Override
+        public void applyResolved(String value) {
+            this.value = value;
+        }
+
+        @Override
         public void writeToFile(CommentedConfig config) {
             if (value != null) {
                 config.set(tomlPath, value);
@@ -515,9 +759,17 @@ public final class CausticaConfig {
         }
 
         private String resolveInitial() {
-            String prop = System.getProperty(key);
-            return prop != null ? prop : fileString(tomlPath);
+            return resolveFrom(FILE);
         }
+    }
+
+    private record PendingSetting<T>(RuntimeSetting<T> setting, T value) {
+        private void apply() {
+            setting.applyResolved(value);
+        }
+    }
+
+    record LoadedFile(CommentedFileConfig config, boolean existed, boolean loaded) {
     }
 
     public static final class Rt {
@@ -565,6 +817,97 @@ public final class CausticaConfig {
                     bool("caustica.rt.blasCompaction", "terrain.blas-compaction", true);
 
             private Terrain() {
+            }
+        }
+
+        /**
+         * Visual weather, volumetric clouds, and height fog. Layer altitudes are relative to the
+         * dimension's sea level; fog density and falloff are per block, and wind is in blocks per second.
+         */
+        public static final class Weather {
+            public static final StringSetting MODE =
+                    string("caustica.rt.weather.mode", "weather.mode", "vanilla", Weather::sanitizeMode);
+            public static final FloatSetting MANUAL_RAIN =
+                    clampedFloat("caustica.rt.weather.manualRain", "weather.manual-rain", 0.0f, 0.0f, 1.0f);
+            public static final FloatSetting MANUAL_THUNDER =
+                    clampedFloat("caustica.rt.weather.manualThunder", "weather.manual-thunder", 0.0f, 0.0f, 1.0f);
+            public static final FloatSetting TRANSITION_SECONDS =
+                    clampedFloat("caustica.rt.weather.transitionSeconds", "weather.transition-seconds",
+                            2.0f, 0.0f, 30.0f);
+            public static final FloatSetting STORM_LIGHT_STRENGTH =
+                    clampedFloat("caustica.rt.weather.stormLightStrength", "weather.storm-light-strength",
+                            0.85f, 0.0f, 1.0f);
+            public static final FloatSetting STORM_SKY_DARKENING =
+                    clampedFloat("caustica.rt.weather.stormSkyDarkening", "weather.storm-sky-darkening",
+                            0.72f, 0.0f, 1.0f);
+
+            public static final BooleanSetting CLOUDS_ENABLED =
+                    bool("caustica.rt.weather.clouds.enabled", "clouds.enabled", true);
+            public static final FloatSetting CLOUD_COVERAGE =
+                    clampedFloat("caustica.rt.weather.cloudCoverage", "clouds.coverage", 0.45f, 0.0f, 1.0f);
+            public static final FloatSetting CLOUD_DENSITY =
+                    clampedFloat("caustica.rt.weather.cloudDensity", "clouds.density", 0.55f, 0.0f, 1.0f);
+            public static final IntSetting CLOUD_BASE_ALTITUDE =
+                    clampedInt("caustica.rt.weather.cloudBaseAltitude", "clouds.base-altitude", 128, 0, 1024);
+            public static final FloatSetting CLOUD_THICKNESS =
+                    clampedFloat("caustica.rt.weather.cloudThickness", "clouds.thickness", 64.0f, 16.0f, 256.0f);
+            public static final FloatSetting CLOUD_DETAIL =
+                    clampedFloat("caustica.rt.weather.cloudDetail", "clouds.detail", 1.0f, 0.25f, 4.0f);
+            public static final IntSetting CLOUD_STEPS =
+                    clampedInt("caustica.rt.weather.cloudSteps", "clouds.steps", 24, 8, 64);
+            public static final IntSetting CLOUD_LIGHT_STEPS =
+                    clampedInt("caustica.rt.weather.cloudLightSteps", "clouds.light-steps", 4, 0, 8);
+            public static final FloatSetting WIND_SPEED =
+                    clampedFloat("caustica.rt.weather.windSpeed", "clouds.wind-speed", 10.0f, 0.0f, 64.0f);
+            public static final FloatSetting WIND_DIRECTION =
+                    clampedFloat("caustica.rt.weather.windDirection", "clouds.wind-direction",
+                            45.0f, 0.0f, 360.0f);
+            public static final FloatSetting CLOUD_SHADOW_STRENGTH =
+                    clampedFloat("caustica.rt.weather.cloudShadowStrength", "clouds.shadow-strength",
+                            0.65f, 0.0f, 1.0f);
+            public static final BooleanSetting HIGH_CLOUDS_ENABLED =
+                    bool("caustica.rt.weather.highClouds.enabled", "clouds.high.enabled", true);
+            public static final FloatSetting HIGH_CLOUD_COVERAGE =
+                    clampedFloat("caustica.rt.weather.highCloudCoverage", "clouds.high.coverage",
+                            0.28f, 0.0f, 1.0f);
+            public static final FloatSetting HIGH_CLOUD_DENSITY =
+                    clampedFloat("caustica.rt.weather.highCloudDensity", "clouds.high.density",
+                            0.32f, 0.0f, 1.0f);
+            public static final IntSetting HIGH_CLOUD_BASE_ALTITUDE =
+                    clampedInt("caustica.rt.weather.highCloudBaseAltitude", "clouds.high.base-altitude",
+                            320, 0, 1024);
+            public static final FloatSetting HIGH_CLOUD_THICKNESS =
+                    clampedFloat("caustica.rt.weather.highCloudThickness", "clouds.high.thickness",
+                            56.0f, 8.0f, 128.0f);
+            public static final FloatSetting HIGH_CLOUD_DETAIL =
+                    clampedFloat("caustica.rt.weather.highCloudDetail", "clouds.high.detail",
+                            1.7f, 0.25f, 4.0f);
+
+            public static final BooleanSetting FOG_ENABLED =
+                    bool("caustica.rt.weather.fog.enabled", "fog.enabled", true);
+            public static final FloatSetting FOG_DENSITY =
+                    clampedFloat("caustica.rt.weather.fogDensity", "fog.density", 0.0012f, 0.0f, 0.1f);
+            public static final IntSetting FOG_BASE_ALTITUDE =
+                    clampedInt("caustica.rt.weather.fogBaseAltitude", "fog.base-altitude", 0, -256, 2048);
+            public static final FloatSetting FOG_FALLOFF =
+                    clampedFloat("caustica.rt.weather.fogFalloff", "fog.falloff", 0.012f, 0.0f, 0.1f);
+            public static final FloatSetting FOG_MAX_DISTANCE =
+                    clampedFloat("caustica.rt.weather.fogMaxDistance", "fog.max-distance", 512.0f, 32.0f, 2048.0f);
+
+            private Weather() {
+            }
+
+            private static String sanitizeMode(String value) {
+                if ("off".equalsIgnoreCase(value)) {
+                    return "off";
+                }
+                if ("dynamic".equalsIgnoreCase(value)) {
+                    return "dynamic";
+                }
+                if ("manual".equalsIgnoreCase(value)) {
+                    return "manual";
+                }
+                return "vanilla";
             }
         }
 

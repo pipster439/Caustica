@@ -114,6 +114,13 @@ public float3 primaryRayDir(float2 ndc) {
     return normalize(farP - nearP);
 }
 
+// Camera-ray origin in the same rebased space as the primary pass. The indirect pass reconstructs it
+// from the pixel to integrate media over the camera-to-interface prefix that Pass A consumed.
+public float3 primaryRayOrigin(float2 ndc) {
+    float4 nearH = mul(worldPush.invViewProj, float4(ndc.x, ndc.y, 1.0, 1.0));
+    return nearH.xyz / nearH.w + worldPush.camOffset;
+}
+
 public float primaryRayConeSpread(float2 ndc, float2 size, float3 dir) {
     float2 onePixelNdc = 2.0 / size;
     float3 dx = primaryRayDir(ndc + float2(onePixelNdc.x, 0.0));
@@ -136,19 +143,23 @@ public float3 cosineDir(float3 n, inout uint s) {
     return normalize(local.x * t + local.y * b + local.z * n);
 }
 
-// Soft shadows: sample a direction within the light's SQUARE angular extent about `axis`. MC's sun/moon
-// are square quads, so the NEE shadow ray samples a square (not a cone) — the same square, in the same
-// horizon-levelled tangent frame (sky.celestialSquareFrame), that world.rmiss draws the visible body in.
-// Averaged over frames by DLSS-RR this yields soft penumbrae that widen with occluder distance
-// (contact-hardening) for free. halfAngle <= 0 ⇒ exact direction (hard).
-public float3 sampleSquare(float3 axis, float halfAngle, inout uint s) {
+// Soft shadows: sample a direction uniformly inside the body's spherical-cap angular extent. The
+// visible disc in world.rmiss uses the same radius and the same horizon-levelled tangent frame, so
+// the NEE light footprint and the drawn body have identical size and shape. Averaged over frames by
+// DLSS-RR this yields soft penumbrae that widen with occluder distance (contact-hardening) for free.
+// halfAngle <= 0 ⇒ exact direction (hard).
+public float3 sampleCelestialDisc(float3 axis, float halfAngle, inout uint s) {
+    if (halfAngle <= 1.0e-7) {
+        return axis;
+    }
     float3 right;
     float3 up;
-    celestialSquareFrame(axis, right, up);
-    float t = tan(halfAngle);
-    float u = (rndf(s) * 2.0 - 1.0) * t;
-    float v = (rndf(s) * 2.0 - 1.0) * t;
-    return normalize(axis + u * right + v * up);
+    celestialTangentFrame(axis, right, up);
+    float cosHalf = cos(halfAngle);
+    float cosAlpha = 1.0 - rndf(s) * (1.0 - cosHalf);
+    float sinAlpha = sqrt(max(0.0, 1.0 - cosAlpha * cosAlpha));
+    float phi = 2.0 * PI * rndf(s);
+    return normalize(cosAlpha * axis + sinAlpha * (cos(phi) * right + sin(phi) * up));
 }
 
 // Sample a GGX visible-normal (VNDF, Heitz 2018) about geometric normal n for view ve, returning the

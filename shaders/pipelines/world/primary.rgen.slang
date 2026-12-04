@@ -54,6 +54,7 @@ public PathSegment tracePrimary(PathSegment seg,
                 gv_rough = 1.0;
                 gv_hitCamRel = rd * 1.0e6;
                 gv_motionUseRefracted = false;
+                gv_isSky = true;
                 gv_motionObjDisp = float3(0.0, 0.0, 0.0);
                 gv_spec = makeSpecSurface(gv_hitCamRel, gv_normal, 1.0, SKY_SPEC_ALBEDO);
             }
@@ -77,6 +78,7 @@ public PathSegment tracePrimary(PathSegment seg,
                 gv_normal = n;
                 gv_hitCamRel = hitPos - worldPush.camOffset;
                 gv_motionUseRefracted = false;
+                gv_isSky = false;
                 gv_motionObjDisp = payload.motionPrev;
                 gv_emissive = payloadEmission() > 0.0;
                 if (material == MATERIAL_PARTICLE) {
@@ -142,6 +144,7 @@ public PathSegment tracePrimary(PathSegment seg,
             gv_emissive = false;
             gv_hitCamRel = hitPos - worldPush.camOffset;
             gv_motionUseRefracted = false;
+            gv_isSky = false;
             gv_motionObjDisp = isWater ? float3(0.0, 0.0, 0.0) : payload.motionPrev;
             gv_spec = makeSpecSurface(gv_hitCamRel, n, previousNormal, geometricNormal,
                                       isWater ? float3(0.0, 0.0, 0.0) : float3(payload.motionPrev),

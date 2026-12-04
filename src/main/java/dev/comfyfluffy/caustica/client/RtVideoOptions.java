@@ -82,7 +82,8 @@ public final class RtVideoOptions {
                 float ev = tenths / 10.0f;
                 String sign = ev > 0.0f ? "+" : "";
                 return Options.genericValueLabel(caption,
-                        Component.literal(sign + String.format(Locale.ROOT, "%.1f EV", ev)));
+                        Component.translatable("caustica.options.rt.manualEv.value",
+                                sign + String.format(Locale.ROOT, "%.1f", ev)));
             },
             new OptionInstance.IntRange(-150, 150),
             Math.clamp(Math.round(setting.value() * 10.0f), -150, 150),
@@ -171,7 +172,8 @@ public final class RtVideoOptions {
         return new OptionInstance<>(
             "caustica.options.rt.hdrUiBrightness",
             OptionInstance.cachedConstantTooltip(Component.translatable("caustica.options.rt.hdrUiBrightness.tooltip")),
-            (caption, nits) -> Options.genericValueLabel(caption, Component.literal(nits + " nits")),
+            (caption, nits) -> Options.genericValueLabel(caption,
+                    Component.translatable("caustica.options.rt.unit.nits", nits)),
             new OptionInstance.IntRange(80, 500),
             Math.clamp(Math.round(setting.value()), 80, 500),
             nits -> setting.set(nits.floatValue()));
@@ -186,7 +188,8 @@ public final class RtVideoOptions {
         return new OptionInstance<>(
             "caustica.options.rt.hdrPeak",
             OptionInstance.cachedConstantTooltip(Component.translatable("caustica.options.rt.hdrPeak.tooltip")),
-            (caption, position) -> Options.genericValueLabel(caption, Component.literal(steps.get(position) + " nits")),
+            (caption, position) -> Options.genericValueLabel(caption,
+                    Component.translatable("caustica.options.rt.unit.nits", steps.get(position))),
             new OptionInstance.IntRange(0, steps.size() - 1),
             Math.max(initialPosition, 0),
             position -> setting.set(steps.get(position)));
