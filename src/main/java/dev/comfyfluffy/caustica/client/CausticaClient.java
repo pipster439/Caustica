@@ -28,6 +28,8 @@ public final class CausticaClient implements ClientModInitializer {
 		// same way as any other optional vanilla entry (e.g. GPU utilization).
 		@SuppressWarnings("unused")
 		Object registerExposureDebugEntry = RtExposureDebugEntry.ID;
+		@SuppressWarnings("unused")
+		Object registerFeatureDebugEntry = RtFeatureDebugEntry.ID;
 
 		CausticaKeyMappings.register();
 		ClientTickEvents.START_CLIENT_TICK.register(CausticaKeyMappings::handleClientTick);

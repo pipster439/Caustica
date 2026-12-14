@@ -6,9 +6,9 @@ import dev.comfyfluffy.caustica.rt.RtComposite;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.tags.FluidTags;
 
 import java.util.ArrayDeque;
@@ -17,15 +17,24 @@ import java.util.Deque;
 /**
  * Opt-in scene driver for repeatable in-game visual checks. It is dormant unless
  * {@code -Dcaustica.visualTest=<scenario>} is present.
+ *
+ * <p>Scenarios build deterministic structures, place the camera, drive live
+ * {@link CausticaConfig} switches and capture both clean and F3-overlay screenshots
+ * (with the Caustica feature and exposure debug lines enabled) into {@code run/screenshots/}.
+ * The driver forces a 1920x1080 window and waits for pending screenshot callbacks before
+ * stopping the client.
  */
 public final class VisualTestDriver {
     private static final String SCENARIO = System.getProperty("caustica.visualTest", "");
     private static final Deque<Step> STEPS = new ArrayDeque<>();
+    private static final int CAPTURE_WIDTH = 1920;
+    private static final int CAPTURE_HEIGHT = 1080;
 
     private static boolean initialized;
     private static boolean finished;
     private static int waitTicks;
     private static int screenshotSerial;
+    private static int pendingScreenshots;
 
     private VisualTestDriver() {
     }
@@ -51,6 +60,10 @@ public final class VisualTestDriver {
         if (!initialized) {
             initialized = true;
             waitTicks = 80;
+            if (client.getWindow().getWidth() != CAPTURE_WIDTH
+                    || client.getWindow().getHeight() != CAPTURE_HEIGHT) {
+                client.getWindow().setWindowed(CAPTURE_WIDTH, CAPTURE_HEIGHT);
+            }
             buildScenario(client);
             if (STEPS.isEmpty()) {
                 fail(client, "unknown scenario: " + SCENARIO);
@@ -59,6 +72,13 @@ public final class VisualTestDriver {
         }
         if (waitTicks > 0) {
             waitTicks--;
+            return;
+        }
+        if (STEPS.isEmpty()) {
+            if (pendingScreenshots > 0) {
+                return;
+            }
+            finish(client);
             return;
         }
         Step step = STEPS.poll();
@@ -82,9 +102,165 @@ public final class VisualTestDriver {
             case "terrain-lod" -> buildTerrainLod(client);
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
+            case "accept" -> {
+                buildAcceptCave(client);
+                buildAcceptForest(client);
+                buildAcceptSun(client);
+                buildAcceptRain(client);
+                buildAcceptNether(client);
+                buildAcceptEnd(client);
+            }
+            case "accept-cave" -> buildAcceptCave(client);
+            case "accept-forest" -> buildAcceptForest(client);
+            case "accept-sun" -> buildAcceptSun(client);
+            case "accept-rain" -> buildAcceptRain(client);
+            case "accept-nether" -> buildAcceptNether(client);
+            case "accept-end" -> buildAcceptEnd(client);
             default -> {
             }
         }
+    }
+
+    private static void prepareOverworld(Minecraft client, String time) {
+        command(client, "gamemode creative");
+        command(client, "gamerule advance_time false");
+        command(client, "time set " + time);
+        command(client, "weather clear");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        step(client, 5, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+    }
+
+    private static void buildAcceptCave(Minecraft client) {
+        prepareOverworld(client, "9000");
+        command(client, "forceload add -316 -316 -284 -284");
+        command(client, "fill -316 118 -316 -284 140 -284 air");
+        command(client, "fill -313 120 -313 -287 136 -287 stone");
+        command(client, "fill -312 121 -312 -288 135 -288 air");
+        // West-facing cave mouth at x=-313, y 122..126, z -302..-300.
+        command(client, "fill -313 122 -302 -313 126 -300 air");
+        command(client, "setblock -300 130 -300 minecraft:glowstone");
+        command(client, "setblock -306 129 -294 minecraft:glowstone");
+        command(client, "tp @s -292.5 121.0 -300.5 90 0");
+        command(client, "item replace entity @s weapon.offhand with minecraft:glowstone");
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "cave-opening");
+        command(client, "tp @s -303.5 121.0 -300.5 90 0");
+        step(client, 50, () -> {
+        });
+        captureWithDebug(client, "cave-deep");
+    }
+
+    private static void buildAcceptForest(Minecraft client) {
+        prepareOverworld(client, "2000");
+        command(client, "forceload add -364 -284 -324 -244");
+        command(client, "fill -364 118 -284 -324 142 -244 air");
+        command(client, "fill -364 117 -284 -324 117 -244 grass_block");
+        int[][] trees = {
+                {-350, -268}, {-340, -264}, {-330, -270},
+                {-348, -254}, {-338, -250}, {-328, -256}
+        };
+        for (int[] tree : trees) {
+            int x = tree[0];
+            int z = tree[1];
+            command(client, String.format("fill %d 118 %d %d 123 %d oak_log", x, z, x, z));
+            command(client, String.format("fill %d 122 %d %d 127 %d oak_leaves",
+                    x - 3, z - 3, x + 3, z + 3));
+        }
+        command(client, "tp @s -336.5 118.0 -260.5 -95 -22");
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "forest-canopy");
+        command(client, "tp @s -340.5 118.0 -258.5 -90 5");
+        step(client, 50, () -> {
+        });
+        captureWithDebug(client, "forest-ground");
+    }
+
+    private static void buildAcceptSun(Minecraft client) {
+        prepareOverworld(client, "500");
+        command(client, "forceload add 180 180 220 220");
+        command(client, "fill 180 150 180 220 170 220 air");
+        command(client, "fill 180 145 180 220 149 220 stone");
+        command(client, "tp @s 200.5 150.0 200.5 -90 6");
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "sunrise");
+        command(client, "time set 11500");
+        command(client, "tp @s 200.5 150.0 200.5 90 6");
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "sunset");
+        command(client, "time set 6000");
+        command(client, "tp @s 200.5 150.0 200.5 180 35");
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "sun-noon");
+    }
+
+    private static void buildAcceptRain(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fill -16 119 -16 16 119 16 stone");
+        command(client, "fill -16 120 14 16 128 14 stone");
+        command(client, "fill -15 120 15 15 127 15 air");
+        command(client, "setblock 0 126 10 minecraft:glowstone");
+        command(client, "tp @s 0.5 120.0 0.5 0 5");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+        });
+        step(client, 200, () -> {
+        });
+        captureWithDebug(client, "rain-outdoor");
+        command(client, "tp @s 0.5 122.0 10.5 180 0");
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "rain-sheltered");
+    }
+
+    private static void buildAcceptNether(Minecraft client) {
+        command(client, "gamemode creative");
+        command(client, "gamerule advance_time false");
+        step(client, 5, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+        });
+        command(client, "execute in minecraft:the_nether run forceload add -16 -16 16 16");
+        command(client, "execute in minecraft:the_nether run fill -12 99 -12 12 99 12 stone");
+        command(client, "execute in minecraft:the_nether run tp @s 0.5 100.0 0.5 0 5");
+        step(client, 160, () -> {
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "nether");
+    }
+
+    private static void buildAcceptEnd(Minecraft client) {
+        command(client, "execute in minecraft:the_end run forceload add -16 -16 16 16");
+        command(client, "execute in minecraft:the_end run tp @s 0.5 96.0 0.5 0 8");
+        step(client, 180, () -> {
+        });
+        captureWithDebug(client, "end");
     }
 
     private static void buildDynamicShadow(Minecraft client) {
@@ -347,6 +523,31 @@ public final class VisualTestDriver {
         });
     }
 
+    private static void captureWithDebug(Minecraft client, String name) {
+        step(client, 0, () -> {
+            client.debugEntries.setOverlayVisible(false);
+            logState(client, name);
+        });
+        step(client, 2, () -> capture(client, name));
+        step(client, 0, () -> {
+            enableModDebugEntries(client);
+            client.debugEntries.setOverlayVisible(true);
+        });
+        step(client, 3, () -> {
+            logState(client, name + "-debug");
+            capture(client, name + "-debug");
+        });
+        step(client, 0, () -> client.debugEntries.setOverlayVisible(false));
+    }
+
+    private static void enableModDebugEntries(Minecraft client) {
+        for (var id : java.util.List.of(RtExposureDebugEntry.ID, RtFeatureDebugEntry.ID)) {
+            if (!client.debugEntries.isCurrentlyEnabled(id)) {
+                client.debugEntries.setStatus(id, DebugScreenEntryStatus.IN_OVERLAY);
+            }
+        }
+    }
+
     private static void command(Minecraft client, String command) {
         step(client, 3, () -> {
             client.player.connection.sendCommand(command);
@@ -365,9 +566,15 @@ public final class VisualTestDriver {
     private static void capture(Minecraft client, String name) {
         String scenario = SCENARIO.replaceAll("[^a-z0-9_-]+", "-");
         String fileName = String.format("%02d-%s-%s.png", ++screenshotSerial, scenario, name);
+        pendingScreenshots++;
         Screenshot.grab(client.gameDirectory, fileName, client.gameRenderer.mainRenderTarget(), 1,
-                message -> CausticaMod.LOGGER.info("visual test screenshot: {}", message.getString()));
-        CausticaMod.LOGGER.info("visual test requested screenshot {}", fileName);
+                message -> {
+                    pendingScreenshots = Math.max(0, pendingScreenshots - 1);
+                    CausticaMod.LOGGER.info("visual test screenshot: {}", message.getString());
+                });
+        CausticaMod.LOGGER.info("visual test requested screenshot {} fps={} window={}x{}",
+                fileName, client.getFps(),
+                client.getWindow().getWidth(), client.getWindow().getHeight());
     }
 
     private static void logState(Minecraft client, String label) {
@@ -381,17 +588,21 @@ public final class VisualTestDriver {
         RtTerrain terrain = RtTerrain.currentOrNull();
         String lod = terrain == null ? "not-ready" : terrain.lodStats().toString();
         CausticaMod.LOGGER.info(
-                "visual test {}: pos=({}, {}, {}) eyeY={} underwater={} exposure={} lod={}",
+                "visual test {}: pos=({}, {}, {}) eyeY={} underwater={} fps={} window={}x{} exposure={} lod={}",
                 label, client.player.getX(), client.player.getY(), client.player.getZ(),
-                client.player.getEyeY(), underwater,
+                client.player.getEyeY(), underwater, client.getFps(),
+                client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} cloudsEnabled={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
                 CausticaConfig.Rt.Weather.RAIN_WETNESS.get(),
-                CausticaConfig.Rt.Weather.MANUAL_RAIN.get());
+                CausticaConfig.Rt.Weather.MANUAL_RAIN.get(),
+                CausticaConfig.Rt.Weather.FOG_ENABLED.get(),
+                CausticaConfig.Rt.Weather.FOG_DENSITY.get(),
+                CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get());
     }
 
     private static void finish(Minecraft client) {
