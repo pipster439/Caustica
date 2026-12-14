@@ -38,6 +38,8 @@
 	"caustica.options.rain.wetnessDetails.tooltip": "Add downward drip streaks on exposed vertical faces, terrain-height and slope puddle pooling, and a slushy snow-to-wet transition as snow melts in rain.",
 	"caustica.options.rain.wetnessDetailsQuality": "Wetness Detail Quality",
 	"caustica.options.rain.wetnessDetailsQuality.tooltip": "Wetness effect detail: Low adds vertical drip streaks, Medium adds terrain-height/slope puddle pooling and snow-to-wet slush, High adds extra streak and drip detail.",
+	"caustica.options.rain.wetnessSecondaryProbe": "Per-Hit Secondary Wetness Probe",
+	"caustica.options.rain.wetnessSecondaryProbe.tooltip": "Trace an upward sky-visibility probe for each secondary ray hit so reflected and indirect surfaces under roofs stay dry while open-sky surfaces stay wet. Disabling reuses the primary guide exposure.",
 	"caustica.options.rain.density": "Rain Density",
 	"caustica.options.rain.density.tooltip": "Multiplier for the number of visible rain streaks.",
 	"caustica.options.rain.speed": "Rain Fall Speed",

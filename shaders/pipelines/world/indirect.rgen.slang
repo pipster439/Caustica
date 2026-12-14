@@ -33,6 +33,7 @@ import lighting;
 import sky;
 import bindings;
 import weather;
+import rain;
 
 // The moon enters through a narrow refracted cone and is multiply scattered before it reaches a
 // submerged receiver. The single-scatter hemisphere conversion omits that concentration and the
@@ -469,20 +470,47 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
 
         float3 albedo = payloadAlbedo();
         float sss = payloadSss(); // LabPBR SSS strength (0 when absent)
+        float rough = clamp(payloadRoughness(), 0.0, 1.0);
+        float metal = clamp(payloadMetalness(), 0.0, 1.0);
+        float3 F0 = payload.f0;
+
+        // Rain wetness and snow accumulation are applied here in raygen, after the hit position is
+        // known. Secondary hits probe their own upward sky visibility so reflected/indirect surfaces
+        // under roofs stay dry while open-sky surfaces stay wet; disabling the probe falls back to
+        // reusing the primary guide exposure for every hit.
+        if (!medium.current.water) {
+            RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
+            if (rainSurfaceResponseActive(rain)) {
+                bool perHitProbe = (worldPush.flags & WORLD_FLAG_WETNESS_SECONDARY_PROBE) != 0u;
+                bool primaryHit = bounce == 0 && hitDepth == 0;
+                float skyExposure = (perHitProbe && !primaryHit)
+                        ? rainSkyExposureFromPosition(hitPos)
+                        : rainSkyExposureFromGuideDepth();
+                float3 geometricNormal = normalize(float3(n.x, rainPayloadGeometricNormalY(payload), n.z));
+                if (dot(geometricNormal, geometricNormal) <= 1.0e-6) {
+                    geometricNormal = n;
+                }
+                RainSurface wet = rainApplySurfaceWetness(rain, MATERIAL_OPAQUE, albedo, F0, rough,
+                        metal, n, geometricNormal, hitPos, skyExposure, rainPayloadPorosity(payload));
+                albedo = wet.albedo;
+                F0 = wet.f0;
+                rough = wet.roughness;
+                metal = wet.metalness;
+                n = wet.normal;
+            }
+        }
+
         float3 p = hitPos + n * SURF_BIAS;
         float3 v = -rd; // view direction (toward the camera / incoming ray)
 
         // Material split. Metals tint F0 by albedo and have no diffuse lobe; dielectrics use a fixed
         // 0.04 F0, sourced from the chit (LabPBR custom/metal F0, or the dielectric default it applies).
-        float rough = clamp(payloadRoughness(), 0.0, 1.0);
-        float metal = clamp(payloadMetalness(), 0.0, 1.0);
         // Unresolvably tight lobes become exact delta mirrors; everything else keeps its authored value.
         // Snapping to 0 also propagates into the guide buffers, which is what tells RR to hold the
         // reflection sharp instead of accumulating it as a glossy lobe.
         bool exactSpecular = isDeltaAlpha(rough);
         rough = exactSpecular ? 0.0 : rough;
         float3 diffAlb = albedo * (1.0 - metal);
-        float3 F0 = payload.f0;
 
         // Emissive surfaces (lava, glowstone, torches, ...) add radiance directly, colored by albedo.
         // RIS emitter NEE: the direct-hit emission term is gated only for emitters RIS actually samples

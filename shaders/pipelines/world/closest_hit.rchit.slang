@@ -247,11 +247,6 @@ float3 applyBreaking(float3 albedo709, uint rayCone, float3 rayOrigin, float3 ra
 void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) {
     float2 attribs = attr.barycentrics;
     uint rayCone = payload.rayCone;
-    // The raygen seeds f0.x with the primary pixel's sky visibility. Read it before any material
-    // path replaces f0; the probe bit marks Pass A, which applies the wet response itself after it
-    // knows the exact hit position.
-    float rainExposure = rainPayloadExposure(payload);
-    bool rainProbe = (payload.flags & PAYLOAD_RAIN_PROBE) != 0u;
 
     // Particle billboard: same geom-table/UV/bindless-atlas path as entities. Albedo is atlas texel *
     // per-particle colour; raygen treats material 2 as a primary-visible diffuse receiver with no
@@ -297,6 +292,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         payload.f0 = half3(0.0h, 0.0h, 0.0h);
         payloadSetPacked(payload, MATERIAL_PARTICLE, 1.0, 0.0, 0.0, 0.0,
                 1.0, 0.0, EMISSION_SOURCE_NONE);
+        rainStoreSurfaceMeta(payload, -1.0, pn.y);
         return;
     }
     // Dynamic entities: instances with this custom-index flag bit carry real captured ModelPart
@@ -353,21 +349,6 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float finalRoughness = surface.roughness;
         float finalMetalness = surface.metalness;
         float3 finalF0 = surface.f0;
-        if (material == MATERIAL_OPAQUE && !rainProbe
-                && (payload.flags & PAYLOAD_UNDERWATER) == 0u) {
-            RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
-            if (rainSurfaceResponseActive(rain)) {
-                float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
-                RainSurface wet = rainApplySurfaceWetness(rain, material, finalAlbedo, finalF0,
-                        finalRoughness, finalMetalness, finalNormal, geometricNormal,
-                        hitPos, rainExposure, surface.porosity);
-                finalAlbedo = wet.albedo;
-                finalNormal = wet.normal;
-                finalRoughness = wet.roughness;
-                finalMetalness = wet.metalness;
-                finalF0 = wet.f0;
-            }
-        }
         packAlbedo(payload, finalAlbedo);
         packNormal(payload, finalNormal);
         payload.hitT = RayTCurrent();
@@ -386,6 +367,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         payloadSetPacked(payload, material, finalRoughness, finalMetalness,
                 emission, sss, header.params.z, header.params.w,
                 materialEmissionSource(header, emission));
+        rainStoreSurfaceMeta(payload, surface.porosity, geometricNormal.y);
         payloadSetDielectric(payload, material, entering);
         return;
     }
@@ -436,19 +418,6 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 finalNormal = n;
         float finalRoughness = roughness;
         float3 finalF0 = f0;
-        if (!water && !lava && !rainProbe && (payload.flags & PAYLOAD_UNDERWATER) == 0u) {
-            RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
-            if (rainSurfaceResponseActive(rain)) {
-                float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
-                RainSurface wet = rainApplySurfaceWetness(rain, MATERIAL_OPAQUE, finalAlbedo, finalF0,
-                        finalRoughness, metalness, finalNormal, geometricNormal, hitPos, rainExposure, -1.0);
-                finalAlbedo = wet.albedo;
-                finalNormal = wet.normal;
-                finalRoughness = wet.roughness;
-                metalness = wet.metalness;
-                finalF0 = wet.f0;
-            }
-        }
         packAlbedo(payload, finalAlbedo);
         packNormal(payload, finalNormal);
         payload.hitT = RayTCurrent();
@@ -461,6 +430,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             payloadSetPacked(payload, MATERIAL_OPAQUE, finalRoughness, metalness, emission, 0.0,
                     1.0, 0.0, emission > 0.0 ? EMISSION_SOURCE_UNIFORM : EMISSION_SOURCE_NONE);
         }
+        rainStoreSurfaceMeta(payload, -1.0, geometricNormal.y);
         payloadSetDielectric(payload, water ? MATERIAL_WATER : MATERIAL_OPAQUE, entering);
         payload.flags |= PAYLOAD_FAR_LOD;
         return;
@@ -534,6 +504,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         payloadSetPacked(payload, MATERIAL_DIELECTRIC, glassSurface.roughness,
                 glassSurface.metalness, 0.0, 0.0, materialHeader.params.z,
                 materialHeader.params.w, EMISSION_SOURCE_NONE);
+        rainStoreSurfaceMeta(payload, -1.0, geometricNormal.y);
         payloadSetDielectric(payload, MATERIAL_DIELECTRIC, entering);
         return;
     }
@@ -571,27 +542,13 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     float finalRoughness = surface.roughness;
     float finalMetalness = surface.metalness;
     float3 finalF0 = surface.f0;
-    if (material == MATERIAL_OPAQUE && !rainProbe
-            && (payload.flags & PAYLOAD_UNDERWATER) == 0u) {
-        RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
-        if (rainSurfaceResponseActive(rain)) {
-            float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
-            RainSurface wet = rainApplySurfaceWetness(rain, material, finalAlbedo, finalF0,
-                    finalRoughness, finalMetalness, finalNormal, geometricNormal,
-                    hitPos, rainExposure, surface.porosity);
-            finalAlbedo = wet.albedo;
-            finalNormal = wet.normal;
-            finalRoughness = wet.roughness;
-            finalMetalness = wet.metalness;
-            finalF0 = wet.f0;
-        }
-    }
     packAlbedo(payload, finalAlbedo);
     packNormal(payload, finalNormal);
     payload.f0 = half3(finalF0);
     payloadSetPacked(payload, material, finalRoughness, finalMetalness,
             surface.emission, surface.sss, materialHeader.params.z, materialHeader.params.w,
             materialEmissionSource(materialHeader, surface.emission));
+    rainStoreSurfaceMeta(payload, surface.porosity, geometricNormal.y);
     payloadSetDielectric(payload, material, entering);
     // RIS emitter-NEE membership: raygen gates this emitter's direct-hit emission term (RIS covers it).
     if ((pr.flags & TERRAIN_PRIM_IN_LIGHT_BUFFER) != 0u) {

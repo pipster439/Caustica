@@ -1316,6 +1316,9 @@ public final class RtComposite {
             if (!nonEarth && weather.rainWetnessEnabled()) {
                 flags |= 1 << 12;
             }
+            if (!nonEarth && CausticaConfig.Rt.Weather.WETNESS_SECONDARY_PROBE.value()) {
+                flags |= 1 << 18;
+            }
             if (CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL.value()) {
                 flags |= 1 << 16;
             }

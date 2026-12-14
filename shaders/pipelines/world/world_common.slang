@@ -61,7 +61,7 @@ public struct WorldPush {
     public float2   jitter;
     // bit0 submerged, bit4 waves, bit8 clouds, bit9 fog, bit10 snow, bit11 realistic rain,
     // bit12 rain wetness, bit13 dynamic lights, bit14 terrain LOD, bit15 dynamic-light fade active,
-    // bit16 analytic fog tail past weatherFog.w.
+    // bit16 analytic fog tail past weatherFog.w, bit18 per-hit sky-visibility probe for secondary wetness.
     public uint     flags;
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
@@ -156,6 +156,7 @@ public static const uint WORLD_FLAG_DYNAMIC_LIGHTS = 1u << 13u;
 public static const uint WORLD_FLAG_TERRAIN_LOD = 1u << 14u;
 public static const uint WORLD_FLAG_DYNAMIC_LIGHT_FADE = 1u << 15u;
 public static const uint WORLD_FLAG_FOG_TAIL = 1u << 16u;
+public static const uint WORLD_FLAG_WETNESS_SECONDARY_PROBE = 1u << 18u;
 public static const uint WORLD_FLAG_SNOW = 1u << 10u;
 
 public float weatherSnowAmount(WorldPush push) {

@@ -1,15 +1,9 @@
 // Shared rain surface response. The world ray-tracing stages use this module so the DLSS-RR guides
-// and the hit shader's transport response describe the same wet material. The rain composite has its
+// and the ray-generation transport response describe the same wet material. The rain composite has its
 // own screen-space module; only the surface model lives here.
 module rain;
 
 import world_common;
-
-// Payload.flags bits 0..8 are already owned by the material, celestial, dielectric, emission, emitter
-// and far-LOD contracts in world_common. These two bits are input-only annotations for the rain
-// response and therefore live above that range.
-public static const uint PAYLOAD_RAIN_EXPOSURE = 1u << 9u;
-public static const uint PAYLOAD_RAIN_PROBE = 1u << 10u;
 
 // WorldPush.flags bit 10 is WEATHER_FLAG_SNOW. Snow keeps the atmospheric precipitation state and
 // suppresses falling rain streaks and the water film, while rendering snow particles and upward
@@ -26,11 +20,6 @@ public static const int RAIN_ROOF_HEIGHTMAP_SIZE = 256;
 public static const int RAIN_ROOF_HEIGHTMAP_HALF = 128;
 public static const int RAIN_ROOF_HEIGHTMAP_SNAP = 16;
 public static const int RAIN_ROOF_HEIGHTMAP_EMPTY = 0x7FFFFFFF;
-
-// Payload flags are input-only while a ray is in flight. The exposure is carried in f0.x, which the
-// closest-hit shader overwrites with the surface F0 after reading it. This avoids growing the
-// cross-stage payload ABI just to pass one scalar from raygen to the hit shader.
-public static const uint PAYLOAD_RAIN_EXPOSURE_FLAG = PAYLOAD_RAIN_EXPOSURE;
 
 // The small subset of WorldPush needed by the surface helper. Keeping this separate lets a closest-hit
 // shader read only the rain cache lines instead of copying the whole frame record.
@@ -118,11 +107,20 @@ public bool rainExposureActive(RainState rain) {
     return rainSurfaceResponseActive(rain);
 }
 
-public float rainPayloadExposure(Payload payload) {
-    if ((payload.flags & PAYLOAD_RAIN_EXPOSURE_FLAG) == 0u) {
-        return 1.0;
-    }
-    return clamp(float(payload.f0.x), 0.0, 1.0);
+// Payload.rayCone is consumed by closest-hit for texture LOD and is unused once the hit returns.
+// Closest-hit overwrites it with packHalf2(porosity, geometricNormal.y) so raygen can apply the
+// rain/snow surface response after it knows the hit position and can probe per-hit sky visibility.
+public void rainStoreSurfaceMeta(inout Payload payload, float porosity, float geometricNormalY) {
+    payload.rayCone = packHalf2(float2(clamp(porosity, -1.0, 1.0),
+            clamp(geometricNormalY, -1.0, 1.0)));
+}
+
+public float rainPayloadPorosity(Payload payload) {
+    return unpackHalf2(payload.rayCone).x;
+}
+
+public float rainPayloadGeometricNormalY(Payload payload) {
+    return unpackHalf2(payload.rayCone).y;
 }
 
 public float rainHash21(float2 p) {

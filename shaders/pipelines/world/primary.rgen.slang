@@ -24,16 +24,14 @@ import trace;
 import guides;
 import rain;
 
-// Pass A only needs the primary hit for guides. Mark the trace as a rain probe so closest-hit leaves
-// the raw material in the payload; this stage applies the wet response exactly once after it knows the
-// hit position and can cast the upward sky-visibility ray.
+// Pass A only needs the primary hit for guides. Closest-hit leaves the raw material in the payload;
+// this stage applies the wet response exactly once after it knows the hit position and can cast the
+// upward sky-visibility ray.
 void tracePrimaryRadiance(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
                           bool showCelestial, float rayConeWidth, float rayConeSpread,
                           bool underwater) {
-    rainBeginPrimaryExposure();
     payload = makeRadiancePayload(showCelestial ? PAYLOAD_SHOW_CELESTIAL : 0u,
             packHalf2(float2(rayConeWidth, rayConeSpread)), underwater);
-    payload.flags |= PAYLOAD_RAIN_PROBE;
     TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask,
             SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
             makeRay(ro, tmin, rd, tmax), payload);
@@ -86,7 +84,6 @@ public PathSegment tracePrimary(PathSegment seg,
         if (rainExposureActive(primaryRain)) {
             primarySkyExposure = rainSkyExposureFromPosition(hitPos);
         }
-        rainStorePrimaryExposure(primarySkyExposure);
         if (material != MATERIAL_WATER && material != MATERIAL_DIELECTRIC) {
             float rough = material == MATERIAL_PARTICLE
                     ? 1.0 : clamp(payloadRoughness(), 0.0, 1.0);
@@ -96,7 +93,10 @@ public PathSegment tracePrimary(PathSegment seg,
                     ? 0.0 : clamp(payloadMetalness(), 0.0, 1.0);
             float3 hitAlbedo = payloadAlbedo();
             float3 hitF0 = float3(payload.f0);
-            float3 geometricNormal = n;
+            float3 geometricNormal = normalize(float3(n.x, rainPayloadGeometricNormalY(payload), n.z));
+            if (dot(geometricNormal, geometricNormal) <= 1.0e-6) {
+                geometricNormal = n;
+            }
             RainSurface rainSurface;
             rainSurface.albedo = hitAlbedo;
             rainSurface.f0 = hitF0;
@@ -110,7 +110,8 @@ public PathSegment tracePrimary(PathSegment seg,
             if (material == MATERIAL_OPAQUE && !medium.current.water
                     && rainSurfaceResponseActive(primaryRain)) {
                 rainSurface = rainApplySurfaceWetness(primaryRain, material, hitAlbedo, hitF0, rough,
-                        metal, n, geometricNormal, hitPos, primarySkyExposure, -1.0);
+                        metal, n, geometricNormal, hitPos, primarySkyExposure,
+                        rainPayloadPorosity(payload));
             }
             float3 diffAlb = material == MATERIAL_PARTICLE
                     ? rainSurface.albedo : rainSurface.albedo * (1.0 - rainSurface.metalness);

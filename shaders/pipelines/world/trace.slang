@@ -24,21 +24,11 @@ static const float RAIN_EXPOSURE_BIAS = 0.005;
 // opening, not a fixed near-roof distance, or deep interiors would incorrectly accumulate wetness.
 static const float RAIN_EXPOSURE_MAX_DISTANCE = 256.0;
 
-// The rain response needs one upward visibility value per primary pixel. The ray-generation stage is
-// the only place that can issue that trace without recursive traversal, so it is resolved lazily on
-// the first radiance/guide payload for the invocation and then reused by every trace in that pixel.
+// The rain response probes sky visibility per hit in raygen after the hit position is known. Primary
+// hits probe their own hit position; bounce-0 indirect hits and the probe-disabled path reuse the
+// guide-depth probe through this per-invocation cache; secondary hits call
+// rainSkyExposureFromPosition directly so each reflected/indirect surface probes its own shelter.
 static float rainTraceExposureCache = -1.0;
-
-// Pass A calls this before its first payload so makeRadiancePayload never reconstructs the previous
-// frame's guide depth. Once the primary hit is known, the raygen stage stores that surface's exact
-// exposure here for the auxiliary guide traces that follow in the same invocation.
-public void rainBeginPrimaryExposure() {
-    rainTraceExposureCache = 1.0;
-}
-
-public void rainStorePrimaryExposure(float exposure) {
-    rainTraceExposureCache = clamp(exposure, 0.0, 1.0);
-}
 
 public RayDesc makeRay(float3 origin, float tmin, float3 dir, float tmax) {
     RayDesc r;
@@ -76,7 +66,7 @@ public float rainSkyExposureFromPosition(float3 rebasedPosition) {
     return clamp(lerp(1.0, visibility, clamp(rain.occlusion.w, 0.0, 1.0)), 0.0, 1.0);
 }
 
-float rainSkyExposureFromGuideDepth() {
+public float rainSkyExposureFromGuideDepth() {
     if (rainTraceExposureCache >= 0.0) {
         return rainTraceExposureCache;
     }
@@ -116,9 +106,8 @@ public Payload makeRadiancePayload(uint flags, uint rayCone, bool underwater) {
     p.surface2 = 0u;
     p.hitT = -1.0; // miss sentinel: world.rmiss writes only the surface words, so a miss leaves this negative
     p.motionPrev = half3(0.0h, 0.0h, 0.0h);
-    float rainExposure = rainSkyExposureFromGuideDepth();
-    p.f0 = half3(half(rainExposure), 0.0h, 0.0h);
-    p.flags = flags | PAYLOAD_RAIN_EXPOSURE | (underwater ? PAYLOAD_UNDERWATER : 0u);
+    p.f0 = half3(0.0h, 0.0h, 0.0h);
+    p.flags = flags | (underwater ? PAYLOAD_UNDERWATER : 0u);
     p.roughMetal = 0u;
     p.emissionSss = 0u;
     p.iorTransmission = 0u;

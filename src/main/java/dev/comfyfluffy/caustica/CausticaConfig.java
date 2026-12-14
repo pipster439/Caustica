@@ -77,6 +77,7 @@ public final class CausticaConfig {
             Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS, Rt.Weather.PRECISION_WRAP,
             Rt.Weather.LIGHTNING_ENABLED, Rt.Weather.LIGHTNING_STRENGTH, Rt.Weather.LIGHTNING_QUALITY,
             Rt.Weather.WETNESS_DETAILS_ENABLED, Rt.Weather.WETNESS_DETAILS_QUALITY,
+            Rt.Weather.WETNESS_SECONDARY_PROBE,
             Rt.Weather.SNOW_ENABLED, Rt.Weather.PRECIPITATION_QUALITY,
             Rt.Weather.CAUSTICS_ENABLED, Rt.Weather.CAUSTIC_QUALITY,
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
@@ -934,6 +935,10 @@ public final class CausticaConfig {
             public static final IntSetting WETNESS_DETAILS_QUALITY =
                     intChoice("caustica.rt.weather.wetnessDetails.quality",
                             "weather.wetness-details.quality", 1, List.of(0, 1, 2));
+            /** Probe sky visibility per hit on secondary rays instead of reusing the primary guide exposure. */
+            public static final BooleanSetting WETNESS_SECONDARY_PROBE =
+                    bool("caustica.rt.weather.wetnessSecondaryProbe",
+                            "weather.wetness-secondary-probe", true);
             public static final FloatSetting RAIN_DENSITY =
                     clampedFloat("caustica.rt.weather.rainDensity", "weather.rain-density", 1.0f, 0.0f, 2.0f);
             public static final FloatSetting RAIN_SPEED =
