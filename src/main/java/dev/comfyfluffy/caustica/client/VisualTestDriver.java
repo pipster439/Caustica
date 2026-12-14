@@ -53,6 +53,9 @@ public final class VisualTestDriver {
         if (finished) {
             return;
         }
+        // Automated runs send no real input; keep the vanilla AFK framerate tracker from throttling
+        // captures to 30 FPS so logged frame rates reflect live rendering.
+        client.getFramerateLimitTracker().onInputReceived();
         if (client.level == null || client.player == null || client.getConnection() == null) {
             initialized = false;
             waitTicks = 0;
