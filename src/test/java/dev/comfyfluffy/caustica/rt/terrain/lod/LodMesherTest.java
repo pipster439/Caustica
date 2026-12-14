@@ -249,6 +249,62 @@ final class LodMesherTest {
     }
 
     @Test
+    void finerOwnStrideSeamFollowsCoarserNeighbourHeight() {
+        int worldMinY = -64;
+        LodMesher.LodTileMesh mesh = LodMesher.build(
+                new LodTileKey(0, 0), 2, summaries(64, 0), null,
+                0, 0, Integer.MAX_VALUE, worldMinY,
+                new LodMesher.BoundaryContext(halo(64, 32, 64, 64, 64), 8, 8, 8, 8));
+
+        assertFalse(hasVertexAt(mesh, 64.0f, worldMinY));
+        assertEquals(32.0f, minWorldYAtPlaneX(mesh, 64.0f), 1.0e-4f);
+        assertEquals(64, countPrims(mesh, 1.0f, 0.0f));
+    }
+
+    @Test
+    void floorlessNeighbourWaterLeavesSeabedEdgeOpenWithoutFullDepthWall() {
+        int worldMinY = -64;
+        LodChunkSummary[] tile = waterSummaries(32, 48);
+        LodChunkSummary[] floorless = new LodChunkSummary[16];
+        for (int localZ = 0; localZ < 4; localZ++) {
+            for (int localX = 0; localX < 4; localX++) {
+                LodChunkSummary.Builder builder = new LodChunkSummary.Builder(localX, localZ);
+                for (int column = 0; column < LodChunkSummary.COLUMNS; column++) {
+                    builder.setWaterYQ(column, LodChunkSummary.quantizeHeight(48.0f));
+                    builder.setMaterial(column, 0x3366CC, 0.6f, 0.0f, LodChunkSummary.FLAG_WATER);
+                }
+                floorless[localZ * 4 + localX] = builder.build();
+            }
+        }
+        tile[1] = floorless[1];
+        LodMesher.LodTileMesh interior = LodMesher.build(
+                new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, worldMinY);
+        assertFalse(hasVertexAt(interior, 16.0f, worldMinY),
+                "floorless water neighbour must not create a full-depth seabed wall");
+        assertTrue(minWorldY(interior) >= 32.0f - 1.0e-4f);
+
+        LodChunkSummary[] halo = new LodChunkSummary[36];
+        for (int hz = 0; hz < 6; hz++) {
+            for (int hx = 0; hx < 6; hx++) {
+                int lx = hx - 1;
+                int lz = hz - 1;
+                if (lx >= 0 && lx < 4 && lz >= 0 && lz < 4) {
+                    halo[hz * 6 + hx] = tile[lz * 4 + lx];
+                } else if (lx == 4 && lz >= 0 && lz < 4) {
+                    halo[hz * 6 + hx] = floorless[lz * 4];
+                }
+            }
+        }
+        LodMesher.LodTileMesh boundary = LodMesher.build(
+                new LodTileKey(0, 0), 8, waterSummaries(32, 48), null,
+                0, 0, Integer.MAX_VALUE, worldMinY,
+                new LodMesher.BoundaryContext(halo, 8, 8, 8, 8));
+        assertFalse(hasVertexAt(boundary, 64.0f, worldMinY),
+                "floorless neighbour water across a tile seam must not create a full-depth wall");
+        assertTrue(minWorldY(boundary) >= 32.0f - 1.0e-4f);
+    }
+
+    @Test
     void waterAboveFloorEmitsWaterSurfaceAndSolidSeabed() {
         int worldMinY = -64;
         LodChunkSummary[] tile = waterSummaries(32, 48);

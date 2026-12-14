@@ -621,7 +621,11 @@ public final class LodMesher {
                             }
                             float bottom;
                             if (sample.waterTop) {
-                                bottom = sample.floorKnown ? Math.max(baseY, sample.floorHeight) : baseY;
+                                if (!sample.floorKnown) {
+                                    segment = segmentEnd;
+                                    continue;
+                                }
+                                bottom = Math.max(baseY, sample.floorHeight);
                             } else {
                                 bottom = Math.max(baseY, sample.mainTop);
                             }
@@ -643,7 +647,9 @@ public final class LodMesher {
                             bottom = Math.max(baseY, neighborFloor);
                         } else if (states[neighbor] == PRESENT) {
                             if (waterTops[neighbor]) {
-                                bottom = baseY;
+                                // Neighbour water has no recorded floor: leave the seabed edge open
+                                // instead of dropping a full-depth wall to the world floor.
+                                continue;
                             } else {
                                 float neighborLand = heights[neighbor];
                                 if (neighborLand >= top - EPSILON) {
