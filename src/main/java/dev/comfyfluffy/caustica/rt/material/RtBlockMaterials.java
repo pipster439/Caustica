@@ -37,6 +37,9 @@ public final class RtBlockMaterials {
     private static final int GUTTER = 8;
     private static final int MAX_VALID_LOD = 3;
     private static final int PACK_ALIGNMENT = 1 << MAX_VALID_LOD;
+    static final int TAIL_PAGE_SIZE = 512;
+    private static final int TAIL_MAX_BASE = TAIL_PAGE_SIZE / 2;
+    private static final int TAIL_START_LOD = MAX_VALID_LOD + 1;
 
     private final Map<TextureAtlasSprite, Entry> entries = new IdentityHashMap<>();
     // Logical full-texture/sprite name (entity/zombie/zombie or entity/chest/normal) to canonical page
@@ -51,7 +54,7 @@ public final class RtBlockMaterials {
     }
 
     /** Immutable per-sprite page mapping consumed by the material registry. */
-    public record Entry(int features, int pageIndex, int maxLod,
+    public record Entry(int features, int pageIndex, int maxLod, int tailInfo,
                         float materialU, float materialV, float materialDu, float materialDv,
                         float albedoU, float albedoV, float albedoInvDu, float albedoInvDv,
                         RtMaterialDesc.EmissionSummary emissionSummary, RtEmissionGrid emissionGrid) {
@@ -80,6 +83,12 @@ public final class RtBlockMaterials {
         int page;
         int x;
         int y;
+        int maxLod;
+        int tailPageIndex = -1;
+        int tailX;
+        int tailY;
+        int tailLog2B;
+        int tailInfo;
         RtMaterialDesc.EmissionSummary emissionSummary = RtMaterialDesc.EmissionSummary.NONE;
         RtEmissionGrid emissionGrid;
 
@@ -150,6 +159,40 @@ public final class RtBlockMaterials {
             x += cellWidth;
             rowHeight = Math.max(rowHeight, cellHeight);
             return true;
+        }
+    }
+
+    private record TailPlacement(int page, int x, int y) {
+    }
+
+    /** Shelf packer for per-sprite tail mip strips in 512x512 tail pages. */
+    private static final class TailPacker {
+        private final List<int[]> cursors = new ArrayList<>();
+
+        TailPlacement place(int width, int height) {
+            if (width <= 0 || height <= 0 || width > TAIL_PAGE_SIZE || height > TAIL_PAGE_SIZE) {
+                return null;
+            }
+            for (int i = 0; i < cursors.size(); i++) {
+                int[] cursor = cursors.get(i);
+                if (cursor[0] + width > TAIL_PAGE_SIZE) {
+                    cursor[0] = 0;
+                    cursor[1] += cursor[2];
+                    cursor[2] = 0;
+                }
+                if (cursor[1] + height <= TAIL_PAGE_SIZE) {
+                    TailPlacement placement = new TailPlacement(i, cursor[0], cursor[1]);
+                    cursor[0] += width;
+                    cursor[2] = Math.max(cursor[2], height);
+                    return placement;
+                }
+            }
+            cursors.add(new int[]{width, 0, height});
+            return new TailPlacement(cursors.size() - 1, 0, 0);
+        }
+
+        int pageCount() {
+            return cursors.size();
         }
     }
 
@@ -258,26 +301,68 @@ public final class RtBlockMaterials {
                     + " descriptor slots but capacity is " + materialPageCapacity);
         }
 
-        int mipCount = Integer.numberOfTrailingZeros(pageSize) + 1;
-        PagePixels[] pagePixels = new PagePixels[layouts.size()];
-        for (int pageIndex = 0; pageIndex < layouts.size(); pageIndex++) {
+        TailPacker tailPacker = new TailPacker();
+        int tailCandidateCount = 0;
+        for (Candidate candidate : authored) {
+            int fullMaxLod = maxLodFor(candidate.width, candidate.height);
+            candidate.maxLod = fullMaxLod;
+            if (fullMaxLod <= MAX_VALID_LOD) continue;
+            int base = tailBase(candidate.width, candidate.height);
+            if (base > TAIL_MAX_BASE) {
+                candidate.maxLod = MAX_VALID_LOD;
+                continue;
+            }
+            int log2B = Integer.numberOfTrailingZeros(base);
+            int stripWidth = 2 * base - 1;
+            TailPlacement placement = tailPacker.place(stripWidth, base);
+            if (placement == null) {
+                candidate.maxLod = MAX_VALID_LOD;
+                continue;
+            }
+            candidate.tailPageIndex = placement.page();
+            candidate.tailX = placement.x();
+            candidate.tailY = placement.y();
+            candidate.tailLog2B = log2B;
+            candidate.tailInfo = packTailInfo(
+                    layouts.size() + placement.page() - candidate.page,
+                    placement.x(), placement.y(), log2B);
+            tailCandidateCount++;
+        }
+        int mainPageCount = layouts.size();
+        int tailPageCount = tailPacker.pageCount();
+        if (mainPageCount + tailPageCount > materialPageCapacity) {
+            throw new IllegalStateException("RT material pages require " + (mainPageCount + tailPageCount)
+                    + " descriptor slots but capacity is " + materialPageCapacity);
+        }
+
+        int mipCount = Math.min(Integer.numberOfTrailingZeros(pageSize) + 1, MAX_VALID_LOD + 1);
+        PagePixels[] pagePixels = new PagePixels[mainPageCount];
+        for (int pageIndex = 0; pageIndex < mainPageCount; pageIndex++) {
             pagePixels[pageIndex] = new PagePixels(pageSize, mipCount);
         }
         pagePixels[0].writeFallback();
+        TailPagePixels[] tailPagePixels = new TailPagePixels[tailPageCount];
+        for (int tailIndex = 0; tailIndex < tailPageCount; tailIndex++) {
+            tailPagePixels[tailIndex] = new TailPagePixels();
+        }
         // Decode + blit in parallel: each candidate owns a disjoint (aligned, gutter-inclusive) cell of
-        // its page, so writes never overlap; failures only touch the candidate's own fields.
+        // its page and a disjoint tail strip, so writes never overlap; failures only touch the
+        // candidate's own fields.
         authored.parallelStream().forEach(candidate -> {
             try {
                 Decoded decoded = decode(candidate);
                 candidate.emissionSummary = decoded.emissionSummary();
                 candidate.emissionGrid = decoded.emissionGrid();
                 pagePixels[candidate.page].write(candidate, decoded.levels());
+                if (candidate.tailPageIndex >= 0) {
+                    tailPagePixels[candidate.tailPageIndex].write(candidate, decoded.levels());
+                }
             } catch (Throwable t) {
                 warnOnce("RT canonical material decode failed for " + candidate.name, t);
                 candidate.page = -1;
             }
         });
-        for (int pageIndex = 0; pageIndex < layouts.size(); pageIndex++) {
+        for (int pageIndex = 0; pageIndex < mainPageCount; pageIndex++) {
             PagePixels pixels = pagePixels[pageIndex];
             pages.add(new Page(
                     new RtMaterialPageTexture(ctx, pageSize, pageSize, pixels.surface0,
@@ -288,9 +373,21 @@ public final class RtBlockMaterials {
                             "material surface1 page " + pageIndex),
                     pageIndex));
         }
+        for (int tailIndex = 0; tailIndex < tailPageCount; tailIndex++) {
+            TailPagePixels pixels = tailPagePixels[tailIndex];
+            int pageIndex = mainPageCount + tailIndex;
+            pages.add(new Page(
+                    new RtMaterialPageTexture(ctx, TAIL_PAGE_SIZE, TAIL_PAGE_SIZE,
+                            List.of(pixels.surface0), "material surface0 tail " + tailIndex),
+                    new RtMaterialPageTexture(ctx, TAIL_PAGE_SIZE, TAIL_PAGE_SIZE,
+                            List.of(pixels.normalAo), "material normalAo tail " + tailIndex),
+                    new RtMaterialPageTexture(ctx, TAIL_PAGE_SIZE, TAIL_PAGE_SIZE,
+                            List.of(pixels.surface1), "material surface1 tail " + tailIndex),
+                    pageIndex));
+        }
 
         float fallbackUv = GUTTER / (float) pageSize;
-        fallback = new Entry(0, 0, 0, fallbackUv, fallbackUv,
+        fallback = new Entry(0, 0, 0, 0, fallbackUv, fallbackUv,
                 1.0f / pageSize, 1.0f / pageSize, 0, 0, 1, 1,
                 RtMaterialDesc.EmissionSummary.NONE, null);
         for (TextureAtlasSprite sprite : sprites) {
@@ -298,8 +395,7 @@ public final class RtBlockMaterials {
         }
         for (Candidate candidate : authored) {
             if (candidate.page < 0) continue;
-            int maxLod = maxLodFor(candidate.width, candidate.height);
-            Entry entry = new Entry(candidate.features, candidate.page, maxLod,
+            Entry entry = new Entry(candidate.features, candidate.page, candidate.maxLod, candidate.tailInfo,
                     candidate.x / (float) pageSize, candidate.y / (float) pageSize,
                     candidate.width / (float) pageSize, candidate.height / (float) pageSize,
                     candidate.blockSprite() ? candidate.sprite.getU0() : 0.0f,
@@ -317,10 +413,12 @@ public final class RtBlockMaterials {
             bytesPerBundle += (long) w * w * 4L;
             w = Math.max(1, w / 2);
         }
-        CausticaMod.LOGGER.info("RT canonical material pages: blockSprites={}, entityResources={}, spec={}, normal={}, heuristicEmission={}, pages={}, size={}x{}, validLod<={}, gpuMiB={}",
+        long tailBytes = (long) TAIL_PAGE_SIZE * TAIL_PAGE_SIZE * 4L * tailPageCount;
+        CausticaMod.LOGGER.info("RT canonical material pages: blockSprites={}, entityResources={}, spec={}, normal={}, heuristicEmission={}, pages={}, tailPages={}, tailSprites={}, size={}x{}, validLod<={}, gpuMiB={}",
                 sprites.size(), resourceEntries.size(), specCount, normalCount, heuristicCount,
-                pages.size(), pageSize, pageSize, MAX_VALID_LOD,
-                String.format(java.util.Locale.ROOT, "%.2f", bytesPerBundle * pages.size() * 3.0 / (1024.0 * 1024.0)));
+                mainPageCount, tailPageCount, tailCandidateCount, pageSize, pageSize, MAX_VALID_LOD,
+                String.format(java.util.Locale.ROOT, "%.2f",
+                        (bytesPerBundle * mainPageCount + tailBytes) * 3.0 / (1024.0 * 1024.0)));
     }
 
     public void bindPages(RtPipeline pipeline, long sampler) {
@@ -347,7 +445,7 @@ public final class RtBlockMaterials {
     }
 
     private Entry fallbackFor(TextureAtlasSprite sprite) {
-        return new Entry(0, fallback.pageIndex(), 0,
+        return new Entry(0, fallback.pageIndex(), 0, 0,
                 fallback.materialU, fallback.materialV, fallback.materialDu, fallback.materialDv,
                 sprite.getU0(), sprite.getV0(), inverseExtent(sprite.getU1() - sprite.getU0()),
                 inverseExtent(sprite.getV1() - sprite.getV0()), RtMaterialDesc.EmissionSummary.NONE, null);
@@ -642,7 +740,8 @@ public final class RtBlockMaterials {
         }
 
         void write(Candidate candidate, List<RtMaterialTextureData.Level> levels) {
-            for (int mip = 0; mip < levels.size(); mip++) {
+            int availableMips = Math.min(levels.size(), surface0.size());
+            for (int mip = 0; mip < availableMips; mip++) {
                 RtMaterialTextureData.Level level = levels.get(mip);
                 int width = Math.max(1, pageSize >> mip);
                 int cx = candidate.x >> mip;
@@ -683,6 +782,57 @@ public final class RtBlockMaterials {
                     if (tx < 0 || tx >= dstWidth) continue;
                     int si = (sy * srcWidth + sx) * 4;
                     int di = (ty * dstWidth + tx) * 4;
+                    dst[di] = (byte) RtMaterialTextureData.unorm8(src[si]);
+                    dst[di + 1] = (byte) RtMaterialTextureData.unorm8(src[si + 1]);
+                    dst[di + 2] = (byte) RtMaterialTextureData.unorm8(src[si + 2]);
+                    dst[di + 3] = (byte) RtMaterialTextureData.unorm8(src[si + 3]);
+                }
+            }
+        }
+    }
+
+    /** One 512x512 tail mip atlas page (mip 0 only; sampled with clamped UV and explicit LOD 0). */
+    private static final class TailPagePixels {
+        final byte[] surface0;
+        final byte[] normalAo;
+        final byte[] surface1;
+
+        TailPagePixels() {
+            surface0 = PagePixels.allocate(TAIL_PAGE_SIZE, 1, 255, 0, 0, 0).get(0);
+            normalAo = PagePixels.allocate(TAIL_PAGE_SIZE, 1, 128, 128, 255, 0).get(0);
+            surface1 = PagePixels.allocate(TAIL_PAGE_SIZE, 1, 10, 10, 10, 0).get(0);
+        }
+
+        void write(Candidate candidate, List<RtMaterialTextureData.Level> levels) {
+            for (int mip = TAIL_START_LOD; mip < levels.size(); mip++) {
+                RtMaterialTextureData.Level level = levels.get(mip);
+                int side = tailSide(candidate.tailLog2B, mip);
+                int blockX = candidate.tailX + tailLevelOffset(candidate.tailLog2B, mip);
+                int blockY = candidate.tailY;
+                float[] s0 = level.width() == side && level.height() == side ? level.surface0()
+                        : RtMaterialTextureData.resample(level.surface0(), level.width(), level.height(),
+                                side, side, 4);
+                float[] n = level.width() == side && level.height() == side ? level.normalAo()
+                        : RtMaterialTextureData.resample(level.normalAo(), level.width(), level.height(),
+                                side, side, 4);
+                float[] s1 = level.width() == side && level.height() == side ? level.surface1()
+                        : RtMaterialTextureData.resample(level.surface1(), level.width(), level.height(),
+                                side, side, 4);
+                blitBlock(surface0, blockX, blockY, side, s0);
+                blitBlock(normalAo, blockX, blockY, side, n);
+                blitBlock(surface1, blockX, blockY, side, s1);
+            }
+        }
+
+        private static void blitBlock(byte[] dst, int blockX, int blockY, int side, float[] src) {
+            for (int y = 0; y < side; y++) {
+                int ty = blockY + y;
+                if (ty < 0 || ty >= TAIL_PAGE_SIZE) continue;
+                for (int x = 0; x < side; x++) {
+                    int tx = blockX + x;
+                    if (tx < 0 || tx >= TAIL_PAGE_SIZE) continue;
+                    int si = (y * side + x) * 4;
+                    int di = (ty * TAIL_PAGE_SIZE + tx) * 4;
                     dst[di] = (byte) RtMaterialTextureData.unorm8(src[si]);
                     dst[di + 1] = (byte) RtMaterialTextureData.unorm8(src[si + 1]);
                     dst[di + 2] = (byte) RtMaterialTextureData.unorm8(src[si + 2]);
@@ -752,8 +902,39 @@ public final class RtBlockMaterials {
         return Identifier.fromNamespaceAndPath(textureLocation.getNamespace(), path);
     }
 
+    /** Full mip depth down to 1x1; main pages clamp sampling at MAX_VALID_LOD and tail pages cover the rest. */
     static int maxLodFor(int width, int height) {
-        return Math.min(MAX_VALID_LOD, 31 - Integer.numberOfLeadingZeros(Math.max(width, height)));
+        return 31 - Integer.numberOfLeadingZeros(Math.max(width, height));
+    }
+
+    /** Power-of-two side of the tail block that stores the level-4 mip (tail levels 4..maxLod). */
+    static int tailBase(int width, int height) {
+        int maxDim = Math.max(width, height);
+        int level4 = Math.max(1, (maxDim + (1 << TAIL_START_LOD) - 1) >> TAIL_START_LOD);
+        return nextPowerOfTwo(level4);
+    }
+
+    /** Side length in tail-page texels of a given tail mip level. */
+    static int tailSide(int log2B, int mip) {
+        int shift = Math.max(0, mip - TAIL_START_LOD);
+        return Math.max(1, (1 << log2B) >> shift);
+    }
+
+    /** Horizontal offset within a sprite's tail strip of a given tail mip level. */
+    static int tailLevelOffset(int log2B, int mip) {
+        if (mip <= TAIL_START_LOD) return 0;
+        int base = 1 << log2B;
+        int shift = Math.min(mip - TAIL_START_LOD - 1, 30);
+        return 2 * base - (base >> shift);
+    }
+
+    /** Pack a tail atlas reference into MaterialHeader.tailInfo; bit 31 marks the record present. */
+    static int packTailInfo(int tailPageDelta, int tailX, int tailY, int log2B) {
+        if (tailPageDelta < 0 || tailPageDelta > 0xFF || tailX < 0 || tailX > 0x1FF
+                || tailY < 0 || tailY > 0x1FF || log2B < 0 || log2B > 0x1F) {
+            throw new IllegalArgumentException("Invalid tail mip atlas coordinates");
+        }
+        return 0x80000000 | (tailPageDelta << 23) | (tailX << 14) | (tailY << 5) | log2B;
     }
 
     private static Identifier siblingTexture(Identifier albedo, String suffix) {

@@ -1325,6 +1325,9 @@ public final class RtComposite {
             if (CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL.value()) {
                 flags |= 1 << 16;
             }
+            if (CausticaConfig.Rt.Materials.TAIL_MIPS.value()) {
+                flags |= 1 << 19;
+            }
 
             // Auto-exposure gets a scene-aware bias only after the camera medium and solar elevation are
             // known. Manual exposure ignores it, and the bias is applied inside the resolve's absolute

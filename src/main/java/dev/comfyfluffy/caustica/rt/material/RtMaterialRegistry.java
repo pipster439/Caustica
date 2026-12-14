@@ -547,7 +547,7 @@ public final class RtMaterialRegistry {
         int strength = Math.round(Math.min(MAX_EMISSION_STRENGTH, desc.emissionStrength())
                 * (EMISSION_STRENGTH_MASK / MAX_EMISSION_STRENGTH));
         packedFeatures |= strength << EMISSION_STRENGTH_SHIFT;
-        return new MaterialHeaderData(desc.model(), packedFeatures, entry.pageIndex(), 0,
+        return new MaterialHeaderData(desc.model(), packedFeatures, entry.pageIndex(), entry.tailInfo(),
                 new Float4(entry.materialU(), entry.materialV(), entry.materialDu(), entry.materialDv()),
                 new Float4(albedoU, albedoV, albedoInvDu, albedoInvDv),
                 new Float4(desc.roughness(), desc.metalness(), desc.ior(), desc.transmission()),

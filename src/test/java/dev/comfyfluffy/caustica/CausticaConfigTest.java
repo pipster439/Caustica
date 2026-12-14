@@ -225,6 +225,24 @@ final class CausticaConfigTest {
                 .anyMatch(setting -> setting.tomlPath().equals("weather.snow.enabled")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("weather.precipitation.quality")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("materials.tail-mips")));
+    }
+
+    @Test
+    void materialSettingsExposeDefaultsAndClamps() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting tailMips = CausticaConfig.Rt.Materials.TAIL_MIPS;
+        assertEquals(true, tailMips.defaultValue());
+        boolean previous = tailMips.value();
+        try {
+            tailMips.set(false);
+            assertEquals(false, tailMips.value());
+            tailMips.set(true);
+            assertEquals(true, tailMips.value());
+        } finally {
+            tailMips.set(previous);
+        }
     }
 
     @Test

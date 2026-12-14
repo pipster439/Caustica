@@ -62,7 +62,8 @@ public struct WorldPush {
     // bit0 submerged, bit4 waves, bit8 clouds, bit9 fog, bit10 snow, bit11 realistic rain,
     // bit12 rain wetness, bit13 dynamic lights, bit14 terrain LOD, bit15 dynamic-light fade active,
     // bit16 analytic fog tail past weatherFog.w, bit17 underwater shafts/refraction blur/depth fill,
-    // bit18 per-hit sky-visibility probe for secondary wetness.
+    // bit18 per-hit sky-visibility probe for secondary wetness, bit19 per-sprite tail mip atlas,
+    // bit20 dielectric emission, bit21 dielectric GGX, bit22 water material page.
     public uint     flags;
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
@@ -159,6 +160,7 @@ public static const uint WORLD_FLAG_DYNAMIC_LIGHT_FADE = 1u << 15u;
 public static const uint WORLD_FLAG_FOG_TAIL = 1u << 16u;
 public static const uint WORLD_FLAG_UNDERWATER_GOD_RAYS = 1u << 17u;
 public static const uint WORLD_FLAG_WETNESS_SECONDARY_PROBE = 1u << 18u;
+public static const uint WORLD_FLAG_MATERIAL_TAIL_MIPS = 1u << 19u;
 public static const uint WORLD_FLAG_SNOW = 1u << 10u;
 
 // Underwater light shafts, wave refraction blur, and depth-tinted water fill are enabled by the
@@ -388,14 +390,30 @@ public struct TerrainPrim {
 // page, while albedoUv maps the vanilla atlas rectangle back to sprite-local UV.
 public struct MaterialHeader {
     public uint model;
-    public uint features;        // low feature bits; bits 24..31 = maximum valid material-page LOD
+    public uint features;        // low feature bits; bits 24..31 = full maximum valid material-page LOD
     public uint texturePage;
-    public uint extensionOffset; // zero when no optional extension record is present
+    public uint tailInfo;        // packed per-sprite tail mip atlas location; 0 when main mips suffice
     public float4 materialUv; // packed-page uvMin.xy + uvExtent.xy
     public float4 albedoUv;   // vanilla atlas uvMin.xy + inverse uvExtent.xy
     public float4 params;  // roughness, metalness, IOR, transmission
     public float4 average; // whole-sprite linear-input average RGBA for translucent shadow filtering
 };
+
+// Per-sprite tail mip atlas packed into MaterialHeader.tailInfo: bit 31 = present, bits 23..30 =
+// page delta to the tail page bundle, bits 14..22 = strip X in tail-page texels, bits 5..13 =
+// strip Y, bits 0..4 = log2 of the level-4 block size B. Levels 4..maxLod are packed left-to-right
+// as square blocks of side max(1, B >> (level - 4)), each resampled to fill its block in normalized
+// sprite UV space and sampled at mip 0 with clamped UV so bilinear taps never cross block edges.
+public static const uint MATERIAL_TAIL_PRESENT = 1u << 31u;
+public static const uint MATERIAL_TAIL_PAGE_SHIFT = 23u;
+public static const uint MATERIAL_TAIL_PAGE_MASK = 0xFFu;
+public static const uint MATERIAL_TAIL_X_SHIFT = 14u;
+public static const uint MATERIAL_TAIL_X_MASK = 0x1FFu;
+public static const uint MATERIAL_TAIL_Y_SHIFT = 5u;
+public static const uint MATERIAL_TAIL_Y_MASK = 0x1FFu;
+public static const uint MATERIAL_TAIL_LOG2B_MASK = 0x1Fu;
+public static const float MATERIAL_MAIN_MAX_LOD = 3.0;
+public static const float MATERIAL_TAIL_PAGE_SIZE = 512.0;
 
 public static const uint MATERIAL_FEATURE_SPEC = 1u;
 public static const uint MATERIAL_FEATURE_NORMAL = 2u;

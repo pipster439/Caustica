@@ -139,10 +139,116 @@ float4 samplePageNormalAo(uint page, float2 uv, float lod) {
     return materialNormalAoTex[NonUniformResourceIndex(page)].SampleLevel(uv, lod);
 }
 
-float2 materialPageUv(MaterialHeader header, float2 atlasUv) {
-    float2 localUv = clamp((atlasUv - header.albedoUv.xy) * header.albedoUv.zw,
+float2 materialLocalUv(MaterialHeader header, float2 atlasUv) {
+    return clamp((atlasUv - header.albedoUv.xy) * header.albedoUv.zw,
             float2(0.0, 0.0), float2(1.0, 1.0));
+}
+
+float2 materialPageUv(MaterialHeader header, float2 localUv) {
     return header.materialUv.xy + localUv * header.materialUv.zw;
+}
+
+// Per-sprite tail mip atlas: levels beyond the main page's mip-safe depth are packed as normalized
+// square blocks and sampled at mip 0 with UV clamped to texel centers so adjacent blocks cannot bleed.
+float2 tailBlockUv(uint tailInfo, int level, float2 localUv, out float side) {
+    uint log2B = tailInfo & MATERIAL_TAIL_LOG2B_MASK;
+    int base = int(1u << log2B);
+    int shift = max(level - 4, 0);
+    side = float(max(1, base >> shift));
+    int offset = level <= 4 ? 0 : 2 * base - (base >> min(level - 5, 30));
+    uint stripX = (tailInfo >> MATERIAL_TAIL_X_SHIFT) & MATERIAL_TAIL_X_MASK;
+    uint stripY = (tailInfo >> MATERIAL_TAIL_Y_SHIFT) & MATERIAL_TAIL_Y_MASK;
+    float2 block = float2(float(stripX + uint(offset)), float(stripY));
+    float2 uv = clamp(localUv, float2(0.5 / side, 0.5 / side),
+            float2(1.0 - 0.5 / side, 1.0 - 0.5 / side));
+    return (block + uv * side) / MATERIAL_TAIL_PAGE_SIZE;
+}
+
+float4 sampleTailSurface0(uint tailPage, uint tailInfo, int level, float2 localUv) {
+    float side;
+    float2 uv = tailBlockUv(tailInfo, level, localUv, side);
+    return materialSurface0Tex[NonUniformResourceIndex(tailPage)].SampleLevel(uv, 0.0);
+}
+
+float4 sampleTailSurface1(uint tailPage, uint tailInfo, int level, float2 localUv) {
+    float side;
+    float2 uv = tailBlockUv(tailInfo, level, localUv, side);
+    return materialSurface1Tex[NonUniformResourceIndex(tailPage)].SampleLevel(uv, 0.0);
+}
+
+float4 sampleTailNormalAo(uint tailPage, uint tailInfo, int level, float2 localUv) {
+    float side;
+    float2 uv = tailBlockUv(tailInfo, level, localUv, side);
+    return materialNormalAoTex[NonUniformResourceIndex(tailPage)].SampleLevel(uv, 0.0);
+}
+
+float4 sampleMaterialSurface0(uint page, uint tailInfo, bool tailActive, float maxMaterialLod,
+        float2 localUv, float2 pageUv, float lod) {
+    if (!tailActive || lod <= MATERIAL_MAIN_MAX_LOD) {
+        return samplePageSurface0(page, pageUv, min(lod, MATERIAL_MAIN_MAX_LOD));
+    }
+    uint tailPage = page + ((tailInfo >> MATERIAL_TAIL_PAGE_SHIFT) & MATERIAL_TAIL_PAGE_MASK);
+    int maxLevel = int(maxMaterialLod + 0.5);
+    if (lod < MATERIAL_MAIN_MAX_LOD + 1.0) {
+        float t = lod - MATERIAL_MAIN_MAX_LOD;
+        float4 mainSample = samplePageSurface0(page, pageUv, MATERIAL_MAIN_MAX_LOD);
+        float4 tailSample = sampleTailSurface0(tailPage, tailInfo,
+                min(int(MATERIAL_MAIN_MAX_LOD) + 1, maxLevel), localUv);
+        return lerp(mainSample, tailSample, t);
+    }
+    int l0 = min(int(floor(lod)), maxLevel);
+    int l1 = min(l0 + 1, maxLevel);
+    float t = l0 == l1 ? 0.0 : clamp(lod - float(l0), 0.0, 1.0);
+    float4 a = sampleTailSurface0(tailPage, tailInfo, l0, localUv);
+    if (t <= 0.0) return a;
+    float4 b = sampleTailSurface0(tailPage, tailInfo, l1, localUv);
+    return lerp(a, b, t);
+}
+
+float4 sampleMaterialSurface1(uint page, uint tailInfo, bool tailActive, float maxMaterialLod,
+        float2 localUv, float2 pageUv, float lod) {
+    if (!tailActive || lod <= MATERIAL_MAIN_MAX_LOD) {
+        return samplePageSurface1(page, pageUv, min(lod, MATERIAL_MAIN_MAX_LOD));
+    }
+    uint tailPage = page + ((tailInfo >> MATERIAL_TAIL_PAGE_SHIFT) & MATERIAL_TAIL_PAGE_MASK);
+    int maxLevel = int(maxMaterialLod + 0.5);
+    if (lod < MATERIAL_MAIN_MAX_LOD + 1.0) {
+        float t = lod - MATERIAL_MAIN_MAX_LOD;
+        float4 mainSample = samplePageSurface1(page, pageUv, MATERIAL_MAIN_MAX_LOD);
+        float4 tailSample = sampleTailSurface1(tailPage, tailInfo,
+                min(int(MATERIAL_MAIN_MAX_LOD) + 1, maxLevel), localUv);
+        return lerp(mainSample, tailSample, t);
+    }
+    int l0 = min(int(floor(lod)), maxLevel);
+    int l1 = min(l0 + 1, maxLevel);
+    float t = l0 == l1 ? 0.0 : clamp(lod - float(l0), 0.0, 1.0);
+    float4 a = sampleTailSurface1(tailPage, tailInfo, l0, localUv);
+    if (t <= 0.0) return a;
+    float4 b = sampleTailSurface1(tailPage, tailInfo, l1, localUv);
+    return lerp(a, b, t);
+}
+
+float4 sampleMaterialNormalAo(uint page, uint tailInfo, bool tailActive, float maxMaterialLod,
+        float2 localUv, float2 pageUv, float lod) {
+    if (!tailActive || lod <= MATERIAL_MAIN_MAX_LOD) {
+        return samplePageNormalAo(page, pageUv, min(lod, MATERIAL_MAIN_MAX_LOD));
+    }
+    uint tailPage = page + ((tailInfo >> MATERIAL_TAIL_PAGE_SHIFT) & MATERIAL_TAIL_PAGE_MASK);
+    int maxLevel = int(maxMaterialLod + 0.5);
+    if (lod < MATERIAL_MAIN_MAX_LOD + 1.0) {
+        float t = lod - MATERIAL_MAIN_MAX_LOD;
+        float4 mainSample = samplePageNormalAo(page, pageUv, MATERIAL_MAIN_MAX_LOD);
+        float4 tailSample = sampleTailNormalAo(tailPage, tailInfo,
+                min(int(MATERIAL_MAIN_MAX_LOD) + 1, maxLevel), localUv);
+        return lerp(mainSample, tailSample, t);
+    }
+    int l0 = min(int(floor(lod)), maxLevel);
+    int l1 = min(l0 + 1, maxLevel);
+    float t = l0 == l1 ? 0.0 : clamp(lod - float(l0), 0.0, 1.0);
+    float4 a = sampleTailNormalAo(tailPage, tailInfo, l0, localUv);
+    if (t <= 0.0) return a;
+    float4 b = sampleTailNormalAo(tailPage, tailInfo, l1, localUv);
+    return lerp(a, b, t);
 }
 
 // The sole terrain/entity material evaluation path. LabPBR categorical bytes have already been
@@ -161,24 +267,31 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
     surface.ao = 1.0;
     surface.porosity = -1.0;
 
-    float2 pageUv = materialPageUv(header, atlasUv);
+    float2 localUv = materialLocalUv(header, atlasUv);
+    float2 pageUv = materialPageUv(header, localUv);
     float maxMaterialLod = float((header.features >> MATERIAL_MAX_LOD_SHIFT) & MATERIAL_MAX_LOD_MASK);
     uint page = header.texturePage;
     uint pageFeatures = header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_NORMAL
             | MATERIAL_FEATURE_HEURISTIC_EMISSION);
     float materialLod = 0.0;
+    bool tailActive = false;
     if (pageFeatures != 0u) {
+        tailActive = (header.tailInfo & MATERIAL_TAIL_PRESENT) != 0u
+                && (ConstPtr<WorldPush>(pc.worldPushAddr)[0].flags & WORLD_FLAG_MATERIAL_TAIL_MIPS) != 0u;
+        float effectiveMaxLod = tailActive ? maxMaterialLod : min(maxMaterialLod, MATERIAL_MAIN_MAX_LOD);
         float2 pageTexelSize = texSizePx(materialSurface0Tex[NonUniformResourceIndex(page)]);
-        float2 puv0 = materialPageUv(header, uv0);
-        float2 puv1 = materialPageUv(header, uv1);
-        float2 puv2 = materialPageUv(header, uv2);
+        float2 puv0 = materialPageUv(header, materialLocalUv(header, uv0));
+        float2 puv1 = materialPageUv(header, materialLocalUv(header, uv1));
+        float2 puv2 = materialPageUv(header, materialLocalUv(header, uv2));
         float pageLod = rayConeTextureLod(rayCone, pageTexelSize, p0, p1, p2, puv0, puv1, puv2);
-        materialLod = min(pageLod, maxMaterialLod);
+        materialLod = min(pageLod, effectiveMaxLod);
     }
     if ((header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_HEURISTIC_EMISSION)) != 0u) {
-        float4 surface0 = samplePageSurface0(page, pageUv, materialLod);
+        float4 surface0 = sampleMaterialSurface0(page, header.tailInfo, tailActive, maxMaterialLod,
+                localUv, pageUv, materialLod);
         if ((header.features & MATERIAL_FEATURE_SPEC) != 0u) {
-            float4 surface1 = samplePageSurface1(page, pageUv, materialLod); // LabPBR F0
+            float4 surface1 = sampleMaterialSurface1(page, header.tailInfo, tailActive, maxMaterialLod,
+                    localUv, pageUv, materialLod); // LabPBR F0
             if ((header.features & MATERIAL_FEATURE_OVERRIDE_ROUGHNESS) == 0u) {
                 surface.roughness = surface0.r;
             }
@@ -205,7 +318,8 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
             * (MATERIAL_MAX_EMISSION_STRENGTH / float(MATERIAL_EMISSION_STRENGTH_MASK));
     surface.emission *= strength;
     if ((header.features & MATERIAL_FEATURE_NORMAL) != 0u) {
-        float4 normalAo = samplePageNormalAo(page, pageUv, materialLod);
+        float4 normalAo = sampleMaterialNormalAo(page, header.tailInfo, tailActive, maxMaterialLod,
+                localUv, pageUv, materialLod);
         surface.normal = perturbNormal(windingNormal, geometricNormal, p0, p1, p2, uv0, uv1, uv2,
                 vdir, normalAo, surface.ao);
     }

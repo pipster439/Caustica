@@ -93,6 +93,7 @@ public final class CausticaConfig {
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.HELD_ITEM_LIGHTING,
             Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY,
+            Rt.Materials.TAIL_MIPS,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
         };
@@ -1086,6 +1087,19 @@ public final class CausticaConfig {
                     return "manual";
                 }
                 return "vanilla";
+            }
+        }
+
+        /** LabPBR canonical material page and surface response controls. */
+        public static final class Materials {
+            /**
+             * Per-sprite tail mip atlas for normal/specular/roughness beyond the main page's mip-safe
+             * depth so distant sprites converge to 1x1 instead of stopping at a coarse mip.
+             */
+            public static final BooleanSetting TAIL_MIPS =
+                    bool("caustica.rt.materials.tailMips", "materials.tail-mips", true);
+
+            private Materials() {
             }
         }
 
