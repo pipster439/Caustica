@@ -95,6 +95,7 @@ public final class CausticaConfig {
             Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY,
             Rt.Materials.TAIL_MIPS, Rt.Materials.PARALLAX_ENABLED,
             Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
+            Rt.Materials.DIELECTRIC_EMISSION,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
         };
@@ -1110,6 +1111,9 @@ public final class CausticaConfig {
             public static final FloatSetting PARALLAX_DEPTH =
                     clampedFloat("caustica.rt.materials.parallax.depth", "materials.parallax.depth",
                             0.05f, 0.0f, 0.25f);
+            /** Shade LabPBR/heuristic emission authored on dielectrics (glass, ice, water) at the interface. */
+            public static final BooleanSetting DIELECTRIC_EMISSION =
+                    bool("caustica.rt.materials.dielectricEmission", "materials.dielectric-emission", true);
 
             private Materials() {
             }

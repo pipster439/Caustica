@@ -104,8 +104,9 @@ final class RtTerrainMesher {
             return new CpuSection(null, null);
         }
         // RIS emitter-NEE light collection — BEFORE packing: it also stamps NEE membership into the prim
-        // records, which packSection then copies out. Only opaque + cutout can emit (glass is shaded
-        // emission-free, water never emits; lava lives in the opaque bucket).
+        // records, which packSection then copies out. Only opaque + cutout join the light buffer;
+        // dielectric and water emission is shaded at the interface in the path tracer (lava lives in
+        // the opaque bucket).
         float[] lights = EMPTY_LIGHTS;
         if (CausticaConfig.Rt.Lights.RIS_CANDIDATES.value() > 0) {
             FloatArrayList collected = new FloatArrayList();

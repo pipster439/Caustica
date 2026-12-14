@@ -236,10 +236,12 @@ final class CausticaConfigTest {
         CausticaConfig.BooleanSetting parallaxEnabled = CausticaConfig.Rt.Materials.PARALLAX_ENABLED;
         CausticaConfig.IntSetting parallaxQuality = CausticaConfig.Rt.Materials.PARALLAX_QUALITY;
         CausticaConfig.FloatSetting parallaxDepth = CausticaConfig.Rt.Materials.PARALLAX_DEPTH;
+        CausticaConfig.BooleanSetting dielectricEmission = CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION;
         assertEquals(true, tailMips.defaultValue());
         assertEquals(true, parallaxEnabled.defaultValue());
         assertEquals(1, parallaxQuality.defaultValue());
         assertEquals(0.05f, parallaxDepth.defaultValue(), 1.0e-6f);
+        assertEquals(true, dielectricEmission.defaultValue());
         boolean previous = tailMips.value();
         try {
             tailMips.set(false);
@@ -250,10 +252,13 @@ final class CausticaConfigTest {
             assertEquals(1, parallaxQuality.value());
             parallaxDepth.set(1.0f);
             assertEquals(0.25f, parallaxDepth.value(), 1.0e-6f);
+            dielectricEmission.set(false);
+            assertEquals(false, dielectricEmission.value());
         } finally {
             tailMips.set(previous);
             parallaxQuality.set(1);
             parallaxDepth.set(0.05f);
+            dielectricEmission.set(true);
         }
     }
 

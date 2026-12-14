@@ -73,8 +73,9 @@ final class RtLightCollector {
     /**
      * Collect one geometry bucket's emissive quads into {@code out} (packed light records,
      * section-local) and stamp NEE membership into the bucket's prim records in place. Only the opaque
-     * and cutout buckets can emit: glass is shaded with zero emission and water never emits (lava lives
-     * in the opaque bucket).
+     * and cutout buckets join the light buffer: dielectrics shade interface emission in the path
+     * tracer and water's emission comes from its resolved material page (lava lives in the opaque
+     * bucket).
      */
     static void collectBucket(FloatArrayList out, FloatArrayList verts, FloatArrayList prim,
                               FloatArrayList cornerUv, TextureAtlasSprite[] sprites,

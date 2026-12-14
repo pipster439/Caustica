@@ -559,7 +559,8 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             payload.motionPrev = half3(g.rigidDisp.xyz);
         }
         payload.f0 = half3(finalF0);
-        float emission = material == MATERIAL_OPAQUE ? surface.emission : 0.0;
+        float emission = (material == MATERIAL_OPAQUE || material == MATERIAL_DIELECTRIC)
+                ? surface.emission : 0.0;
         float sss = material == MATERIAL_OPAQUE ? surface.sss : 0.0;
         payloadSetPacked(payload, material, finalRoughness, finalMetalness,
                 emission, sss, header.params.z, header.params.w,
@@ -675,6 +676,12 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     }
     float3 geometricNormal = n;
 
+    // normal.w packs the 0..1 block-light level plus a +2 offset flag for non-SOLID (cutout /
+    // translucent) render layers, set at extraction so the hit can opt SOLID terrain out of SSS below.
+    float ew = pr.normal.w;
+    bool nonSolid = ew >= 1.5;
+    float emission = nonSolid ? ew - 2.0 : ew; // heuristic emission source (block light level)
+
     // Stained glass / ice: a thin colored filter resolved in raygen
     // (material 3). albedo carries the transmission tint = texel rgb mixed toward white by (1 − opacity),
     // so a more opaque texel tints transmitted light more strongly.
@@ -686,7 +693,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 glassAlbedo = bt709ToAcesCg(opticalColor709);
         Surface glassSurface = evaluateMaterial(materialHeader, uv, rayCone, glassAlbedo, n,
                 windingNormal, tp0, tp1, tp2, uv0, uv1, uv2, vdir,
-                materialHeader.params.x, materialHeader.params.y, 0.0, false);
+                materialHeader.params.x, materialHeader.params.y, emission, false);
         n = glassSurface.normal;
         // Translucent blocks (glass, ice, …) are breakable too — apply the same overlay here, reusing
         // gtex (already sampled above) rather than re-fetching blockAlbedoAtlas. Decal projection uses
@@ -699,8 +706,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         payload.motionPrev = half3(0.0h, 0.0h, 0.0h);
         payload.f0 = half3(glassSurface.f0);
         payloadSetPacked(payload, MATERIAL_DIELECTRIC, glassSurface.roughness,
-                glassSurface.metalness, 0.0, 0.0, materialHeader.params.z,
-                materialHeader.params.w, EMISSION_SOURCE_NONE);
+                glassSurface.metalness, glassSurface.emission, 0.0, materialHeader.params.z,
+                materialHeader.params.w,
+                materialEmissionSource(materialHeader, glassSurface.emission));
         rainStoreSurfaceMeta(payload, -1.0, geometricNormal.y);
         payloadSetDielectric(payload, MATERIAL_DIELECTRIC, entering);
         return;
@@ -717,11 +725,6 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     payload.motionPrev = half3(0.0h, 0.0h, 0.0h); // static terrain: camera-only motion vector
     uint material = materialHeader.model == MATERIAL_WATER ? MATERIAL_WATER : MATERIAL_OPAQUE;
 
-    // normal.w packs the 0..1 block-light level plus a +2 offset flag for non-SOLID (cutout /
-    // translucent) render layers, set at extraction so the hit can opt SOLID terrain out of SSS below.
-    float ew = pr.normal.w;
-    bool nonSolid = ew >= 1.5;
-    float emission = nonSolid ? ew - 2.0 : ew; // heuristic emission source (block light level)
     Surface surface = evaluateMaterial(materialHeader, uv, rayCone, unpackAlbedo(payload), n,
             windingNormal, tp0, tp1, tp2, uv0, uv1, uv2, vdir,
             materialHeader.params.x, materialHeader.params.y, emission, nonSolid);

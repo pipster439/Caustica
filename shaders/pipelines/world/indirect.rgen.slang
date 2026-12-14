@@ -397,6 +397,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         // (payloadDielectricEntering), so a stray or missing face cannot desync the medium for the rest
         // of the path.
         if (material == MATERIAL_WATER || material == MATERIAL_DIELECTRIC) {
+            if ((worldPush.flags & WORLD_FLAG_DIELECTRIC_EMISSION) != 0u) {
+                float dielectricEmission = payloadEmission();
+                if (dielectricEmission > 0.0) {
+                    L += throughput * payloadAlbedo() * dielectricEmission;
+                }
+            }
             // A dielectric has no local shading term. At the path cap its continuation cannot be traced,
             // so avoid computing an unused Fresnel choice, medium update, and roulette step.
             if (bounce >= maxBounces) {
@@ -891,6 +897,8 @@ void main() {
     uint2 dispatchIndex = DispatchRaysIndex().xy;
     uint2 dimensions = DispatchRaysDimensions().xy;
     int2 pix = int2(dispatchIndex);
+    // Pass A stores any primary dielectric interface emission here before Pass B overwrites outImage.
+    float3 primaryInterfaceEmission = outImage.Load(pix).rgb;
     uint spp = max(worldPush.spp, 1u);
     uint pixelIndex = dispatchIndex.y * dimensions.x + dispatchIndex.x;
     ConstPtr<PackedPathSegment> queue = ConstPtr<PackedPathSegment>(pc.pathQueueAddr);
@@ -898,6 +906,7 @@ void main() {
     bool restirWritten = false;
     float3 prefixRadiance = float3(0.0, 0.0, 0.0);
     float prefixTransmittance = 1.0;
+    float pixelPrefixTransmittance = 1.0;
     bool prefixComputed = false;
     uint recordIndex = pixelIndex;
     for (uint leaf = 0u; leaf < MAX_PATH_SEGMENTS; ++leaf) {
@@ -926,6 +935,7 @@ void main() {
                             + weatherGodRayShafts(camOrigin, camDir, 0.0, prefixDistance, pathSky,
                                     pathCelestialLight, true));
                     prefixTransmittance = prefix.transmittance;
+                    pixelPrefixTransmittance = prefixTransmittance;
                 }
                 if (submerged) {
                     float3 waterExt = waterExtinction(worldPush.waterParams.xyz);
@@ -957,6 +967,11 @@ void main() {
             break;
         }
         recordIndex = packed.nextRecord;
+    }
+    // Add any primary dielectric interface emission carried from Pass A once per pixel, attenuated
+    // by the camera-to-interface weather prefix and scaled so the final /spp store preserves energy.
+    if (max(primaryInterfaceEmission.r, max(primaryInterfaceEmission.g, primaryInterfaceEmission.b)) > 0.0) {
+        frameRadiance += primaryInterfaceEmission * pixelPrefixTransmittance * float(spp);
     }
     // Pixels whose primary segment did not reach an eligible opaque hit (sky, dielectrics, particles,
     // far LOD, or emitter NIS disabled) clear their history slot so stale reservoirs are never reused.

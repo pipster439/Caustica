@@ -24,6 +24,10 @@ import trace;
 import guides;
 import rain;
 
+// Primary dielectric interface emission consumed by Pass A and handed to Pass B through outImage's
+// rgba16f scratch slot (Pass B reads it before overwriting outImage with the final pixel radiance).
+public static float3 gv_primaryInterfaceEmission = float3(0.0, 0.0, 0.0);
+
 // Pass A only needs the primary hit for guides. Closest-hit leaves the raw material in the payload;
 // this stage applies the wet response exactly once after it knows the hit position and can cast the
 // upward sky-visibility ray.
@@ -152,6 +156,14 @@ public PathSegment tracePrimary(PathSegment seg,
         rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0),
                            RAY_CONE_MIN_WIDTH);
 
+        if ((worldPush.flags & WORLD_FLAG_DIELECTRIC_EMISSION) != 0u) {
+            float dielectricEmission = payloadEmission();
+            if (dielectricEmission > 0.0) {
+                gv_primaryInterfaceEmission = clamp(throughput * payloadAlbedo() * dielectricEmission,
+                        float3(0.0), float3(HALF_MAX));
+            }
+        }
+
         bool isWater = material == MATERIAL_WATER;
         bool entering = payloadDielectricEntering();
         float3 geometricNormal = n;
@@ -193,10 +205,11 @@ public PathSegment tracePrimary(PathSegment seg,
         float transmitBias = isWater ? SURF_BIAS : INSET_TRANSMIT_BIAS;
 
         if (bounce == 0) {
+            bool interfaceEmissive = payloadEmission() > 0.0;
             gv_normal = n;
             gv_rough = 0.0;
             gv_albedo = float3(0.0, 0.0, 0.0);
-            gv_emissive = false;
+            gv_emissive = interfaceEmissive;
             gv_hitCamRel = hitPos - worldPush.camOffset;
             gv_motionUseRefracted = false;
             gv_isSky = false;
@@ -215,6 +228,7 @@ public PathSegment tracePrimary(PathSegment seg,
                         guideMedium, transmitBias, rayConeWidth, rayConeSpread,
                         !isWater && entering
                                 ? payloadAlbedo() : float3(1.0, 1.0, 1.0));
+                gv_emissive = gv_emissive || interfaceEmissive;
             }
         }
 
@@ -302,9 +316,11 @@ void main() {
     PathSegment current = makePathSegment(origin, dir, float3(1.0, 1.0, 1.0),
             cameraMedium, 0.0, rayConeSpread, seed, 0, true);
     uint nextRecord;
+    gv_primaryInterfaceEmission = float3(0.0, 0.0, 0.0);
     PathSegment terminal = tracePrimary(
             current, queue, splitRecord, nextRecord);
     queue[pixelIndex] = packPathSegment(terminal, nextRecord);
+    outImage[dispatchIndex] = float4(gv_primaryInterfaceEmission, 1.0);
 
     writeGuides(pix, dir, jndc, size, rayConeSpread, cameraMedium.current.water);
 }

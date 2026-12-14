@@ -75,6 +75,8 @@
 	"caustica.options.materials.parallaxQuality": "Parallax Quality",
 	"caustica.options.materials.parallaxQuality.tooltip": "Parallax march steps and binary refinement: Low uses 4 steps, Medium 8, High 16.",
 	"caustica.options.materials.parallaxDepth": "Parallax Depth",
+	"caustica.options.materials.dielectricEmission": "Dielectric Emission",
+	"caustica.options.materials.dielectricEmission.tooltip": "Shade LabPBR or heuristic emission authored on glass, ice, and other dielectrics at the interface instead of forcing their emission to zero.",
 
 	"caustica.options.lighting.header": "Dynamic Lights",
 	"caustica.options.lighting.dynamicLights": "Ray-Traced Dynamic Lights",
