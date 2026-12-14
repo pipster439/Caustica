@@ -260,6 +260,52 @@ final class CausticaConfigTest {
     }
 
     @Test
+    void lodEnrichmentAndCacheSettingsHaveExpectedDefaultsAndClamps() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.IntSetting maxMib = CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB;
+        CausticaConfig.BooleanSetting emissive = CausticaConfig.Rt.Terrain.LOD_EMISSIVE;
+        CausticaConfig.BooleanSetting sideMaterials = CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS;
+        CausticaConfig.BooleanSetting slopeNormals = CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS;
+
+        assertEquals(256, maxMib.defaultValue());
+        assertEquals(true, emissive.defaultValue());
+        assertEquals(true, sideMaterials.defaultValue());
+        assertEquals(true, slopeNormals.defaultValue());
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.disk-cache.max-mib")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.emissive.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.side-materials.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.slope-normals.enabled")));
+
+        int previousMaxMib = maxMib.value();
+        boolean previousEmissive = emissive.value();
+        boolean previousSideMaterials = sideMaterials.value();
+        boolean previousSlopeNormals = slopeNormals.value();
+        try {
+            maxMib.set(1024);
+            assertEquals(1024, maxMib.value());
+            maxMib.set(1);
+            assertEquals(8, maxMib.value());
+            maxMib.set(4096);
+            assertEquals(1024, maxMib.value());
+            emissive.set(false);
+            assertEquals(false, emissive.value());
+            sideMaterials.set(false);
+            assertEquals(false, sideMaterials.value());
+            slopeNormals.set(false);
+            assertEquals(false, slopeNormals.value());
+        } finally {
+            maxMib.set(previousMaxMib);
+            emissive.set(previousEmissive);
+            sideMaterials.set(previousSideMaterials);
+            slopeNormals.set(previousSlopeNormals);
+        }
+    }
+
+    @Test
     void causticsSnowAndPrecipitationSettingsHaveExpectedDefaultsAndChoices() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting caustics = CausticaConfig.Rt.Weather.CAUSTICS_ENABLED;

@@ -105,6 +105,8 @@ public final class VisualTestDriver {
             case "underwater-exposure" -> buildUnderwaterExposure(client);
             case "terrain-lod" -> buildTerrainLod(client);
             case "lod-natural" -> buildLodNatural(client);
+            case "lod-features" -> buildLodFeatures(client);
+            case "lod-cache" -> buildLodCache(client);
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
             case "snow" -> buildSnow(client);
@@ -676,6 +678,145 @@ public final class VisualTestDriver {
         });
     }
 
+    private static void buildLodFeatures(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode spectator");
+        command(client, "forceload add -160 -160 160 160");
+        // Grass plateau east (+X) with exposed cliff walls for side-material capture.
+        command(client, "fill 96 100 -12 112 112 12 minecraft:grass_block");
+        command(client, "fill 104 113 0 104 117 0 minecraft:oak_log");
+        command(client, "fill 101 116 -3 107 120 3 minecraft:oak_leaves");
+        // Lava basin and glowstone / sea-lantern towers northwest (-X, -Z) for emissive capture.
+        command(client, "fill -96 100 -96 -72 100 -72 minecraft:stone");
+        command(client, "fill -95 101 -95 -73 101 -73 minecraft:stone");
+        command(client, "fill -93 101 -93 -75 101 -75 minecraft:lava");
+        command(client, "fill -90 102 -90 -88 110 -88 minecraft:glowstone");
+        command(client, "fill -80 102 -92 -78 108 -92 minecraft:sea_lantern");
+        // Stepped grass hill south (+Z) for slope-normal capture.
+        for (int step = 0; step < 8; step++) {
+            int topY = 100 + step * 3;
+            int z0 = 72 + step * 6;
+            int halfWidth = 20 - step * 2;
+            command(client, String.format("fill %d 100 %d %d %d 120 minecraft:grass_block",
+                    -halfWidth, z0, halfWidth, topY));
+        }
+        command(client, "tp @s 0 140 0 0 15");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true);
+            CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.set(4);
+            CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.set(32);
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.set(256);
+            CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(true);
+        });
+        step(client, 200, () -> {
+        });
+
+        command(client, "tp @s 16 128 0 -90 12");
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(false));
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "lod-side-materials-off");
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(true));
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "lod-side-materials-on");
+
+        command(client, "tp @s 0 140 0 135 15");
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(false));
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "lod-emissive-off");
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true));
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "lod-emissive-on");
+
+        command(client, "tp @s 0 135 0 0 15");
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(false));
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "lod-slope-normals-off");
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(true));
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "lod-slope-normals-on");
+
+        step(client, 1, () -> CausticaConfig.Rt.Terrain.LOD_QUALITY.set(2));
+        step(client, 2, () -> {
+        });
+        captureWithDebug(client, "lod-quality-change-immediate");
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "lod-quality-high-rebuilt");
+        step(client, 1, () -> CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1));
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "lod-quality-restored");
+
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.set(0);
+            CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.set(64);
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
+            CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(true);
+        });
+    }
+
+    private static void buildLodCache(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode spectator");
+        // Distinct grass plateau + glowstone tower at origin area; no forceload so it unloads on travel.
+        command(client, "fill 96 100 -24 144 116 24 minecraft:grass_block");
+        command(client, "fill 118 117 -3 122 124 3 minecraft:glowstone");
+        command(client, "fill 132 117 -2 132 122 2 minecraft:oak_log");
+        command(client, "tp @s 0.5 140.0 0.5 0 12");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true);
+            CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.set(4);
+            CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.set(32);
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.set(256);
+            CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(true);
+        });
+        step(client, 220, () -> {
+        });
+        captureWithDebug(client, "lod-cache-seeded");
+
+        command(client, "tp @s 448.5 150.0 0.5 90 10");
+        step(client, 220, () -> {
+        });
+        captureWithDebug(client, "lod-cache-on");
+
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.set(false));
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_ENABLED.set(false));
+        step(client, 20, () -> CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true));
+        step(client, 220, () -> {
+        });
+        captureWithDebug(client, "lod-cache-off");
+
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.set(true));
+        step(client, 220, () -> {
+        });
+        captureWithDebug(client, "lod-cache-on-after");
+
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true);
+            CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.set(0);
+            CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.set(64);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.set(256);
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
+        });
+    }
+
     private static void buildSnow(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "forceload add -16 -16 16 16");
@@ -1048,6 +1189,16 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Sky.SUN_SIZE.get(),
                 CausticaConfig.Rt.Sky.SUN_QUALITY.get(),
                 CausticaConfig.Rt.Sky.SUN_CORONA.get());
+        CausticaMod.LOGGER.info(
+                "visual test {}: lodEmissive={} lodSideMaterials={} lodSlopeNormals={} lodDiskCache={} lodCacheMaxMiB={} lodFullDetailChunks={} lodMaxDistanceChunks={}",
+                label,
+                CausticaConfig.Rt.Terrain.LOD_EMISSIVE.get(),
+                CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.get(),
+                CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.get(),
+                CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.get(),
+                CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.get(),
+                CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.get(),
+                CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.get());
     }
 
     private static void finish(Minecraft client) {
