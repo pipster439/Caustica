@@ -179,7 +179,7 @@ void main(inout Payload payload) {
     // Volumetric weather is layered camera-to-background: front fog, the near deck, fog between the
     // decks, the far deck, then fog behind both decks. weatherCompositeSky orders the two decks by
     // their actual entry distance, so it also behaves correctly when the camera is between the decks.
-    if (weatherCloudsEnabled(worldPush) || weatherFogEnabled(worldPush)) {
+    if (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush)) {
         CelestialLight weatherLight = dominantCelestialLight(state, transmittanceLut);
         float rayConeSpread = unpackHalf2(payload.rayCone).y;
         color = weatherCompositeSky(color, origin, dir, worldPush, state, weatherLight, rayConeSpread);

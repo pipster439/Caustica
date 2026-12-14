@@ -1068,11 +1068,24 @@ public final class RtComposite {
                 Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false));
         boolean rainComposite = weather.realisticRainEnabled() && weather.rainIntensity() > 0f
                 && rainPipeline != null && rainPipeline.outputImage() != null;
+        boolean caveDustActive = CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value()
+                && CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() > 0f;
+        boolean fogActive = weather.fogEnabled() || caveDustActive;
+        RtBuffer rainHeightBuffer = null;
+        RtBuffer roofHeightBuffer = null;
+        if (rainComposite || fogActive) {
+            // The heightmap ring waits only for the slot it reuses, and its addresses travel in the
+            // rain push constants and WorldPush, so publishing a new grid cannot mutate an in-flight
+            // descriptor set or frame.
+            RtRainHeightmap.Heightmaps heightmaps = rainHeightmap.ensure(ctx, level, camX, camZ,
+                    terrain.blockX, terrain.blockZ, graphicsUseWaiter, graphicsUse);
+            if (heightmaps != null) {
+                rainHeightBuffer = heightmaps.rain();
+                roofHeightBuffer = heightmaps.roof();
+            }
+        }
         if (rainComposite) {
-            // The heightmap ring waits only for the slot it reuses, and its address travels in the
-            // rain push constants, so publishing a new grid cannot mutate an in-flight descriptor set.
-            rainPipeline.setHeightmap(rainHeightmap.ensure(ctx, level, camX, camZ,
-                    terrain.blockX, terrain.blockZ, graphicsUseWaiter, graphicsUse));
+            rainPipeline.setHeightmap(rainHeightBuffer);
         }
         // Reuse a completed readback slot, then latch one pre-exposure value for both raygen and resolve.
         // The scene-state bias is supplied below once this frame's camera medium and sky are known; it
@@ -1309,7 +1322,12 @@ public final class RtComposite {
                     new Float4(weather.rainDensity(), weather.rainMaxDistance(),
                             weather.rainSplashRadius(), weather.previousRainTime()),
                     new Int4(dynamicLights.count(), dynamicLights.capacity(),
-                            dynamicLights.stateFlags(), dynamicLights.generation())
+                            dynamicLights.stateFlags(), dynamicLights.generation()),
+                    new Float4(CausticaConfig.Rt.Weather.FOG_QUALITY.value(),
+                            CausticaConfig.Rt.Weather.FOG_OCCLUSION.value(),
+                            caveDustActive ? CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() : 0f,
+                            0f),
+                    roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);
             // Upload any entity textures registered this frame into the bindless set before the trace.

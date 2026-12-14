@@ -144,7 +144,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
         // finite-segment form lets a deck between the camera and terrain occlude the surface instead of
         // only appearing against the sky.
         if (!medium.current.water
-                && (weatherCloudsEnabled(worldPush) || weatherFogEnabled(worldPush))) {
+                && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
             WeatherMediaSample weather = weatherCompositeSegment(
                     ro, rd, payload.hitT, worldPush, pathSky, pathCelestialLight, rayConeSpread);
             L += throughput * bt709ToAcesCg(weather.color);
@@ -532,7 +532,7 @@ void main() {
             float prefixDistance = max(dot(segment.ro - camOrigin, camDir), 0.0);
             if (prefixDistance > 0.0) {
                 bool submerged = (worldPush.flags & 1u) != 0u;
-                if (!submerged && (weatherCloudsEnabled(worldPush) || weatherFogEnabled(worldPush))) {
+                if (!submerged && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
                     WeatherMediaSample prefix = weatherCompositeSegment(
                             camOrigin, camDir, prefixDistance, worldPush, pathSky,
                             pathCelestialLight, segment.rayConeSpread);

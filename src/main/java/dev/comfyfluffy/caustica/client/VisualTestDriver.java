@@ -155,6 +155,18 @@ public final class VisualTestDriver {
         step(client, 100, () -> {
         });
         captureWithDebug(client, "cave-opening");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_OCCLUSION.set(0f));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "cave-opening-fog-occlusion-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_OCCLUSION.set(1f);
+            CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(false);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "cave-opening-cave-dust-off");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true));
         command(client, "tp @s -303.5 121.0 -300.5 90 0");
         step(client, 50, () -> {
         });
@@ -181,6 +193,18 @@ public final class VisualTestDriver {
         step(client, 100, () -> {
         });
         captureWithDebug(client, "forest-canopy");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.012f));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "forest-canopy-dense-fog");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_ENABLED.set(false));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "forest-canopy-dense-fog-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0012f);
+        });
         command(client, "tp @s -340.5 118.0 -258.5 -90 5");
         step(client, 50, () -> {
         });
@@ -530,6 +554,9 @@ public final class VisualTestDriver {
         });
         step(client, 2, () -> capture(client, name));
         step(client, 0, () -> {
+            if (client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
             enableModDebugEntries(client);
             client.debugEntries.setOverlayVisible(true);
         });
@@ -537,7 +564,12 @@ public final class VisualTestDriver {
             logState(client, name + "-debug");
             capture(client, name + "-debug");
         });
-        step(client, 0, () -> client.debugEntries.setOverlayVisible(false));
+        step(client, 0, () -> {
+            client.debugEntries.setOverlayVisible(false);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
     }
 
     private static void enableModDebugEntries(Minecraft client) {
@@ -594,7 +626,7 @@ public final class VisualTestDriver {
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} cloudsEnabled={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} cloudsEnabled={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
@@ -602,6 +634,10 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.MANUAL_RAIN.get(),
                 CausticaConfig.Rt.Weather.FOG_ENABLED.get(),
                 CausticaConfig.Rt.Weather.FOG_DENSITY.get(),
+                CausticaConfig.Rt.Weather.FOG_QUALITY.get(),
+                CausticaConfig.Rt.Weather.FOG_OCCLUSION.get(),
+                CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.get(),
+                CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.get(),
                 CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get());
     }
 

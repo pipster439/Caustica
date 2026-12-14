@@ -31,13 +31,17 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
         }
         Minecraft minecraft = Minecraft.getInstance();
         displayer.addLine(String.format(java.util.Locale.ROOT,
-                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f fog=%.4f clouds=%s",
+                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f clouds=%s fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f)",
                 minecraft.getFps(),
                 minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight(),
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.MANUAL_RAIN.get(),
-                CausticaConfig.Rt.Weather.FOG_DENSITY.get(),
-                CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get() ? "on" : "off"));
+                CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get() ? "on" : "off",
+                CausticaConfig.Rt.Weather.FOG_ENABLED.get() ? "on" : "off",
+                CausticaConfig.Rt.Weather.FOG_QUALITY.get(),
+                CausticaConfig.Rt.Weather.FOG_OCCLUSION.get() * 100f,
+                CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.get() ? "on" : "off",
+                CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.get()));
         RtExposure exposure = composite.exposure();
         if (exposure.ready()) {
             String line = exposure.debugSummaryLine();

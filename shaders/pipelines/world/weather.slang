@@ -259,6 +259,10 @@ public bool weatherFogEnabled(WorldPush push) {
             && push.weatherFog.w > 0.0;
 }
 
+public bool weatherAnyFogEnabled(WorldPush push) {
+    return weatherFogEnabled(push) || push.weatherFogExtra.z > 0.0;
+}
+
 float weatherSnowAmount(WorldPush push) {
     if ((push.flags & WEATHER_FLAG_SNOW) == 0u) {
         return 0.0;
@@ -319,6 +323,76 @@ float weatherHighCloudBaseY(WorldPush push) {
 
 float weatherFogBaseY(WorldPush push) {
     return push.camOffset.y + push.weatherFog.y;
+}
+
+static const int WEATHER_ROOF_HEIGHTMAP_SIZE = 256;
+static const int WEATHER_ROOF_HEIGHTMAP_HALF = 128;
+static const int WEATHER_ROOF_HEIGHTMAP_SNAP = 16;
+static const int WEATHER_ROOF_HEIGHTMAP_EMPTY = 0x7FFFFFFF;
+
+bool weatherRoofHeightAt(float3 rebasedPos, WorldPush push, out float topY) {
+    topY = 0.0;
+    if (push.roofHeightmapAddr == 0) {
+        return false;
+    }
+    float2 center = floor(push.camOffset.xz / float(WEATHER_ROOF_HEIGHTMAP_SNAP))
+            * float(WEATHER_ROOF_HEIGHTMAP_SNAP);
+    int2 cell = int2(floor(rebasedPos.xz)) - int2(center) + int2(WEATHER_ROOF_HEIGHTMAP_HALF);
+    if (cell.x < 0 || cell.y < 0
+            || cell.x >= WEATHER_ROOF_HEIGHTMAP_SIZE || cell.y >= WEATHER_ROOF_HEIGHTMAP_SIZE) {
+        return false;
+    }
+    int top = ConstPtr<int>(push.roofHeightmapAddr)[
+            uint(cell.y) * uint(WEATHER_ROOF_HEIGHTMAP_SIZE) + uint(cell.x)];
+    if (top == WEATHER_ROOF_HEIGHTMAP_EMPTY) {
+        return false;
+    }
+    topY = float(top);
+    return true;
+}
+
+/**
+ * Sky openness of one column: 0 below a solid roof or cave ceiling and 1 in an open column.
+ * The grid ignores leaves, so tree canopies stay open and keep fog and god rays; columns outside
+ * the published grid fail open so distant terrain keeps its normal surface fog.
+ */
+public float weatherColumnOpen(float3 rebasedPos, WorldPush push) {
+    float topY;
+    if (!weatherRoofHeightAt(rebasedPos, push, topY)) {
+        return 1.0;
+    }
+    float worldY = rebasedPos.y + push.rainOcclusion.y;
+    return smoothstep(topY - 2.0, topY - 0.25, worldY);
+}
+
+/** Time-of-day and weather density multiplier applied to the surface fog layer. */
+float weatherFogTimeScale(WorldPush push, SkyState state) {
+    float sunH = abs(state.sunDir.y);
+    float twilight = 1.0 - smoothstep(0.0, 0.38, sunH);
+    float night = 1.0 - smoothstep(-0.25, 0.05, state.sunDir.y);
+    float snow = weatherSnowAmount(push);
+    return 1.0 + 0.35 * twilight + 0.20 * night + 0.20 * snow;
+}
+
+float weatherSurfaceFogSigma(float3 p, WorldPush push, float densityBase, float baseY,
+                             float falloff, float densityScale) {
+    if (!weatherFogEnabled(push)) {
+        return 0.0;
+    }
+    float height = max(p.y - baseY, 0.0);
+    float baseDensity = densityBase * exp(-min(falloff * height, 60.0)) * densityScale;
+    float open = weatherColumnOpen(p, push);
+    float occlusion = saturate(push.weatherFogExtra.y);
+    return baseDensity * lerp(1.0, open, occlusion);
+}
+
+float weatherCaveDustSigma(float3 p, WorldPush push) {
+    float caveDensity = max(push.weatherFogExtra.z, 0.0);
+    if (caveDensity <= 0.0) {
+        return 0.0;
+    }
+    float open = weatherColumnOpen(p, push);
+    return caveDensity * (1.0 - open);
 }
 
 /** Sky-view atmosphere without the visible celestial sprites. Used as the cloud/fog ambient source. */
@@ -771,12 +845,16 @@ public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push,
     uint2 pixel = DispatchRaysIndex().xy;
     float jitter = weatherBlueNoiseJitter(pixel, push.frameIndex, high ? 0x51u : 0x13u);
     float3 ambient = weatherCloudAmbient(push, state, rd);
-    bool fogOn = weatherFogEnabled(push);
+    bool fogOn = weatherAnyFogEnabled(push);
     float fogLimit = max(push.weatherFog.w, 0.0);
     float fogDensityBase = max(push.weatherFog.x, 0.0);
     float fogFalloff = max(push.weatherFog.z, 0.0);
     float fogBaseY = weatherFogBaseY(push);
+    float fogDensityScale = weatherFogTimeScale(push, state);
     float3 fogSource = fogOn ? weatherFogSource(push, state, light, rd) : float3(0.0);
+    float3 caveSource = fogOn
+            ? weatherCaveDustSource(push, state, rd, ro + rd * ((t0 + t1) * 0.5))
+            : float3(0.0);
     float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
     float transmittance = 1.0;
     float3 color = float3(0.0);
@@ -789,15 +867,17 @@ public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push,
         float3 p = ro + rd * t;
         float density = weatherCloudDensity(p, push, high, true);
         float fogDensity = 0.0;
+        float caveDensity = 0.0;
         if (fogOn && t <= fogLimit) {
-            float fogHeight = max(p.y - fogBaseY, 0.0);
-            fogDensity = fogDensityBase * exp(-min(fogFalloff * fogHeight, 60.0));
+            fogDensity = weatherSurfaceFogSigma(p, push, fogDensityBase, fogBaseY, fogFalloff,
+                    fogDensityScale);
+            caveDensity = weatherCaveDustSigma(p, push);
         }
-        if (density <= 1.0e-4 && fogDensity <= 1.0e-6) {
+        if (density <= 1.0e-4 && fogDensity <= 1.0e-6 && caveDensity <= 1.0e-6) {
             continue;
         }
         float cloudSigma = density * extinction;
-        float fogSigma = fogDensity;
+        float fogSigma = fogDensity + caveDensity;
         float sigma = cloudSigma + fogSigma;
         if (sigma <= 0.0) {
             continue;
@@ -807,8 +887,11 @@ public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push,
         if (cloudSigma > 0.0) {
             source += weatherCloudSource(p, rd, density, high, push, light, ambient) * cloudSigma;
         }
-        if (fogSigma > 0.0) {
-            source += fogSource * fogSigma;
+        if (fogDensity > 0.0) {
+            source += fogSource * fogDensity;
+        }
+        if (caveDensity > 0.0) {
+            source += caveSource * caveDensity;
         }
         source /= sigma;
         color += transmittance * source * (1.0 - stepT);
@@ -843,7 +926,42 @@ float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, fl
     color *= lerp(1.0, 0.72, storm * 0.55);
     color = weatherStormTint(push, color);
     color *= lerp(float3(1.0), float3(0.94, 0.98, 1.06), snow * 0.65);
+    float sunH = abs(state.sunDir.y);
+    float twilightWarmth = (1.0 - smoothstep(0.0, 0.30, sunH)) * saturate(state.sunDir.y + 0.25);
+    color *= lerp(float3(1.0), float3(1.16, 0.94, 0.78), twilightWarmth * 0.55);
     return min(max(color, float3(0.0)), float3(HALF_MAX));
+}
+
+/**
+ * In-scattered radiance of the sheltered cave/indoor dust layer. It stays near black without a
+ * local emitter and picks up nearby dynamic lights (held torches/glowstone), so dust reads around
+ * the player's light instead of glowing from the unobstructed sky LUT.
+ */
+float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 midPoint) {
+    float storm = weatherStormAmount(push);
+    float3 local = float3(0.0);
+    uint count = min(push.dynamicLightState.x, push.dynamicLightState.y);
+    if (pc.dynamicLightAddr != 0 && (push.flags & WORLD_FLAG_DYNAMIC_LIGHTS) != 0u && count > 0u) {
+        ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(pc.dynamicLightAddr);
+        uint maxLights = min(count, 16u);
+        for (uint i = 0u; i < maxLights; ++i) {
+            DynamicLight l = lights[i];
+            if ((l.flags & 1u) == 0u || !(l.radius > 0.0)) {
+                continue;
+            }
+            float3 d = l.pos - midPoint;
+            float distSq = max(dot(d, d), 0.25);
+            float radiusSq = max(l.radius * l.radius, 0.01);
+            if (distSq >= radiusSq) {
+                continue;
+            }
+            float window = 1.0 - smoothstep(0.64, 1.0, distSq / radiusSq);
+            local += l.intensity * (window / distSq);
+        }
+    }
+    float3 localBt709 = acesCgToBt709(local * (WEATHER_INV_PI * 2.5));
+    float3 ambient = float3(0.0022, 0.0024, 0.0028) * lerp(1.0, 0.45, storm);
+    return min(max(ambient + localBt709, float3(0.0)), float3(HALF_MAX));
 }
 
 /**
@@ -856,7 +974,7 @@ public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float 
     WeatherFogSample result;
     result.color = float3(0.0);
     result.transmittance = 1.0;
-    if (!weatherFogEnabled(push)) {
+    if (!weatherAnyFogEnabled(push)) {
         return result;
     }
 
@@ -867,20 +985,37 @@ public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float 
         return result;
     }
 
-    float dt = (end - start) / float(WEATHER_FOG_STEPS);
+    int quality = clamp(int(push.weatherFogExtra.x), 0, 2);
+    int steps = 4 + quality * 4;
+    float dt = (end - start) / float(steps);
     float baseY = weatherFogBaseY(push);
     float densityBase = max(push.weatherFog.x, 0.0);
     float falloff = max(push.weatherFog.z, 0.0);
-    float3 source = weatherFogSource(push, state, light, rd);
+    float densityScale = weatherFogTimeScale(push, state);
+    float3 fogSource = weatherFogSource(push, state, light, rd);
+    float3 caveSource = weatherCaveDustSource(push, state, rd,
+            ro + rd * ((start + end) * 0.5));
+    float jitter = quality > 0
+            ? weatherHash13(ro * 0.37 + rd * 13.1 + float(push.frameIndex & 1023u) * 0.618)
+            : 0.5;
     float transmittance = 1.0;
     float3 color = float3(0.0);
 
-    for (int i = 0; i < WEATHER_FOG_STEPS; i++) {
-        float t = start + (float(i) + 0.5) * dt;
-        float y = ro.y + rd.y * t;
-        float height = max(y - baseY, 0.0);
-        float density = densityBase * exp(-min(falloff * height, 60.0));
-        float stepT = exp(-min(max(density, 0.0) * dt, 60.0));
+    for (int i = 0; i < 12; i++) {
+        if (i >= steps) {
+            break;
+        }
+        float t = start + (float(i) + jitter) * dt;
+        float3 p = ro + rd * t;
+        float surfaceSigma = weatherSurfaceFogSigma(p, push, densityBase, baseY, falloff,
+                densityScale);
+        float caveSigma = weatherCaveDustSigma(p, push);
+        float sigma = surfaceSigma + caveSigma;
+        if (sigma <= 1.0e-7) {
+            continue;
+        }
+        float stepT = exp(-min(sigma * dt, 60.0));
+        float3 source = (fogSource * surfaceSigma + caveSource * caveSigma) / sigma;
         color += transmittance * source * (1.0 - stepT);
         transmittance *= stepT;
         if (transmittance < 0.01) {

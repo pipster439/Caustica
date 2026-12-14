@@ -115,6 +115,12 @@ public struct WorldPush {
     public float4   rainOcclusion;    // x/z world-stable XZ anchor, y terrain rebase Y, w sky-visibility strength
     public float4   rainLimits;       // x density scale, y max distance, z splash radius, w previous time (s)
     public uint4    dynamicLightState; // x count, y capacity, z flags, w generation
+    // x fog quality 0..2 (Low/Medium/High), y shelter occlusion strength 0..1, z cave dust density
+    // per block (0 disables the sheltered dust layer), w reserved.
+    public float4   weatherFogExtra;
+    // 256x256 MOTION_BLOCKING_NO_LEAVES column grid in rebased space (same grid as the rain
+    // heightmap); 0 means unavailable and the weather march treats every column as open sky.
+    public uint64_t roofHeightmapAddr;
 };
 
 // Dynamic point light emitted by a held/dropped item, burning entity, or emissive mob. Positions are
@@ -416,6 +422,19 @@ public float3 bt709ToAcesCg(float3 color) {
             dot(color, BT709_TO_ACESCG_R),
             dot(color, BT709_TO_ACESCG_G),
             dot(color, BT709_TO_ACESCG_B));
+}
+
+// Exact inverse of the BT.709 -> ACEScg matrix above, used where ACEScg light records (dynamic
+// lights) are folded into the BT.709 weather/sky radiance space before the single conversion seam.
+public static const float3 ACESCG_TO_BT709_R = float3(1.70505, -0.62179, -0.08326);
+public static const float3 ACESCG_TO_BT709_G = float3(-0.13026, 1.14080, -0.01055);
+public static const float3 ACESCG_TO_BT709_B = float3(-0.02400, -0.12897, 1.15297);
+
+public float3 acesCgToBt709(float3 color) {
+    return float3(
+            dot(color, ACESCG_TO_BT709_R),
+            dot(color, ACESCG_TO_BT709_G),
+            dot(color, ACESCG_TO_BT709_B));
 }
 
 public float3 srgbToLinear(float3 color) {

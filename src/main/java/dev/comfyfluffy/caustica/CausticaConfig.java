@@ -75,6 +75,8 @@ public final class CausticaConfig {
             Rt.Reflex.ENABLED, Rt.Exposure.MODE, Rt.Tonemap.GAMMA, Rt.FrameStats.ENABLED,
             Rt.Screenshots.EXR_ENABLED, Rt.Hdr.ENABLED, Rt.Weather.MODE,
             Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS,
+            Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_OCCLUSION,
+            Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
@@ -949,6 +951,17 @@ public final class CausticaConfig {
                     clampedFloat("caustica.rt.weather.fogFalloff", "fog.falloff", 0.012f, 0.0f, 0.1f);
             public static final FloatSetting FOG_MAX_DISTANCE =
                     clampedFloat("caustica.rt.weather.fogMaxDistance", "fog.max-distance", 512.0f, 32.0f, 2048.0f);
+            /** 0 = Low (4 steps), 1 = Medium (8 steps), 2 = High (12 jittered steps). */
+            public static final IntSetting FOG_QUALITY =
+                    intChoice("caustica.rt.weather.fogQuality", "fog.quality", 1, List.of(0, 1, 2));
+            /** How strongly a solid roof/cave ceiling suppresses the outdoor surface fog layer. */
+            public static final FloatSetting FOG_OCCLUSION =
+                    clampedFloat("caustica.rt.weather.fogOcclusion", "fog.occlusion", 1.0f, 0.0f, 1.0f);
+            public static final BooleanSetting CAVE_DUST_ENABLED =
+                    bool("caustica.rt.weather.caveDust.enabled", "fog.cave-dust.enabled", true);
+            public static final FloatSetting CAVE_DUST_DENSITY =
+                    clampedFloat("caustica.rt.weather.caveDust.density", "fog.cave-dust.density",
+                            0.012f, 0.0f, 0.1f);
 
             private Weather() {
             }

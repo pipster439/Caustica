@@ -156,6 +156,9 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
 
         list.addHeader(Component.translatable("caustica.options.fog.header"));
         list.addBig(boolOption("caustica.options.fog.enabled", CausticaConfig.Rt.Weather.FOG_ENABLED));
+        list.addBig(qualityOption("caustica.options.fog.quality", CausticaConfig.Rt.Weather.FOG_QUALITY));
+        list.addBig(percentOption("caustica.options.fog.occlusion",
+                CausticaConfig.Rt.Weather.FOG_OCCLUSION));
         list.addBig(floatOption("caustica.options.fog.density", CausticaConfig.Rt.Weather.FOG_DENSITY,
                 0, 1000, 10000.0f, "%.4f", null));
         list.addBig(intOption("caustica.options.fog.baseAltitude", CausticaConfig.Rt.Weather.FOG_BASE_ALTITUDE,
@@ -164,6 +167,11 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 0, 1000, 10000.0f, "%.4f", null));
         list.addBig(floatOption("caustica.options.fog.maxDistance", CausticaConfig.Rt.Weather.FOG_MAX_DISTANCE,
                 32, 2048, 1.0f, "%.0f", "caustica.options.unit.blocks"));
+        list.addBig(boolOption("caustica.options.fog.caveDust",
+                CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED));
+        list.addBig(floatOption("caustica.options.fog.caveDustDensity",
+                CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY,
+                0, 1000, 10000.0f, "%.4f", null));
     }
 
     @Override
@@ -248,6 +256,22 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 new OptionInstance.IntRange(minStep, maxStep, true),
                 initialStep,
                 step -> setting.set(step / unitsPerStep));
+    }
+
+    private static OptionInstance<Integer> qualityOption(String captionKey, IntSetting setting) {
+        int initialValue = Math.clamp(setting.value(), 0, 2);
+        return new OptionInstance<>(
+                captionKey,
+                tooltip(captionKey + ".tooltip"),
+                (caption, value) -> Options.genericValueLabel(caption,
+                        Component.translatable("caustica.options.quality." + qualityName(value))),
+                new OptionInstance.IntRange(0, 2, true),
+                initialValue,
+                setting::set);
+    }
+
+    private static String qualityName(int value) {
+        return value <= 0 ? "low" : value == 1 ? "medium" : "high";
     }
 
     private static Component withUnit(String unitKey, Component value) {
