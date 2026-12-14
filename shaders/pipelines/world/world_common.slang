@@ -131,6 +131,8 @@ public struct WorldPush {
     // xy wrapped horizontal wind advection offset in blocks (folded modulo the 4096-block periodic
     // cloud domain in double precision on the CPU); z/w reserved.
     public float4   weatherAdvection;
+    // x lightning flash intensity 0..2, yz horizontal unit direction toward the strike, w quality 0..2.
+    public float4   weatherLightning;
     // 256x256 MOTION_BLOCKING_NO_LEAVES column grid in rebased space (same grid as the rain
     // heightmap); 0 means unavailable and the weather march treats every column as open sky.
     public uint64_t roofHeightmapAddr;
@@ -194,6 +196,36 @@ public float3 weatherStormTint(WorldPush push, float3 color) {
     float storm = weatherStormAmount(push);
     float3 overcast = float3(0.72, 0.78, 0.88);
     return color * lerp(float3(1.0), overcast, storm * 0.55);
+}
+
+// Lightning flash helpers. The flash intensity and horizontal strike azimuth are computed
+// deterministically on the CPU from world time and thunder so all stages (clouds, fog, sky, terrain
+// NEE, water, and rain particles) observe the same transient flash in the same frame.
+public static const float WEATHER_LIGHTNING_ILLUMINANCE = 12000.0;
+public static const float3 WEATHER_LIGHTNING_COLOR = float3(0.72, 0.82, 1.0);
+
+public bool weatherLightningActive(WorldPush push) {
+    return push.weatherLightning.x > 1.0e-4;
+}
+
+public float weatherLightningFlash(WorldPush push) {
+    return max(push.weatherLightning.x, 0.0);
+}
+
+public float3 weatherLightningDirection(WorldPush push) {
+    float2 horizontal = float2(push.weatherLightning.y, push.weatherLightning.z);
+    float lengthSq = dot(horizontal, horizontal);
+    horizontal = lengthSq > 1.0e-8 ? horizontal * rsqrt(lengthSq) : float2(1.0, 0.0);
+    // Points from the scene toward the cloud-base strike so upward surfaces and puddles catch the flash.
+    return normalize(float3(horizontal.x * 0.75, 0.65, horizontal.y * 0.75));
+}
+
+public float3 weatherLightningIlluminance(WorldPush push) {
+    return WEATHER_LIGHTNING_COLOR * (weatherLightningFlash(push) * WEATHER_LIGHTNING_ILLUMINANCE);
+}
+
+public int weatherLightningQuality(WorldPush push) {
+    return clamp(int(push.weatherLightning.w + 0.5), 0, 2);
 }
 
 // 32-byte hot area-light record. Linear ACEScg radiance uses packed R11G11B10; the

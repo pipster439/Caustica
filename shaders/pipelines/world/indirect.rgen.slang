@@ -68,6 +68,14 @@ float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyStat
     float densityScale = weatherFogTimeScale(worldPush, sky);
     float3 shaftGain = light.illuminance * (weatherShaftPhase(dot(rd, light.dir)) * 0.42)
             * weatherShaftTransmittance(worldPush) * max(worldPush.weatherGodRays.z, 0.0);
+    bool flashActive = weatherLightningActive(worldPush);
+    float3 flashDir = flashActive ? weatherLightningDirection(worldPush) : float3(0.0, 1.0, 0.0);
+    float3 flashGain = flashActive
+            ? weatherLightningIlluminance(worldPush)
+                    * (weatherShaftPhase(dot(rd, flashDir)) * 0.42)
+                    * max(worldPush.weatherGodRays.z, 0.0)
+            : float3(0.0);
+    int flashQuality = weatherLightningQuality(worldPush);
     float3 shaftT = normalize(cross(light.dir, abs(light.dir.y) < 0.99
             ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
     float3 shaftB = cross(light.dir, shaftT);
@@ -99,6 +107,27 @@ float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyStat
                     GODRAY_SHADOW_DISTANCE).transmittance;
             float stepT = exp(-min(sigma * dt, 60.0));
             result += transmittance * shaftGain * vis * (1.0 - stepT);
+            if (flashActive && max(flashGain.r, max(flashGain.g, flashGain.b)) > 0.0) {
+                float3 flashVis = float3(0.65);
+                if (flashQuality >= 1) {
+                    float3 flashT = normalize(cross(flashDir, abs(flashDir.y) < 0.99
+                            ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
+                    float3 flashB = cross(flashDir, flashT);
+                    float2 flashRnd = float2(
+                            weatherHash13(p * 0.211 + float(worldPush.frameIndex & 1023u) * 0.618
+                                    + rd * 1.73),
+                            weatherHash13(p * 0.157 + float(worldPush.frameIndex & 1023u) * 0.414
+                                    + flashDir * 2.31));
+                    float flashRadius = sqrt(flashRnd.x) * shaftCone;
+                    float flashAngle = flashRnd.y * 6.2831853;
+                    float3 flashSampleDir = normalize(flashDir
+                            + flashT * (cos(flashAngle) * flashRadius)
+                            + flashB * (sin(flashAngle) * flashRadius));
+                    flashVis = visibility(p + flashSampleDir * 0.05, flashSampleDir,
+                            GODRAY_SHADOW_DISTANCE).transmittance;
+                }
+                result += transmittance * flashGain * flashVis * (1.0 - stepT);
+            }
             transmittance *= stepT;
         }
         if (transmittance < 0.01) {
@@ -294,6 +323,31 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 L += throughput * shadeDynamicLightsNee(hitPos, n, -rd,
                         float3(0.0), float3(F), specularRoughness, false, seed);
             }
+            // Lightning specular glint on water/puddles: wet and water interfaces use a tight GGX lobe
+            // so a flash produces a crisp transient highlight while the reflection ray also sees the
+            // flashing storm sky and lightning-lit terrain.
+            if (isWater && weatherLightningActive(worldPush)) {
+                float3 flashDir = weatherLightningDirection(worldPush);
+                float flashNdl = max(0.0, dot(n, flashDir));
+                if (flashNdl > 0.0) {
+                    float3 vdir = -rd;
+                    float3 flashH = normalize(flashDir + vdir);
+                    float flashNdh = max(0.0, dot(n, flashH));
+                    float flashNdv = max(1.0e-4, dot(n, vdir));
+                    float flashVdh = max(0.0, dot(vdir, flashH));
+                    float flashRough = max(isWater ? 0.03 : payloadRoughness(), 0.02);
+                    float flashD = ggxD(flashNdh, flashRough);
+                    float flashG = ggxG1(flashNdv, flashRough) * ggxG1(flashNdl, flashRough);
+                    float3 flashF = fresnelSchlick(flashVdh, float3(F));
+                    float3 flashSpecBrdf = (flashD * flashG) * flashF
+                            / (4.0 * flashNdv * flashNdl);
+                    VisibilityResult flashShadow = visibility(hitPos + geometricNormal * SURF_BIAS,
+                            flashDir, 10000.0);
+                    L += throughput * flashSpecBrdf
+                            * bt709ToAcesCg(weatherLightningIlluminance(worldPush))
+                            * flashNdl * flashShadow.transmittance;
+                }
+            }
             // The translucent terrain layer is recessed by TRANSLUCENT_INSET (RtTerrainMesher), so a
             // glass/ice face touching a slab or stair sits a hair behind that neighbour's surface. A full
             // SURF_BIAS would restart the transmitted ray past the neighbour and see through it. Water
@@ -363,6 +417,29 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 vis *= radianceWeight;
                 if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
                     L += throughput * albedo * INV_PI * celestialLight.illuminance * ndl * vis;
+                }
+            }
+
+            if (weatherLightningActive(worldPush)) {
+                float3 flashDir = weatherLightningDirection(worldPush);
+                float signedFlashNdl = dot(n, flashDir);
+                float flashNdl = abs(signedFlashNdl);
+                if (flashNdl > 0.0) {
+                    float3 flashOrigin = hitPos + (signedFlashNdl >= 0.0 ? n : -n) * SURF_BIAS;
+                    VisibilityResult flashShadow = visibility(flashOrigin, flashDir, 10000.0);
+                    float3 flashVis = flashShadow.transmittance;
+                    if (medium.current.water && flashShadow.waterHitT > 0.0) {
+                        if (waterWaves) {
+                            flashVis *= waterCaustic(flashOrigin + flashDir * flashShadow.waterHitT,
+                                    flashDir, flashShadow.waterHitT);
+                        }
+                        flashVis *= exp(-medium.current.extinction * flashShadow.waterHitT);
+                    }
+                    if (max(flashVis.r, max(flashVis.g, flashVis.b)) > 0.0) {
+                        L += throughput * albedo * INV_PI
+                                * bt709ToAcesCg(weatherLightningIlluminance(worldPush))
+                                * flashNdl * flashVis;
+                    }
                 }
             }
 
@@ -467,6 +544,38 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 float3 F = fresnelSchlick(vdh, F0);
                 brdf += (D * G) * F / (4.0 * ndv * ndl); // Cook–Torrance specular
                 L += throughput * brdf * celestialLight.illuminance * ndl * vis;
+            }
+        }
+
+        // Transient lightning direct light: a blue-white directional flash from the cloud-base strike
+        // with full diffuse + GGX specular response, so wet surfaces and puddles pick up bright glints.
+        if (weatherLightningActive(worldPush)) {
+            float3 flashDir = weatherLightningDirection(worldPush);
+            float flashNdl = max(0.0, dot(n, flashDir));
+            if (flashNdl > 0.0) {
+                VisibilityResult flashShadow = visibility(p, flashDir, 10000.0);
+                float3 flashVis = flashShadow.transmittance;
+                if (medium.current.water && flashShadow.waterHitT > 0.0) {
+                    if (waterWaves) {
+                        flashVis *= waterCaustic(p + flashDir * flashShadow.waterHitT,
+                                flashDir, flashShadow.waterHitT);
+                    }
+                    flashVis *= exp(-medium.current.extinction * flashShadow.waterHitT);
+                }
+                if (max(flashVis.r, max(flashVis.g, flashVis.b)) > 0.0) {
+                    float3 flashBrdf = diffAlb * INV_PI;
+                    float3 flashH = normalize(flashDir + v);
+                    float flashNdh = max(0.0, dot(n, flashH));
+                    float flashNdv = max(1.0e-4, dot(n, v));
+                    float flashVdh = max(0.0, dot(v, flashH));
+                    float flashD = ggxD(flashNdh, rough);
+                    float flashG = ggxG1(flashNdv, rough) * ggxG1(flashNdl, rough);
+                    float3 flashF = fresnelSchlick(flashVdh, F0);
+                    flashBrdf += (flashD * flashG) * flashF / (4.0 * flashNdv * flashNdl);
+                    L += throughput * flashBrdf
+                            * bt709ToAcesCg(weatherLightningIlluminance(worldPush))
+                            * flashNdl * flashVis;
+                }
             }
         }
 

@@ -41,6 +41,6 @@ final class DynamicLightAbiTest {
                 .write(buffer);
 
         assertEquals(address, buffer.getLong(88));
-        assertEquals(880, WorldPushData.BYTE_SIZE);
+        assertEquals(896, WorldPushData.BYTE_SIZE);
     }
 }

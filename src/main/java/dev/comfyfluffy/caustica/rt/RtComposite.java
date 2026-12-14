@@ -1424,6 +1424,7 @@ public final class RtComposite {
                     && CausticaConfig.Rt.Weather.GODRAYS_ENABLED.value();
             float effectivePrecipitation = nonEarth ? 0f : weather.precipitation();
             float effectiveThunder = nonEarth ? 0f : weather.thunder();
+            float effectiveLightning = nonEarth ? 0f : weather.lightning();
             float effectiveSnow = snowRender ? 1f : 0f;
             float effectiveSunTransmittance = nonEarth ? 1f : weather.sunTransmittance();
             float effectiveStormSun = nonEarth ? 1f : weather.stormSunTransmittance();
@@ -1507,6 +1508,8 @@ public final class RtComposite {
                             CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.value()
                                     ? 1f + CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.value() : 0f),
                     new Float4(weather.windOffsetX(), weather.windOffsetZ(), 0f, 0f),
+                    new Float4(effectiveLightning, weather.lightningDirX(), weather.lightningDirZ(),
+                            CausticaConfig.Rt.Weather.LIGHTNING_QUALITY.value()),
                     roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);

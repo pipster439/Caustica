@@ -75,6 +75,7 @@ public final class CausticaConfig {
             Rt.Reflex.ENABLED, Rt.Exposure.MODE, Rt.Tonemap.GAMMA, Rt.FrameStats.ENABLED,
             Rt.Screenshots.EXR_ENABLED, Rt.Hdr.ENABLED, Rt.Weather.MODE,
             Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS, Rt.Weather.PRECISION_WRAP,
+            Rt.Weather.LIGHTNING_ENABLED, Rt.Weather.LIGHTNING_STRENGTH, Rt.Weather.LIGHTNING_QUALITY,
             Rt.Weather.SNOW_ENABLED, Rt.Weather.PRECIPITATION_QUALITY,
             Rt.Weather.CAUSTICS_ENABLED, Rt.Weather.CAUSTIC_QUALITY,
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
@@ -912,6 +913,16 @@ public final class CausticaConfig {
             /** Fold wind advection and animation time in double precision on the CPU; disabling reproduces legacy f32 accumulation. */
             public static final BooleanSetting PRECISION_WRAP =
                     bool("caustica.rt.weather.precisionWrap", "weather.precision-wrap", true);
+            /** Transient lightning flashes during thunderstorms that light clouds, fog, terrain, rain, and puddles. */
+            public static final BooleanSetting LIGHTNING_ENABLED =
+                    bool("caustica.rt.weather.lightning.enabled", "weather.lightning.enabled", true);
+            public static final FloatSetting LIGHTNING_STRENGTH =
+                    clampedFloat("caustica.rt.weather.lightning.strength", "weather.lightning.strength",
+                            1.0f, 0.0f, 2.0f);
+            /** 0 = Low (ambient flash), 1 = Medium (shadowed flash shafts), 2 = High (shadowed shafts + stronger cloud fill). */
+            public static final IntSetting LIGHTNING_QUALITY =
+                    intChoice("caustica.rt.weather.lightning.quality", "weather.lightning.quality", 1,
+                            List.of(0, 1, 2));
             public static final BooleanSetting RAIN_WETNESS =
                     bool("caustica.rt.weather.rainWetness", "weather.rain-wetness", true);
             public static final FloatSetting RAIN_DENSITY =

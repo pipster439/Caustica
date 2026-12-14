@@ -33,6 +33,10 @@ public final class WeatherSystem {
     // Rain ripples and screen-space streaks only need sub-millisecond timing resolution; folding at
     // 16384 s keeps f32 ULP well below a frame while avoiding unbounded time growth.
     private static final double RAIN_TIME_WRAP_SECONDS = 16_384.0;
+    // Lightning strike slots are deterministic functions of elapsed world seconds and dimension seed.
+    // Each slot holds at most one multi-stroke strike so flashes are repeatable and bounded.
+    private static final double LIGHTNING_SLOT_SECONDS = 3.2;
+    private static final double LIGHTNING_FLASH_DURATION = 0.95;
     private static final float TAU = (float) (Math.PI * 2.0);
     private static final float MAX_SAMPLE_DELTA_SECONDS = 0.25f;
 
@@ -131,7 +135,7 @@ public final class WeatherSystem {
         lastDimensionSeed = dimensionSeed;
         lastSampleNanos = now;
 
-        return assemble(smoothedRain, smoothedThunder, snowing, camX, camY, camZ,
+        return assemble(smoothedRain, smoothedThunder, snowing, dimensionSeed, camX, camY, camZ,
                 seaLevel, smoothedWetness, elapsedSeconds, rainTime, previousRainTime, tuning);
     }
 
@@ -160,7 +164,7 @@ public final class WeatherSystem {
         float rainTime = tuning.precisionWrap()
                 ? wrapSeconds(elapsedSeconds, RAIN_TIME_WRAP_SECONDS)
                 : (float) elapsedSeconds;
-        return assemble(targets.precipitation(), targets.thunder(), snow,
+        return assemble(targets.precipitation(), targets.thunder(), snow, dimensionSeed,
                 camX, camY, camZ, seaLevel, wetness, elapsedSeconds, rainTime, rainTime, tuning);
     }
 
@@ -168,6 +172,7 @@ public final class WeatherSystem {
             float precipitation,
             float thunder,
             boolean snowing,
+            long dimensionSeed,
             double camX,
             double camY,
             double camZ,
@@ -222,6 +227,9 @@ public final class WeatherSystem {
         float windX = (float) Math.sin(windRadians) * tuning.windSpeed();
         float windZ = (float) -Math.cos(windRadians) * tuning.windSpeed();
         float fogMaxDistance = tuning.fogMaxDistance();
+        Lightning lightning = tuning.lightningEnabled()
+                ? lightningAt(elapsedSeconds, storm, dimensionSeed, tuning.lightningStrength())
+                : Lightning.NONE;
         float animationSeconds;
         float windOffsetX;
         float windOffsetZ;
@@ -257,6 +265,9 @@ public final class WeatherSystem {
                 fogMaxDistance,
                 rain,
                 storm,
+                lightning.intensity(),
+                lightning.dirX(),
+                lightning.dirZ(),
                 sunTransmittance,
                 snow,
                 anchor(camX),
@@ -389,6 +400,48 @@ public final class WeatherSystem {
         return wrapPeriod(Math.max(seconds, 0.0), period);
     }
 
+    record Lightning(float intensity, float dirX, float dirZ) {
+        private static final Lightning NONE = new Lightning(0.0f, 1.0f, 0.0f);
+    }
+
+    /**
+     * Deterministic lightning flash envelope for a world timestamp. Each 3.2 s slot hashes its seed with
+     * the dimension to decide whether a strike occurs, placing a main return stroke plus two rapid
+     * re-strokes inside a 0.95 s envelope. Thunder gates the strike probability and scales intensity.
+     */
+    static Lightning lightningAt(double seconds, float thunder, long dimensionSeed, float strength) {
+        if (!(thunder > 0.08f) || !(strength > 0.0f) || !Double.isFinite(seconds)) {
+            return Lightning.NONE;
+        }
+        double slotPosition = Math.max(seconds, 0.0) / LIGHTNING_SLOT_SECONDS;
+        long slot = (long) Math.floor(slotPosition);
+        double slotFraction = slotPosition - slot;
+        long slotSeed = (slot * 0x9E3779B97F4A7C15L) ^ dimensionSeed;
+        double strikeChance = unitHash(slotSeed ^ 0x243F6A8885A308D3L);
+        double strikeProbability = clamp01(thunder * 1.15f - 0.06f);
+        if (strikeChance >= strikeProbability) {
+            return Lightning.NONE;
+        }
+        double startFraction = 0.12 + 0.68 * unitHash(slotSeed ^ 0x13198A2E03707344L);
+        double tau = (slotFraction - startFraction) * LIGHTNING_SLOT_SECONDS;
+        if (tau < 0.0 || tau > LIGHTNING_FLASH_DURATION) {
+            return Lightning.NONE;
+        }
+        double pulse = Math.exp(-tau * 16.0);
+        if (tau >= 0.065) {
+            pulse += 0.62 * Math.exp(-(tau - 0.065) * 22.0);
+        }
+        if (tau >= 0.145) {
+            pulse += 0.42 * Math.exp(-(tau - 0.145) * 28.0);
+        }
+        double flicker = 0.88 + 0.12 * Math.sin(tau * 120.0 + unitHash(slotSeed) * 6.2831853);
+        double fadeOut = 1.0 - smoothstep((float) (LIGHTNING_FLASH_DURATION * 0.72),
+                (float) LIGHTNING_FLASH_DURATION, (float) tau);
+        float intensity = (float) Math.min(pulse * flicker * fadeOut * thunder * strength, 2.0);
+        double azimuth = unitHash(slotSeed ^ 0xA4093822299F31D0L) * Math.PI * 2.0;
+        return new Lightning(intensity, (float) Math.sin(azimuth), (float) Math.cos(azimuth));
+    }
+
     private static double unitHash(long value) {
         long z = value + 0x9E3779B97F4A7C15L;
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
@@ -458,7 +511,9 @@ public final class WeatherSystem {
             float wetnessDrySeconds,
             float puddleCoverage,
             float puddleRippleStrength,
-            boolean precisionWrap) {
+            boolean precisionWrap,
+            boolean lightningEnabled,
+            float lightningStrength) {
 
         public Tuning {
             manualRain = clamp01(manualRain);
@@ -497,6 +552,7 @@ public final class WeatherSystem {
             wetnessDrySeconds = clamp(wetnessDrySeconds, 1.0f, 600.0f);
             puddleCoverage = clamp01(puddleCoverage);
             puddleRippleStrength = clamp01(puddleRippleStrength);
+            lightningStrength = clamp(lightningStrength, 0.0f, 2.0f);
         }
 
         public static Tuning fromConfig() {
@@ -542,7 +598,9 @@ public final class WeatherSystem {
                     CausticaConfig.Rt.Weather.WETNESS_DRY_SECONDS.value(),
                     CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.value(),
                     CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.value(),
-                    CausticaConfig.Rt.Weather.PRECISION_WRAP.value());
+                    CausticaConfig.Rt.Weather.PRECISION_WRAP.value(),
+                    CausticaConfig.Rt.Weather.LIGHTNING_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.LIGHTNING_STRENGTH.value());
         }
 
         public static Tuning defaults() {
@@ -550,7 +608,7 @@ public final class WeatherSystem {
                     24, 4, 10.0f, 45.0f, 0.65f, true, 0.0012f, 0, 0.012f, 512.0f,
                     true, 0.28f, 0.32f, 320, 56.0f, 1.7f, 0.85f, 0.72f,
                     true, true, 1.0f, 18.0f, 1.5f, 0.5f, 0.35f, 64.0f,
-                    0.8f, 0.35f, 3.0f, 90.0f, 0.35f, 0.5f, true);
+                    0.8f, 0.35f, 3.0f, 90.0f, 0.35f, 0.5f, true, true, 1.0f);
         }
 
         private static float clamp(float value, float min, float max) {

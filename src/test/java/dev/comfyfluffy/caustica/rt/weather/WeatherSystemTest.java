@@ -517,7 +517,7 @@ final class WeatherSystemTest {
                 8_193.5f, -1.5f,
                 -5.0f, 0.1f, -3, 99,
                 1.0f, Float.NaN, -1.0f, 1.0e6f,
-                2.0f, -1.0f, 2.0f, false,
+                2.0f, -1.0f, Float.NaN, Float.NaN, Float.NaN, 2.0f, false,
                 8_193.5f, -1.5f,
                 true, -1.0f, 2.0f, Float.NaN, -5.0f, 99.0f, 2.0f, -1.0f,
                 new WeatherState.Rain(true, true, 2.0f, -1.0f, 2.0f, Float.NaN,
@@ -542,6 +542,9 @@ final class WeatherSystemTest {
         assertEquals(2_048.0f, state.fogMaxDistance());
         assertEquals(1.0f, state.precipitation());
         assertEquals(0.0f, state.thunder());
+        assertEquals(0.0f, state.lightning());
+        assertEquals(1.0f, state.lightningDirX());
+        assertEquals(0.0f, state.lightningDirZ());
         assertEquals(1.0f, state.sunTransmittance());
         assertEquals(1.5f, state.anchorX());
         assertEquals(4_094.5f, state.anchorZ());
@@ -653,6 +656,49 @@ final class WeatherSystemTest {
         assertEquals(highBefore, highAfter, 0.01);
     }
 
+    @Test
+    void lightningFlashesDuringThunderAndRespectsStrengthAndToggle() {
+        float maxIntensity = 0.0f;
+        float maxDoubleStrength = 0.0f;
+        int activeSamples = 0;
+        int totalSamples = 0;
+        for (int step = 0; step < 1500; step++) {
+            double seconds = step * 0.02;
+            var first = WeatherSystem.lightningAt(seconds, 1.0f, 12345L, 1.0f);
+            var repeated = WeatherSystem.lightningAt(seconds, 1.0f, 12345L, 1.0f);
+            var doubled = WeatherSystem.lightningAt(seconds, 1.0f, 12345L, 2.0f);
+            assertEquals(first, repeated, "lightning must be deterministic");
+            totalSamples++;
+            if (first.intensity() > 0.0f) {
+                activeSamples++;
+            }
+            maxIntensity = Math.max(maxIntensity, first.intensity());
+            maxDoubleStrength = Math.max(maxDoubleStrength, doubled.intensity());
+            assertTrue(first.intensity() >= 0.0f && first.intensity() <= 1.0f + EPSILON);
+            assertTrue(doubled.intensity() <= 2.0f + EPSILON);
+            assertEquals(1.0, Math.hypot(first.dirX(), first.dirZ()), 1.0e-3);
+        }
+        assertTrue(maxIntensity > 0.5f, "thunderstorm must produce a visible flash");
+        assertTrue(maxDoubleStrength > 1.0f, "strength 2 must scale flash intensity above 1");
+        assertTrue(activeSamples > totalSamples / 10, "flashes must recur regularly during thunder");
+
+        assertEquals(0.0f, WeatherSystem.lightningAt(1.0, 0.0f, 12345L, 1.0f).intensity());
+        assertEquals(0.0f, WeatherSystem.lightningAt(1.0, 1.0f, 12345L, 0.0f).intensity());
+
+        Tuning enabled = tuning().manual(0.0f, 1.0f).lightning(true, 1.0f).build();
+        Tuning disabled = tuning().manual(0.0f, 1.0f).lightning(false, 1.0f).build();
+        boolean sawEnabledFlash = false;
+        for (long tick = 0; tick < 800L; tick += 2L) {
+            WeatherState on = compute("manual", 0.0f, 0.0f, false, tick, 0L,
+                    0.0, CAMERA_Y, 0.0, SEA_LEVEL, enabled);
+            WeatherState off = compute("manual", 0.0f, 0.0f, false, tick, 0L,
+                    0.0, CAMERA_Y, 0.0, SEA_LEVEL, disabled);
+            assertEquals(0.0f, off.lightning());
+            sawEnabledFlash |= on.lightning() > 0.0f;
+        }
+        assertTrue(sawEnabledFlash, "enabled lightning config must emit flashes during manual thunder");
+    }
+
     private static WeatherState compute(String mode, float rain, float thunder, boolean snow) {
         return compute(mode, rain, thunder, snow, Tuning.defaults());
     }
@@ -697,6 +743,10 @@ final class WeatherSystemTest {
         assertTrue(state.fogMaxDistance() >= 32.0f && state.fogMaxDistance() <= 2048.0f);
         assertTrue(state.precipitation() >= 0.0f && state.precipitation() <= 1.0f);
         assertTrue(state.thunder() >= 0.0f && state.thunder() <= 1.0f);
+        assertTrue(state.lightning() >= 0.0f && state.lightning() <= 2.0f);
+        assertTrue(Float.isFinite(state.lightningDirX()));
+        assertTrue(Float.isFinite(state.lightningDirZ()));
+        assertTrue(Math.abs(Math.hypot(state.lightningDirX(), state.lightningDirZ()) - 1.0) < 1.0e-3);
         assertTrue(state.sunTransmittance() >= 0.0f && state.sunTransmittance() <= 1.0f);
         assertTrue(state.anchorX() >= 0.0f && state.anchorX() < 4096.0f);
         assertTrue(state.anchorZ() >= 0.0f && state.anchorZ() < 4096.0f);
@@ -770,6 +820,8 @@ final class WeatherSystemTest {
         private float puddleCoverage = 0.35f;
         private float puddleRippleStrength = 0.5f;
         private boolean precisionWrap = true;
+        private boolean lightningEnabled = true;
+        private float lightningStrength = 1.0f;
 
         private TuningBuilder manual(float rain, float thunder) {
             this.manualRain = rain;
@@ -887,6 +939,12 @@ final class WeatherSystemTest {
             return this;
         }
 
+        private TuningBuilder lightning(boolean enabled, float strength) {
+            this.lightningEnabled = enabled;
+            this.lightningStrength = strength;
+            return this;
+        }
+
         private Tuning build() {
             return new Tuning(
                     manualRain,
@@ -930,7 +988,9 @@ final class WeatherSystemTest {
                     wetnessDrySeconds,
                     puddleCoverage,
                     puddleRippleStrength,
-                    precisionWrap);
+                    precisionWrap,
+                    lightningEnabled,
+                    lightningStrength);
         }
     }
 }

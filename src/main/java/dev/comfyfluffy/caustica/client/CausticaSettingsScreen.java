@@ -61,6 +61,13 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Weather.STORM_SKY_DARKENING));
         list.addBig(boolOption("caustica.options.weather.precisionWrap",
                 CausticaConfig.Rt.Weather.PRECISION_WRAP));
+        list.addBig(boolOption("caustica.options.weather.lightningEnabled",
+                CausticaConfig.Rt.Weather.LIGHTNING_ENABLED));
+        list.addBig(floatOption("caustica.options.weather.lightningStrength",
+                CausticaConfig.Rt.Weather.LIGHTNING_STRENGTH, 0, 200, 100.0f, "%.2f",
+                "caustica.options.unit.scale"));
+        list.addBig(qualityOption("caustica.options.weather.lightningQuality",
+                CausticaConfig.Rt.Weather.LIGHTNING_QUALITY));
 
         list.addHeader(Component.translatable("caustica.options.rain.header"));
         list.addBig(boolOption("caustica.options.rain.realisticRain",

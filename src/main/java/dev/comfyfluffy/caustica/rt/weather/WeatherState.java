@@ -33,6 +33,9 @@ public record WeatherState(
         float fogMaxDistance,
         float precipitation,
         float thunder,
+        float lightning,
+        float lightningDirX,
+        float lightningDirZ,
         float sunTransmittance,
         boolean snow,
         float anchorX,
@@ -70,6 +73,17 @@ public record WeatherState(
         fogMaxDistance = clamp(fogMaxDistance, 32.0f, 2048.0f);
         precipitation = clamp01(precipitation);
         thunder = clamp01(thunder);
+        lightning = Math.clamp(finite(lightning, 0.0f), 0.0f, 2.0f);
+        lightningDirX = finite(lightningDirX, 1.0f);
+        lightningDirZ = finite(lightningDirZ, 0.0f);
+        float dirLength = (float) Math.hypot(lightningDirX, lightningDirZ);
+        if (!(dirLength > 1.0e-4f)) {
+            lightningDirX = 1.0f;
+            lightningDirZ = 0.0f;
+        } else {
+            lightningDirX /= dirLength;
+            lightningDirZ /= dirLength;
+        }
         sunTransmittance = clamp01(sunTransmittance);
         anchorX = wrapAnchor(anchorX);
         anchorZ = wrapAnchor(anchorZ);

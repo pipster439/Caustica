@@ -148,6 +148,17 @@ void main(inout Payload payload) {
         // same pushed storm scale, so an overcast storm cannot retain the photometric daylight of a clear sky.
         color *= weatherStormSkyScale(worldPush);
 
+        // Lightning brightens the storm sky transiently in the strike direction so open-sky pixels,
+        // clouds, and water/puddle reflections pick up the flash without raising the steady storm level.
+        if (weatherLightningActive(worldPush)) {
+            float3 flashDir = weatherLightningDirection(worldPush);
+            float align = saturate(dot(dir, flashDir));
+            float flashSky = weatherLightningFlash(worldPush) * 1800.0
+                    * (0.12 + 0.88 * pow(align, 4.0))
+                    * smoothstep(-0.06, 0.12, dir.y);
+            color += WEATHER_LIGHTNING_COLOR * flashSky;
+        }
+
         if (showCelestial) {
             float stormSunScale = weatherStormSunScale(worldPush);
             float2 local;

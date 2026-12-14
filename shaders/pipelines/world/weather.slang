@@ -946,10 +946,23 @@ float3 weatherCloudSource(float3 p, float3 rd, float density, bool high, WorldPu
             * ambientHeight * coolBaseTint;
     float3 cloudDirect = direct * (0.55 + 0.45 * powder) * directHeight;
     silverGlow *= directHeight;
+    float3 flashDirect = float3(0.0);
+    if (weatherLightningActive(push)) {
+        float3 flashDir = weatherLightningDirection(push);
+        float flashCos = saturate(dot(rd, flashDir));
+        float flashPhase = 0.30 + 0.70 * pow(flashCos, 4.0) + 0.25 * flashCos;
+        float flashBase = lerp(1.45, 0.65, bottomLayer);
+        float flashT = weatherMultipleScatterTransmittance(saturate(1.0 - 0.55 * slabH));
+        float qualityGain = weatherLightningQuality(push) >= 2 ? 1.25 : 1.0;
+        flashDirect = weatherLightningIlluminance(push)
+                * (flashPhase * 0.34 + 0.04) * flashT * flashBase * qualityGain
+                * (0.65 + 0.35 * powder);
+    }
     float3 color = (cloudDirect + silverGlow) * heightScatter + cloudAmbient;
     color *= lerp(1.0, 0.72, storm * 0.55);
     color = weatherStormTint(push, color);
     color *= lerp(float3(1.0), float3(0.93, 0.98, 1.07), snow * 0.55);
+    color += flashDirect;
     return min(max(color, float3(0.0)), float3(HALF_MAX));
 }
 
@@ -1111,6 +1124,12 @@ float3 weatherFogAmbientSource(WorldPush push, SkyState state, float3 rd) {
     float sunH = abs(state.sunDir.y);
     float twilightWarmth = (1.0 - smoothstep(0.0, 0.30, sunH)) * saturate(state.sunDir.y + 0.25);
     color *= lerp(float3(1.0), float3(1.16, 0.94, 0.78), twilightWarmth * 0.55);
+    if (weatherLightningActive(push)) {
+        float align = saturate(dot(rd, weatherLightningDirection(push)));
+        float qualityGain = weatherLightningQuality(push) >= 2 ? 1.25 : 1.0;
+        color += weatherLightningIlluminance(push)
+                * ((0.025 + 0.060 * pow(align, 2.0)) * qualityGain);
+    }
     return min(max(color, float3(0.0)), float3(HALF_MAX));
 }
 
@@ -1120,6 +1139,11 @@ float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, fl
     float3 sun = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
             * weatherStormSunScale(push);
     color += sun * 0.22;
+    if (weatherLightningActive(push)) {
+        float flashPhase = weatherPhase(dot(rd, weatherLightningDirection(push)), 0.35);
+        color += weatherLightningIlluminance(push)
+                * (WEATHER_INV_PI + flashPhase * 0.24) * 0.22;
+    }
     return min(max(color, float3(0.0)), float3(HALF_MAX));
 }
 
@@ -1152,6 +1176,9 @@ float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 m
     }
     float3 localBt709 = acesCgToBt709(local * (WEATHER_INV_PI * 2.5));
     float3 ambient = float3(0.0022, 0.0024, 0.0028) * lerp(1.0, 0.45, storm);
+    if (weatherLightningActive(push)) {
+        ambient += weatherLightningIlluminance(push) * 0.012;
+    }
     return min(max(ambient + localBt709, float3(0.0)), float3(HALF_MAX));
 }
 

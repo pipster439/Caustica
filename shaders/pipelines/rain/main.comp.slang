@@ -244,6 +244,11 @@ float3 rainSkyAmbient(float3 direction, SkyState state, WorldPush push) {
     }
     color += state.airglowLuminance;
     color *= saturate(push.weatherStorm.y);
+    if (weatherLightningActive(push)) {
+        float align = saturate(dot(direction, weatherLightningDirection(push)));
+        color += WEATHER_LIGHTNING_COLOR
+                * (weatherLightningFlash(push) * 1400.0 * (0.15 + 0.85 * pow(align, 3.0)));
+    }
     // skyViewRadiance and the analytic fallback are linear BT.709; the rain composite adds into the
     // ACEScg scene, so this is the single color-space seam for rain ambient.
     return bt709ToAcesCg(max(color, float3(0.0)));
@@ -255,7 +260,13 @@ float3 rainLightAt(float3 cameraRelative, float3 viewDir, WorldPush push, SkySta
     float3 rebasedPosition = cameraRelative + push.camOffset;
     float3 ambient = rainSkyAmbient(float3(0.0, 1.0, 0.0), sky, push) * 0.65
             + rainSkyAmbient(viewDir, sky, push) * 0.35;
-    return ambient * ambientResponse
+    float3 flashDirect = float3(0.0);
+    if (weatherLightningActive(push)) {
+        float flashCos = saturate(dot(viewDir, weatherLightningDirection(push)));
+        flashDirect = bt709ToAcesCg(weatherLightningIlluminance(push))
+                * ((0.20 + 0.80 * pow(flashCos, 6.0)) * localResponse * 0.25);
+    }
+    return ambient * ambientResponse + flashDirect
             + rainStaticLightAt(rebasedPosition, viewDir, push, randomSeed,
                     staticSamples, localResponse)
             + rainDynamicLightAt(rebasedPosition, viewDir, push, localResponse);
