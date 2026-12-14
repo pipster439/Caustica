@@ -100,10 +100,13 @@ public final class RtFramePresenter {
      * @param hdrBackbuffer whether {@code backbufferView}/{@code srcImage} is the PQ HDR backbuffer
      *     ({@link RtComposite#hdrBackbufferView()}, already UI-composited) rather than the SDR main target —
      *     selects DLSSG's HDR backbuffer format/flag in {@link RtComposite#fgInterpolate}.
+     * @param swapchainFormat the live swapchain image {@code VkFormat}, passed to DLSSG as
+     *     {@code NativeBackbufferFormat}.
      */
     public void prepareExtraFrames(VulkanCommandEncoder enc, VulkanDevice device, long swapchain,
             LongList swapchainImages, long[] presentSemaphores, int swapW, int swapH,
-            long backbufferView, long srcImage, int srcW, int srcH, int generatedCount, boolean hdrBackbuffer) {
+            long backbufferView, long srcImage, int srcW, int srcH, int generatedCount, boolean hdrBackbuffer,
+            int swapchainFormat) {
         pendingCount = 0;
         if (failed || swapchain == 0L || srcImage == 0L || generatedCount <= 0) {
             return;
@@ -129,7 +132,7 @@ public final class RtFramePresenter {
                 // back to duplicating the real frame for just this one frame. A genuine FG failure instead
                 // throws, caught below, which disables FG for the session.
                 RtImage interp = RtComposite.INSTANCE.fgInterpolate(enc, backbufferView, srcImage,
-                        swapW, swapH, i + 1, capacityLimitedCount, hdrBackbuffer);
+                        swapW, swapH, i + 1, capacityLimitedCount, hdrBackbuffer, swapchainFormat);
                 if (interp != null) {
                     interpOkInWindow++;
                 } else {

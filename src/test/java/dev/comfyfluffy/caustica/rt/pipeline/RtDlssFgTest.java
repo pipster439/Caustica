@@ -70,7 +70,7 @@ final class RtDlssFgTest {
         setField(fg, "featureHeight", 1080);
         setField(fg, "featureRenderWidth", 960);
         setField(fg, "featureRenderHeight", 540);
-        setField(fg, "featureBackbufferFormat", 44);
+        setField(fg, "featureNativeBackbufferFormat", 44);
         setField(fg, "featureMultiFrameCount", 3);
         setField(fg, "feature", MemorySegment.ofAddress(0x1000L));
 
@@ -88,7 +88,7 @@ final class RtDlssFgTest {
         assertEquals(-1, (int) getField(fg, "featureHeight"));
         assertEquals(-1, (int) getField(fg, "featureRenderWidth"));
         assertEquals(-1, (int) getField(fg, "featureRenderHeight"));
-        assertEquals(Integer.MIN_VALUE, (int) getField(fg, "featureBackbufferFormat"));
+        assertEquals(Integer.MIN_VALUE, (int) getField(fg, "featureNativeBackbufferFormat"));
         assertEquals(-1, (int) getField(fg, "featureMultiFrameCount"));
         assertFalse(fg.isReady());
         assertFalse(fg.isAvailable());
@@ -169,6 +169,44 @@ final class RtDlssFgTest {
         assertFalse((boolean) getField(reflex, "lastBoost"));
         assertEquals(0, (int) getField(reflex, "lastMinIntervalUs"));
         assertTrue(RtReflex.INSTANCE.currentSimFrameId() == 0L);
+    }
+
+    @Test
+    void nativeBackbufferFormatUsesLiveSwapchainFormatWithFallback() {
+        int hdr10Pq = 64; // VK_FORMAT_A2B10G10R10_UNORM_PACK32
+        int bgra8 = 44; // VK_FORMAT_B8G8R8A8_UNORM
+        int internalHdr = 97; // VK_FORMAT_R16G16B16A16_SFLOAT
+        assertEquals(hdr10Pq, RtDlssFg.resolveNativeBackbufferFormat(hdr10Pq, internalHdr));
+        assertEquals(bgra8, RtDlssFg.resolveNativeBackbufferFormat(bgra8, 37));
+        assertEquals(internalHdr, RtDlssFg.resolveNativeBackbufferFormat(0, internalHdr));
+        assertEquals(internalHdr, RtDlssFg.resolveNativeBackbufferFormat(-1, internalHdr));
+    }
+
+    @Test
+    void featureReadyForRequiresMatchingNativeFormatAndMultiFrameCount() throws Exception {
+        RtDlssFg fg = RtDlssFg.INSTANCE;
+        setField(fg, "multiFrameCountMax", 3);
+        setField(fg, "initialized", true);
+        setField(fg, "featureWidth", 1920);
+        setField(fg, "featureHeight", 1080);
+        setField(fg, "featureRenderWidth", 960);
+        setField(fg, "featureRenderHeight", 540);
+        setField(fg, "featureNativeBackbufferFormat", 64);
+        setField(fg, "featureMultiFrameCount", 3);
+        setField(fg, "feature", MemorySegment.ofAddress(0x1000L));
+
+        try {
+            assertTrue(fg.featureReadyFor(1920, 1080, 960, 540, 64, 3));
+            // Swapchain format change must recreate the feature.
+            assertFalse(fg.featureReadyFor(1920, 1080, 960, 540, 44, 3));
+            // Generated-frame count change must recreate the feature.
+            assertFalse(fg.featureReadyFor(1920, 1080, 960, 540, 64, 2));
+            // Size change must recreate the feature.
+            assertFalse(fg.featureReadyFor(2560, 1440, 960, 540, 64, 3));
+            assertFalse(fg.featureReadyFor(1920, 1080, 1280, 720, 64, 3));
+        } finally {
+            fg.destroy();
+        }
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {

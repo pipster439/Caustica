@@ -52,6 +52,15 @@ public final class RtDlssFg {
         return driverMax > 0 ? Math.min(driverMax, MAX_MULTI_FRAME_COUNT) : 1;
     }
 
+    /**
+     * Resolve the DLSSG {@code NativeBackbufferFormat} from the live swapchain image format.
+     * Falls back to the internal backbuffer image format only when the surface format is undefined
+     * or unavailable.
+     */
+    public static int resolveNativeBackbufferFormat(int swapchainFormat, int fallbackImageFormat) {
+        return swapchainFormat > 0 ? swapchainFormat : fallbackImageFormat;
+    }
+
     private NgxLibrary lib;
     private MemorySegment feature = MemorySegment.NULL;
     private boolean initialized;
@@ -64,7 +73,7 @@ public final class RtDlssFg {
     private int featureHeight = -1;
     private int featureRenderWidth = -1;
     private int featureRenderHeight = -1;
-    private int featureBackbufferFormat = Integer.MIN_VALUE;
+    private int featureNativeBackbufferFormat = Integer.MIN_VALUE;
     private int featureMultiFrameCount = -1;
 
     private RtDlssFg() {
@@ -108,10 +117,10 @@ public final class RtDlssFg {
 
     /** Whether a live feature already matches these dimensions/format/multi-frame configuration. */
     public boolean featureReadyFor(int width, int height, int renderWidth, int renderHeight,
-            int backbufferFormat, int multiFrameCount) {
+            int nativeBackbufferFormat, int multiFrameCount) {
         return isReady() && featureWidth == width && featureHeight == height
                 && featureRenderWidth == renderWidth && featureRenderHeight == renderHeight
-                && featureBackbufferFormat == backbufferFormat
+                && featureNativeBackbufferFormat == nativeBackbufferFormat
                 && featureMultiFrameCount == clampMultiFrameCount(multiFrameCount, multiFrameCountMax);
     }
 
@@ -158,13 +167,14 @@ public final class RtDlssFg {
     }
 
     /**
-     * Ensure a DLSSG feature exists for the given backbuffer/render size + native backbuffer format,
-     * creating it into the supplied recording command buffer. Recreates the feature when any create-time
-     * setting (including multi-frame count) changes so hot config updates reset cleanly. Returns false
-     * (and disables itself) on failure.
+     * Ensure a DLSSG feature exists for the given backbuffer/render size, actual swapchain image
+     * format ({@code NativeBackbufferFormat}), and generated-frame count, creating it into the
+     * supplied recording command buffer. Recreates the feature when any create-time setting changes
+     * so hot config or swapchain format updates reset cleanly. Returns false (and disables itself)
+     * on failure.
      */
     public boolean ensureFeature(long cmd, int width, int height, int renderWidth, int renderHeight,
-            int backbufferFormat, int multiFrameCount) {
+            int nativeBackbufferFormat, int multiFrameCount) {
         if (!enabled() || failed) {
             return false;
         }
@@ -185,10 +195,12 @@ public final class RtDlssFg {
             if (!available) {
                 throw new IllegalStateException("DLSS Frame Generation is not available on this system");
             }
+            int resolvedFormat = nativeBackbufferFormat > 0
+                    ? nativeBackbufferFormat : VK10.VK_FORMAT_R8G8B8A8_UNORM;
             int clampedCount = clampMultiFrameCount(multiFrameCount, multiFrameCountMax);
-            if (!featureReadyFor(width, height, renderWidth, renderHeight, backbufferFormat, clampedCount)) {
+            if (!featureReadyFor(width, height, renderWidth, renderHeight, resolvedFormat, clampedCount)) {
                 releaseFeature(device);
-                feature = lib.createDlssg(cmd, width, height, renderWidth, renderHeight, backbufferFormat);
+                feature = lib.createDlssg(cmd, width, height, renderWidth, renderHeight, resolvedFormat);
                 if (isNull(feature)) {
                     throw new IllegalStateException("ngxshim_create_dlssg failed: last=0x"
                             + Integer.toHexString(lib.lastResult()));
@@ -197,12 +209,12 @@ public final class RtDlssFg {
                 featureHeight = height;
                 featureRenderWidth = renderWidth;
                 featureRenderHeight = renderHeight;
-                featureBackbufferFormat = backbufferFormat;
+                featureNativeBackbufferFormat = resolvedFormat;
                 featureMultiFrameCount = clampedCount;
                 initialized = true;
                 CausticaMod.LOGGER.info(
-                        "DLSS-FG feature created: {}x{} (render {}x{}, format {}, multiFrameCount {} ({}x), driver max {})",
-                        width, height, renderWidth, renderHeight, backbufferFormat,
+                        "DLSS-FG feature created: {}x{} (render {}x{}, nativeSwapchainFormat {}, multiFrameCount {} ({}x), driver max {})",
+                        width, height, renderWidth, renderHeight, resolvedFormat,
                         clampedCount, clampedCount + 1, multiFrameCountMax);
             }
             return true;
@@ -362,7 +374,7 @@ public final class RtDlssFg {
         featureHeight = -1;
         featureRenderWidth = -1;
         featureRenderHeight = -1;
-        featureBackbufferFormat = Integer.MIN_VALUE;
+        featureNativeBackbufferFormat = Integer.MIN_VALUE;
         featureMultiFrameCount = -1;
     }
 

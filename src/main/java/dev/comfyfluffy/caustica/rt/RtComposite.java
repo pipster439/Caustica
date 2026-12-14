@@ -251,6 +251,9 @@ public final class RtComposite {
     private int fgInterpFormat = Integer.MIN_VALUE;
     private boolean fgReset = true;
     private boolean fgWasEnabled;
+    // True when the combined UI overlay actually held this frame's UI (populated before FG capture); gates the
+    // optional DLSSG UI resource so a stale overlay image is never fed to frame generation.
+    private boolean fgUiPopulatedThisFrame;
     private final Matrix4f fgCurProjView = new Matrix4f();
     private final Matrix4f fgPrevProjView = new Matrix4f();
     private final Matrix4f fgViewToClip = new Matrix4f();
@@ -612,6 +615,7 @@ public final class RtComposite {
         RtFrameStats.FRAME.beginIfInactive();
         hdrWrittenThisFrame = false;
         hdrPresentSuppressedThisFrame = false;
+        fgUiPopulatedThisFrame = false;
         // Increments once per rendered backbuffer frame (including frames with FG off) so DLSSG's
         // BackbufferFrameID always advances by one between evaluated frame pairs.
         fgBackbufferFrameId++;
@@ -1948,6 +1952,7 @@ public final class RtComposite {
         fgInterpFormat = Integer.MIN_VALUE;
         fgReset = true;
         fgWasEnabled = false;
+        fgUiPopulatedThisFrame = false;
         fgBackbufferFrameId = 0L;
         fgCamDeltaX = 0f;
         fgCamDeltaY = 0f;
@@ -2197,6 +2202,7 @@ public final class RtComposite {
             // captureFgHudless's SDR pattern (pre-UI copy) but reusing this frame's already-open command
             // buffer.
             if (RtDlssFg.enabled()) {
+                fgUiPopulatedThisFrame = RtUiOverlay.populatedThisFrame();
                 captureFgHdrHudless(cmd, stack, src);
             }
 
@@ -2414,6 +2420,7 @@ public final class RtComposite {
      * copy the ALREADY-composited backbuffer, which is useless as a distinct hudless input.
      */
     public void captureFgHudless(RenderTarget main) {
+        fgUiPopulatedThisFrame = false;
         if (!RtDlssFg.enabled() || !RtUiOverlay.enabled() || main == null || main.getColorTexture() == null) {
             return;
         }
@@ -2427,8 +2434,11 @@ public final class RtComposite {
         } catch (IllegalStateException e) {
             return; // not a Vulkan-backed texture (shouldn't happen on this backend)
         }
+        // Snapshot the overlay's populated state before compositeIfUsed() consumes it later this frame.
+        fgUiPopulatedThisFrame = RtUiOverlay.populatedThisFrame();
         if (fgHudlessImage == null || fgHudlessImage.width != main.width || fgHudlessImage.height != main.height) {
             if (fgHudlessImage != null) {
+                ctx.waitIdle();
                 fgHudlessImage.destroy();
             }
             fgHudlessImage = ctx.createStorageImage(main.width, main.height, VK10.VK_FORMAT_R8G8B8A8_UNORM,
@@ -2468,6 +2478,7 @@ public final class RtComposite {
         }
         if (fgHdrHudlessImage == null || fgHdrHudlessImage.width != src.width || fgHdrHudlessImage.height != src.height) {
             if (fgHdrHudlessImage != null) {
+                ctx.waitIdle();
                 fgHdrHudlessImage.destroy();
             }
             fgHdrHudlessImage = ctx.createStorageImage(src.width, src.height, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -2513,7 +2524,7 @@ public final class RtComposite {
      * consumes it differs, done separately by {@code presentHdr}/{@code RtUiOverlay}, not here).
      */
     public RtImage fgInterpolate(VulkanCommandEncoder enc, long backbufferView, long backbufferImage,
-            int swapW, int swapH, int index, int count, boolean hdrBackbuffer) {
+            int swapW, int swapH, int index, int count, boolean hdrBackbuffer, int swapchainFormat) {
         if (failed || gDepth == null || gMotion == null || !frameCaptured) {
             return null;
         }
@@ -2522,8 +2533,10 @@ public final class RtComposite {
             return null;
         }
         final int fmt = hdrBackbuffer ? VK10.VK_FORMAT_R16G16B16A16_SFLOAT : VK10.VK_FORMAT_R8G8B8A8_UNORM;
+        // NativeBackbufferFormat describes the presented swapchain image, not the internal render target.
+        final int nativeBackbufferFormat = RtDlssFg.resolveNativeBackbufferFormat(swapchainFormat, fmt);
         if (index == 1) {
-            if (!ensureFgFeature(ctx, swapW, swapH, renderW, renderH, fmt, count)) {
+            if (!ensureFgFeature(ctx, swapW, swapH, renderW, renderH, nativeBackbufferFormat, count)) {
                 throw new IllegalStateException("DLSSG feature not ready (ensureFgFeature failed)");
             }
             ensureFgInterp(ctx, count, swapW, swapH, fmt);
@@ -2540,12 +2553,18 @@ public final class RtComposite {
         long hudlessView = hudlessReady ? hudlessSrc.view : 0L;
         long hudlessImg = hudlessReady ? hudlessSrc.image : 0L;
         int hudlessFmt = hdrBackbuffer ? VK10.VK_FORMAT_R16G16B16A16_SFLOAT : VK10.VK_FORMAT_R8G8B8A8_UNORM;
-        boolean uiReady = RtUiOverlay.overlayWidth() == swapW && RtUiOverlay.overlayHeight() == swapH
+        boolean uiReady = fgUiPopulatedThisFrame
+                && RtUiOverlay.overlayWidth() == swapW && RtUiOverlay.overlayHeight() == swapH
                 && RtUiOverlay.overlayColorView() != 0L && RtUiOverlay.overlayColorImage() != 0L;
         long uiView = uiReady ? RtUiOverlay.overlayColorView() : 0L;
         long uiImg = uiReady ? RtUiOverlay.overlayColorImage() : 0L;
 
         VkCommandBuffer cmd = enc.allocateAndBeginTransientCommandBuffer();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            // Make earlier writes to the backbuffer (presentHdr's UI composite or the SDR blit) visible to
+            // DLSSG's reads in this command buffer.
+            VulkanCommandEncoder.memoryBarrier(cmd, stack);
+        }
         boolean ok = RtDlssFg.INSTANCE.evaluate(cmd.address(),
                 backbufferView, backbufferImage, fmt,
                 gDepth.view, gDepth.image, VK10.VK_FORMAT_R32_SFLOAT,
@@ -2574,14 +2593,16 @@ public final class RtComposite {
         return out;
     }
 
-    private boolean ensureFgFeature(RtContext ctx, int w, int h, int rw, int rh, int fmt, int multiFrameCount) {
-        if (RtDlssFg.INSTANCE.featureReadyFor(w, h, rw, rh, fmt, multiFrameCount)) {
+    private boolean ensureFgFeature(RtContext ctx, int w, int h, int rw, int rh, int nativeBackbufferFormat,
+            int multiFrameCount) {
+        if (RtDlssFg.INSTANCE.featureReadyFor(w, h, rw, rh, nativeBackbufferFormat, multiFrameCount)) {
             return true;
         }
         // Create the feature in its own submit + wait (not folded into MC's frame submit).
-        ctx.submitSync(c -> RtDlssFg.INSTANCE.ensureFeature(c.address(), w, h, rw, rh, fmt, multiFrameCount));
+        ctx.submitSync(c -> RtDlssFg.INSTANCE.ensureFeature(c.address(), w, h, rw, rh, nativeBackbufferFormat,
+                multiFrameCount));
         fgReset = true; // fresh feature has no temporal history
-        return RtDlssFg.INSTANCE.featureReadyFor(w, h, rw, rh, fmt, multiFrameCount);
+        return RtDlssFg.INSTANCE.featureReadyFor(w, h, rw, rh, nativeBackbufferFormat, multiFrameCount);
     }
 
     private void ensureFgInterp(RtContext ctx, int count, int w, int h, int fmt) {
@@ -2589,6 +2610,7 @@ public final class RtComposite {
                 && (count == 0 || fgInterp[0] != null)) {
             return;
         }
+        ctx.waitIdle();
         for (RtImage img : fgInterp) {
             if (img != null) {
                 img.destroy();
