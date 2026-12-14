@@ -106,6 +106,7 @@ public final class VisualTestDriver {
                 buildAcceptCave(client);
                 buildAcceptForest(client);
                 buildAcceptSun(client);
+                buildAcceptClouds(client);
                 buildAcceptRain(client);
                 buildAcceptNether(client);
                 buildAcceptEnd(client);
@@ -113,6 +114,7 @@ public final class VisualTestDriver {
             case "accept-cave" -> buildAcceptCave(client);
             case "accept-forest" -> buildAcceptForest(client);
             case "accept-sun" -> buildAcceptSun(client);
+            case "accept-clouds" -> buildAcceptClouds(client);
             case "accept-rain" -> buildAcceptRain(client);
             case "accept-nether" -> buildAcceptNether(client);
             case "accept-end" -> buildAcceptEnd(client);
@@ -148,6 +150,9 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Sky.SUN_QUALITY.set(1);
             CausticaConfig.Rt.Sky.SUN_CORONA.set(0.65f);
             CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(0);
+            CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.set(0.65f);
             if (!client.gui.hud.isHidden()) {
                 client.gui.hud.toggle();
             }
@@ -300,6 +305,50 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Sky.SUN_CORONA.set(0.65f);
             CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
         });
+    }
+
+    private static void buildAcceptClouds(Minecraft client) {
+        prepareOverworld(client, "3000");
+        command(client, "forceload add 136 136 264 264");
+        command(client, "fill 140 150 140 260 150 260 stone");
+        command(client, "tp @s 200.5 151.0 200.5 0 -30");
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "clouds-cumulus");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_TYPE.set(2));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "clouds-stratus");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_TYPE.set(3));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "clouds-cumulonimbus");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_TYPE.set(0));
+        step(client, 60, () -> {
+        });
+        command(client, "tp @s 200.5 151.0 200.5 0 22");
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "clouds-shadow-on");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.set(0f));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "clouds-shadow-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.set(0.65f);
+            CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(0);
+        });
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "clouds-quality-low");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(2));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "clouds-quality-high");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(1));
     }
 
     private static void buildAcceptRain(Minecraft client) {
@@ -716,7 +765,7 @@ public final class VisualTestDriver {
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} sunSize={} sunQuality={} sunCorona={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} sunSize={} sunQuality={} sunCorona={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
@@ -732,6 +781,9 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.GODRAY_QUALITY.get(),
                 CausticaConfig.Rt.Weather.GODRAY_STRENGTH.get(),
                 CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get(),
+                CausticaConfig.Rt.Weather.CLOUD_QUALITY.get(),
+                CausticaConfig.Rt.Weather.CLOUD_TYPE.get(),
+                CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.get(),
                 CausticaConfig.Rt.Sky.SUN_SIZE.get(),
                 CausticaConfig.Rt.Sky.SUN_QUALITY.get(),
                 CausticaConfig.Rt.Sky.SUN_CORONA.get());

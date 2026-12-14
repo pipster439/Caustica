@@ -209,5 +209,41 @@ final class CausticaConfigTest {
                 .anyMatch(setting -> setting.tomlPath().equals("overlay.block-outline.enabled")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("diagnostics.heavy-crash-diagnostics")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("clouds.quality")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("clouds.type")));
+    }
+
+    @Test
+    void cloudSettingsAcceptConfiguredChoicesAndClampLightSteps() {
+        CausticaConfig.IntSetting quality = CausticaConfig.Rt.Weather.CLOUD_QUALITY;
+        CausticaConfig.IntSetting type = CausticaConfig.Rt.Weather.CLOUD_TYPE;
+        CausticaConfig.IntSetting lightSteps = CausticaConfig.Rt.Weather.CLOUD_LIGHT_STEPS;
+        int previousQuality = quality.value();
+        int previousType = type.value();
+        int previousLightSteps = lightSteps.value();
+        try {
+            quality.set(0);
+            assertEquals(0, quality.value());
+            quality.set(2);
+            assertEquals(2, quality.value());
+            quality.set(3);
+            assertEquals(1, quality.value());
+
+            type.set(3);
+            assertEquals(3, type.value());
+            type.set(4);
+            assertEquals(0, type.value());
+
+            lightSteps.set(99);
+            assertEquals(16, lightSteps.value());
+            lightSteps.set(-5);
+            assertEquals(0, lightSteps.value());
+        } finally {
+            quality.set(previousQuality);
+            type.set(previousType);
+            lightSteps.set(previousLightSteps);
+        }
     }
 }

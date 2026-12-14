@@ -31,12 +31,15 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
         }
         Minecraft minecraft = Minecraft.getInstance();
         displayer.addLine(String.format(java.util.Locale.ROOT,
-                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f clouds=%s fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f]",
+                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f] fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f]",
                 minecraft.getFps(),
                 minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight(),
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.MANUAL_RAIN.get(),
                 CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get() ? "on" : "off",
+                CausticaConfig.Rt.Weather.CLOUD_QUALITY.get(),
+                CausticaConfig.Rt.Weather.CLOUD_TYPE.get(),
+                CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.get(),
                 CausticaConfig.Rt.Weather.FOG_ENABLED.get() ? "on" : "off",
                 CausticaConfig.Rt.Weather.FOG_QUALITY.get(),
                 CausticaConfig.Rt.Weather.FOG_OCCLUSION.get() * 100f,

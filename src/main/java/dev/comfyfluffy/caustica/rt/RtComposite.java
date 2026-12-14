@@ -1293,7 +1293,7 @@ public final class RtComposite {
                     new Float4(weather.highCloudCoverage(), weather.highCloudDensity(),
                             weather.highCloudBaseRelative(), weather.highCloudThickness()),
                     new Float4(weather.stormSunTransmittance(), weather.stormSkyScale(),
-                            weather.highCloudDetailScale(), 0f),
+                            weather.highCloudDetailScale(), CausticaConfig.Rt.Weather.CLOUD_TYPE.value()),
                     waterParams,
                     waterAnchor,
                     mvCurProjView,
@@ -1327,7 +1327,7 @@ public final class RtComposite {
                     new Float4(CausticaConfig.Rt.Weather.FOG_QUALITY.value(),
                             CausticaConfig.Rt.Weather.FOG_OCCLUSION.value(),
                             caveDustActive ? CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() : 0f,
-                            0f),
+                            CausticaConfig.Rt.Weather.CLOUD_QUALITY.value()),
                     new Float4(
                             CausticaConfig.Rt.Weather.GODRAYS_ENABLED.value() ? 1f : 0f,
                             CausticaConfig.Rt.Weather.GODRAY_QUALITY.value(),

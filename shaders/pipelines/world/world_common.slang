@@ -88,7 +88,7 @@ public struct WorldPush {
     public float4   weatherLight;     // x global sun transmittance 0..1, y thunder 0..1, z snow 0..1, w detail scale
     public float4   weatherAnchor;    // x camera world X mod 4096, y world Z mod 4096, z cloud steps, w light steps
     public float4   weatherHighClouds; // x coverage 0..1, y density 0..1, z base relative camera blocks, w thickness blocks
-    public float4   weatherStorm;      // x storm sun transmittance 0..1, y storm sky luminance scale 0..1, z high-cloud detail, w reserved
+    public float4   weatherStorm;      // x storm sun transmittance 0..1, y storm sky luminance scale 0..1, z high-cloud detail, w cloud type 0..3
     public float4   waterParams;      // xyz linear ACEScg camera-biome water tint, w wave time (s)
     // xy world-stable wave-domain anchor, z previous wave time, w camera depth below the water surface
     // in blocks (0 when the camera is not submerged).
@@ -116,7 +116,7 @@ public struct WorldPush {
     public float4   rainLimits;       // x density scale, y max distance, z splash radius, w previous time (s)
     public uint4    dynamicLightState; // x count, y capacity, z flags, w generation
     // x fog quality 0..2 (Low/Medium/High), y shelter occlusion strength 0..1, z cave dust density
-    // per block (0 disables the sheltered dust layer), w reserved.
+    // per block (0 disables the sheltered dust layer), w cloud quality 0..2 (Low/Medium/High).
     public float4   weatherFogExtra;
     // x god-ray enable 0/1, y quality 0..2 (Low/Medium/High), z strength multiplier, w reserved.
     public float4   weatherGodRays;

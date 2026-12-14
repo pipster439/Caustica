@@ -58,7 +58,7 @@ public record WeatherState(
         animationSeconds = Math.max(finite(animationSeconds, 0.0f), 0.0f);
         cloudDetailScale = clamp(cloudDetailScale, 0.25f, 4.0f);
         cloudSteps = Math.clamp(cloudSteps, 8, 64);
-        cloudLightSteps = Math.clamp(cloudLightSteps, 0, 8);
+        cloudLightSteps = Math.clamp(cloudLightSteps, 0, 16);
         fogDensity = clamp(fogDensity, 0.0f, 0.1f);
         fogBaseRelative = finite(fogBaseRelative, 0.0f);
         fogFalloff = clamp(fogFalloff, 0.0f, 0.1f);

@@ -119,6 +119,7 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
 
         list.addHeader(Component.translatable("caustica.options.clouds.header"));
         list.addBig(boolOption("caustica.options.clouds.enabled", CausticaConfig.Rt.Weather.CLOUDS_ENABLED));
+        list.addBig(cloudTypeOption());
         list.addBig(percentOption("caustica.options.clouds.coverage", CausticaConfig.Rt.Weather.CLOUD_COVERAGE));
         list.addBig(percentOption("caustica.options.clouds.density", CausticaConfig.Rt.Weather.CLOUD_DENSITY));
         list.addBig(intOption("caustica.options.clouds.baseAltitude", CausticaConfig.Rt.Weather.CLOUD_BASE_ALTITUDE,
@@ -127,10 +128,11 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 16, 256, 1.0f, "%.0f", "caustica.options.unit.blocks"));
         list.addBig(floatOption("caustica.options.clouds.detail", CausticaConfig.Rt.Weather.CLOUD_DETAIL,
                 25, 400, 100.0f, "%.2f", "caustica.options.unit.scale"));
+        list.addBig(qualityOption("caustica.options.clouds.quality", CausticaConfig.Rt.Weather.CLOUD_QUALITY));
         list.addBig(intOption("caustica.options.clouds.steps", CausticaConfig.Rt.Weather.CLOUD_STEPS,
                 8, 64, null));
         list.addBig(intOption("caustica.options.clouds.lightSteps", CausticaConfig.Rt.Weather.CLOUD_LIGHT_STEPS,
-                0, 8, null));
+                0, 16, null));
         list.addBig(floatOption("caustica.options.clouds.windSpeed", CausticaConfig.Rt.Weather.WIND_SPEED,
                 0, 640, 10.0f, "%.1f", "caustica.options.unit.blocksPerSecond"));
         list.addBig(floatOption("caustica.options.clouds.windDirection", CausticaConfig.Rt.Weather.WIND_DIRECTION,
@@ -226,6 +228,20 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 setting::set);
     }
 
+    private static OptionInstance<Integer> cloudTypeOption() {
+        IntSetting setting = CausticaConfig.Rt.Weather.CLOUD_TYPE;
+        List<Integer> types = List.of(0, 1, 2, 3);
+        int initialType = Math.clamp(setting.value(), 0, 3);
+        return new OptionInstance<>(
+                "caustica.options.clouds.type",
+                tooltip("caustica.options.clouds.type.tooltip"),
+                (caption, value) -> Component.translatable(
+                        "caustica.options.clouds.type." + cloudTypeName(value)),
+                new OptionInstance.Enum<>(types, Codec.INT),
+                initialType,
+                setting::set);
+    }
+
     private static OptionInstance<Integer> manualRain() {
         return percentOption("caustica.options.weather.manualRain", CausticaConfig.Rt.Weather.MANUAL_RAIN);
     }
@@ -289,6 +305,15 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
 
     private static String qualityName(int value) {
         return value <= 0 ? "low" : value == 1 ? "medium" : "high";
+    }
+
+    private static String cloudTypeName(int value) {
+        return switch (value) {
+            case 1 -> "cumulus";
+            case 2 -> "stratus";
+            case 3 -> "cumulonimbus";
+            default -> "auto";
+        };
     }
 
     private static Component withUnit(String unitKey, Component value) {

@@ -416,7 +416,7 @@ public final class WeatherSystem {
             cloudThickness = clamp(cloudThickness, 16.0f, 256.0f);
             cloudDetail = clamp(cloudDetail, 0.25f, 4.0f);
             cloudSteps = Math.clamp(cloudSteps, 8, 64);
-            cloudLightSteps = Math.clamp(cloudLightSteps, 0, 8);
+            cloudLightSteps = Math.clamp(cloudLightSteps, 0, 16);
             windSpeed = clamp(windSpeed, 0.0f, 64.0f);
             windDirectionDegrees = clamp(windDirectionDegrees, 0.0f, 360.0f);
             cloudShadowStrength = clamp01(cloudShadowStrength);

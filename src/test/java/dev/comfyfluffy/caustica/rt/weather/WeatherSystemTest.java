@@ -526,7 +526,7 @@ final class WeatherSystemTest {
         assertEquals(0.0f, state.animationSeconds());
         assertEquals(0.25f, state.cloudDetailScale());
         assertEquals(8, state.cloudSteps());
-        assertEquals(8, state.cloudLightSteps());
+        assertEquals(16, state.cloudLightSteps());
         assertEquals(0.1f, state.fogDensity());
         assertEquals(0.0f, state.fogBaseRelative());
         assertEquals(0.0f, state.fogFalloff());
@@ -622,7 +622,7 @@ final class WeatherSystemTest {
         assertTrue(Float.isFinite(state.animationSeconds()) && state.animationSeconds() >= 0.0f);
         assertTrue(state.cloudDetailScale() >= 0.25f && state.cloudDetailScale() <= 4.0f);
         assertTrue(state.cloudSteps() >= 8 && state.cloudSteps() <= 64);
-        assertTrue(state.cloudLightSteps() >= 0 && state.cloudLightSteps() <= 8);
+        assertTrue(state.cloudLightSteps() >= 0 && state.cloudLightSteps() <= 16);
         assertTrue(state.fogDensity() >= 0.0f && state.fogDensity() <= 0.1f);
         assertTrue(Float.isFinite(state.fogBaseRelative()));
         assertTrue(state.fogFalloff() >= 0.0f && state.fogFalloff() <= 0.1f);

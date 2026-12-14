@@ -79,6 +79,7 @@ public final class CausticaConfig {
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA,
+            Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
@@ -931,10 +932,16 @@ public final class CausticaConfig {
                     clampedFloat("caustica.rt.weather.cloudThickness", "clouds.thickness", 64.0f, 16.0f, 256.0f);
             public static final FloatSetting CLOUD_DETAIL =
                     clampedFloat("caustica.rt.weather.cloudDetail", "clouds.detail", 1.0f, 0.25f, 4.0f);
+            /** 0 = Low, 1 = Medium, 2 = High quality tiers scaling cloud march and light march budgets. */
+            public static final IntSetting CLOUD_QUALITY =
+                    intChoice("caustica.rt.weather.cloudQuality", "clouds.quality", 1, List.of(0, 1, 2));
+            /** 0 = Auto, 1 = Cumulus, 2 = Stratus/Overcast, 3 = Cumulonimbus/Storm. */
+            public static final IntSetting CLOUD_TYPE =
+                    intChoice("caustica.rt.weather.cloudType", "clouds.type", 0, List.of(0, 1, 2, 3));
             public static final IntSetting CLOUD_STEPS =
                     clampedInt("caustica.rt.weather.cloudSteps", "clouds.steps", 24, 8, 64);
             public static final IntSetting CLOUD_LIGHT_STEPS =
-                    clampedInt("caustica.rt.weather.cloudLightSteps", "clouds.light-steps", 4, 0, 8);
+                    clampedInt("caustica.rt.weather.cloudLightSteps", "clouds.light-steps", 4, 0, 16);
             public static final FloatSetting WIND_SPEED =
                     clampedFloat("caustica.rt.weather.windSpeed", "clouds.wind-speed", 10.0f, 0.0f, 64.0f);
             public static final FloatSetting WIND_DIRECTION =
