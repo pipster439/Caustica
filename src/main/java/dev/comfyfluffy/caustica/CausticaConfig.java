@@ -83,6 +83,7 @@ public final class CausticaConfig {
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA, Rt.Sky.DIMENSION_SKY_ENABLED,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
+            Rt.Terrain.LOD_DISK_CACHE, Rt.Terrain.LOD_DISK_CACHE_MAX_MIB,
             Rt.Terrain.LOD_QUALITY,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.HELD_ITEM_LIGHTING,
             Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
@@ -839,6 +840,10 @@ public final class CausticaConfig {
                             "terrain.lod.max-distance-chunks", 64, 16, 256);
             public static final BooleanSetting LOD_DISK_CACHE =
                     bool("caustica.rt.terrainLodDiskCache", "terrain.lod.disk-cache.enabled", true);
+            /** On-disk LOD summary cache byte budget in MiB; file count is derived from this budget. */
+            public static final IntSetting LOD_DISK_CACHE_MAX_MIB =
+                    clampedInt("caustica.rt.terrainLodDiskCacheMaxMiB",
+                            "terrain.lod.disk-cache.max-mib", 256, 8, 1024);
             /** 0 = Low (4/8/16 strides), 1 = Medium (2/4/8), 2 = High (2/4/8 with wider fine bands). */
             public static final IntSetting LOD_QUALITY =
                     clampedInt("caustica.rt.terrainLodQuality", "terrain.lod.quality", 1, 0, 2);

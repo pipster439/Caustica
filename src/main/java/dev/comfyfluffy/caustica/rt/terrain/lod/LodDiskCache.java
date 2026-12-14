@@ -33,8 +33,8 @@ import java.util.function.Consumer;
  * but the two coordinates are chunk coordinates, not 32x32 region coordinates.
  */
 final class LodDiskCache implements AutoCloseable {
-    static final int MAX_FILES = 32768;
-    static final long MAX_BYTES = 128L * 1024L * 1024L;
+    static final long MAX_BYTES = 256L * 1024L * 1024L;
+    static final int MAX_FILES = maxFilesForBytes(MAX_BYTES);
     static final int MAX_PENDING_TASKS = 256;
     private static final int PRUNE_INTERVAL_WRITES = 1024;
 
@@ -105,6 +105,18 @@ final class LodDiskCache implements AutoCloseable {
 
     static String sanitizeNamespace(String namespace) {
         return sanitizeComponent(namespace, "namespace", "namespace");
+    }
+
+    /** File cap that matches {@code maxBytes} at the fixed summary file size, keeping count and byte limits balanced. */
+    static int maxFilesForBytes(long maxBytes) {
+        if (maxBytes <= 0L) {
+            throw new IllegalArgumentException("LOD disk cache byte limit must be positive");
+        }
+        long files = maxBytes / LodDiskCodec.FILE_BYTES;
+        if (files < 1L) {
+            return 1;
+        }
+        return (int) Math.min(Integer.MAX_VALUE, files);
     }
 
     /** Stable 16-hex-character namespace prefix for a world identity, dimension, data version, and seed. */

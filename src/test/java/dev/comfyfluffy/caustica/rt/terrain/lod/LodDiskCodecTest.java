@@ -110,6 +110,15 @@ final class LodDiskCodecTest {
     }
 
     @Test
+    void cacheLimitsAreByteBalancedAndLarger() {
+        assertTrue(LodDiskCache.MAX_BYTES >= 256L * 1024L * 1024L);
+        assertEquals(LodDiskCache.maxFilesForBytes(LodDiskCache.MAX_BYTES), LodDiskCache.MAX_FILES);
+        assertTrue(LodDiskCache.MAX_FILES > 32768);
+        assertEquals(1, LodDiskCache.maxFilesForBytes(LodDiskCodec.FILE_BYTES / 2L));
+        assertThrows(IllegalArgumentException.class, () -> LodDiskCache.maxFilesForBytes(0L));
+    }
+
+    @Test
     void cachePrunesExcessFilesByCountAndBytes() throws Exception {
         Path countDirectory = temporaryDirectory.resolve("cap-count");
         try (LodDiskCache cache = new LodDiskCache(countDirectory, "ns", "dim", 3, 1024L * 1024L)) {

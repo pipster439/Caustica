@@ -90,6 +90,8 @@ public final class LodTerrain {
             new Long2ObjectLinkedOpenHashMap<>();
     private final LongOpenHashSet diskWritesInFlight = new LongOpenHashSet();
     private final Long2LongOpenHashMap diskLoadTokens = new Long2LongOpenHashMap();
+    private final Long2LongOpenHashMap diskWriteTokens = new Long2LongOpenHashMap();
+    private final Long2LongOpenHashMap invalidationTokens = new Long2LongOpenHashMap();
     private final Object dirtyLock = new Object();
     private final LongOpenHashSet dirtyChunks = new LongOpenHashSet();
     private final ConcurrentLinkedQueue<BuildResult> completedBuilds = new ConcurrentLinkedQueue<>();
@@ -105,6 +107,8 @@ public final class LodTerrain {
     private long dispatchPass;
     private long buildToken;
     private long diskLoadToken;
+    private long diskWriteToken;
+    private long invalidationToken;
     private volatile Settings settings = Settings.DISABLED;
     private String dimension = "";
     private String namespace = "";
@@ -130,6 +134,8 @@ public final class LodTerrain {
     public LodTerrain() {
         inFlight.defaultReturnValue(NO_TOKEN);
         diskLoadTokens.defaultReturnValue(-1L);
+        diskWriteTokens.defaultReturnValue(-1L);
+        invalidationTokens.defaultReturnValue(-1L);
         lastPartialDispatchPass.defaultReturnValue(-1L);
     }
 
@@ -147,19 +153,37 @@ public final class LodTerrain {
                 CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.value(),
                 CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.value(),
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.value(),
+                CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.value(),
                 CausticaConfig.Rt.Terrain.LOD_QUALITY.value());
         String nextDimension = level.dimension().identifier().toString();
         String nextNamespace = cacheNamespace(mc, nextDimension);
         boolean cacheIdentityChanged = !namespace.isEmpty()
                 && (!nextNamespace.equals(namespace) || !nextDimension.equals(dimension));
-        if (!next.equals(settings) || cacheIdentityChanged) {
+        boolean settingsChanged = !next.equals(settings);
+        boolean enabledChanged = next.enabled() != settings.enabled();
+        boolean diskConfigChanged = next.diskCache() != settings.diskCache()
+                || next.diskCacheMaxMiB() != settings.diskCacheMaxMiB();
+        boolean meshSettingsChanged = false;
+        if (cacheIdentityChanged || enabledChanged) {
             clearState(ctx, !cacheIdentityChanged);
             settings = next;
             dimension = nextDimension;
             namespace = nextNamespace;
+        } else if (settingsChanged) {
+            meshSettingsChanged = next.quality() != settings.quality()
+                    || next.fullDetailChunks() != settings.fullDetailChunks()
+                    || next.maxDistanceChunks() != settings.maxDistanceChunks();
+            settings = next;
+            dimension = nextDimension;
+            namespace = nextNamespace;
+            if (diskConfigChanged) {
+                resetDiskCacheForConfigChange();
+            }
         }
         if (settings.enabled && settings.diskCache && diskCache == null) {
-            diskCache = new LodDiskCache(FabricLoader.getInstance().getGameDir(), namespace, dimension);
+            long maxBytes = (long) Math.max(1, settings.diskCacheMaxMiB()) * 1024L * 1024L;
+            diskCache = new LodDiskCache(FabricLoader.getInstance().getGameDir(), namespace, dimension,
+                    LodDiskCache.maxFilesForBytes(maxBytes), maxBytes);
         }
         if (!settings.enabled) {
             drainDirty(ctx);
@@ -173,7 +197,7 @@ public final class LodTerrain {
         int max = settings.maxDistanceChunks;
         boolean ownershipChanged = pcx != playerChunkX || pcz != playerChunkZ
                 || near != nearRadius || max != maxDistance;
-        if (ownershipChanged) {
+        if (ownershipChanged || meshSettingsChanged) {
             updateDesired(ctx, pcx, pcz, near, max, true);
             playerChunkX = pcx;
             playerChunkZ = pcz;
@@ -206,6 +230,31 @@ public final class LodTerrain {
                 }
             }
         }
+    }
+
+    /**
+     * Replace the disk I/O lane after its enabled state or byte budget changes without discarding
+     * resident geometry, summaries, or unrelated builds. Pending writes and invalidations stay in
+     * their render-thread maps so the next frame resubmits them to the replacement cache.
+     */
+    private void resetDiskCacheForConfigChange() {
+        if (diskCache != null) {
+            Set<Long> failedInvalidations = diskCache.close(false);
+            diskCache = null;
+            for (Long key : failedInvalidations) {
+                pendingInvalidations.add(key.longValue());
+                diskMisses.add(key.longValue());
+            }
+        }
+        diskLoading.clear();
+        diskLoadTokens.clear();
+        diskWritesInFlight.clear();
+        diskWriteTokens.clear();
+        scheduledInvalidations.clear();
+        invalidationTokens.clear();
+        diskResults.clear();
+        diskWriteResults.clear();
+        invalidationResults.clear();
     }
 
     /** Update all resident instance translations after the near terrain rebase changes. */
@@ -284,6 +333,8 @@ public final class LodTerrain {
         diskLoading.clear();
         diskLoadTokens.clear();
         diskWritesInFlight.clear();
+        diskWriteTokens.clear();
+        invalidationTokens.clear();
         diskMisses.clear();
         pendingInvalidations.clear();
         scheduledInvalidations.clear();
@@ -522,9 +573,6 @@ public final class LodTerrain {
             }
             diskLoading.remove(chunkKey);
             diskLoadTokens.remove(chunkKey);
-            if (result.epoch != epoch) {
-                continue;
-            }
             if (result.result.failure() != null) {
                 diskMisses.add(chunkKey);
                 queueInvalidation(chunkKey);
@@ -808,10 +856,9 @@ public final class LodTerrain {
             return null;
         }
         diskBudget[0]--;
-        long requestEpoch = epoch;
         long requestToken = ++diskLoadToken;
         if (diskCache.tryLoadAsync(chunkX, chunkZ, result ->
-                diskResults.add(new DiskResult(requestEpoch, requestToken,
+                diskResults.add(new DiskResult(requestToken,
                         result.chunkX(), result.chunkZ(), result)))) {
             diskLoading.add(key);
             diskLoadTokens.put(key, requestToken);
@@ -1295,23 +1342,25 @@ public final class LodTerrain {
         }
         int chunkX = LodChunkSummary.keyX(chunkKey);
         int chunkZ = LodChunkSummary.keyZ(chunkKey);
-        long requestEpoch = epoch;
+        long requestToken = ++invalidationToken;
         if (!diskCache.invalidateAsync(chunkX, chunkZ,
                 success -> invalidationResults.add(
-                        new InvalidationResult(requestEpoch, chunkKey, success)))) {
+                        new InvalidationResult(requestToken, chunkKey, success)))) {
             return false;
         }
         pendingInvalidations.remove(chunkKey);
         scheduledInvalidations.add(chunkKey);
+        invalidationTokens.put(chunkKey, requestToken);
         return true;
     }
 
     private void drainInvalidationResults() {
         InvalidationResult result;
         while ((result = invalidationResults.poll()) != null) {
-            if (result.epoch != epoch) {
+            if (invalidationTokens.get(result.chunkKey) != result.token) {
                 continue;
             }
+            invalidationTokens.remove(result.chunkKey);
             scheduledInvalidations.remove(result.chunkKey);
             if (result.success) {
                 // A newer dirty edit may have arrived while this deletion was queued. Keep that
@@ -1345,9 +1394,11 @@ public final class LodTerrain {
             queuePendingDiskWrite(chunkKey, summary);
             return;
         }
+        long requestToken = ++diskWriteToken;
         if (diskCache.tryWriteAsync(summary, success -> diskWriteResults.add(
-                new DiskWriteResult(epoch, chunkKey, summary, success)))) {
+                new DiskWriteResult(requestToken, chunkKey, summary, success)))) {
             diskWritesInFlight.add(chunkKey);
+            diskWriteTokens.put(chunkKey, requestToken);
             pendingDiskWrites.putAndMoveToLast(chunkKey, summary);
         } else {
             diskMisses.add(chunkKey);
@@ -1371,9 +1422,10 @@ public final class LodTerrain {
     private void drainDiskWriteResults() {
         DiskWriteResult result;
         while ((result = diskWriteResults.poll()) != null) {
-            if (result.epoch != epoch) {
+            if (diskWriteTokens.get(result.chunkKey) != result.token) {
                 continue;
             }
+            diskWriteTokens.remove(result.chunkKey);
             diskWritesInFlight.remove(result.chunkKey);
             if (result.success) {
                 if (pendingDiskWrites.get(result.chunkKey) == result.summary) {
@@ -1489,6 +1541,8 @@ public final class LodTerrain {
         pendingDiskWrites.clear();
         diskWritesInFlight.clear();
         diskLoadTokens.clear();
+        diskWriteTokens.clear();
+        invalidationTokens.clear();
         summaries.clear();
         diskLoading.clear();
         diskMisses.clear();
@@ -1517,8 +1571,8 @@ public final class LodTerrain {
     }
 
     private record Settings(boolean enabled, int fullDetailChunks, int maxDistanceChunks,
-                            boolean diskCache, int quality) {
-        private static final Settings DISABLED = new Settings(false, 0, 0, false,
+                            boolean diskCache, int diskCacheMaxMiB, int quality) {
+        private static final Settings DISABLED = new Settings(false, 0, 0, false, 0,
                 LodTileLayout.DEFAULT_QUALITY);
     }
 
@@ -1531,15 +1585,15 @@ public final class LodTerrain {
                                RtGpuExecutor.Build build, Throwable failure, boolean empty) {
     }
 
-    private record DiskResult(long epoch, long token, int chunkX, int chunkZ,
+    private record DiskResult(long token, int chunkX, int chunkZ,
                               LodDiskCache.LoadResult result) {
     }
 
-    private record DiskWriteResult(long epoch, long chunkKey, LodChunkSummary summary,
+    private record DiskWriteResult(long token, long chunkKey, LodChunkSummary summary,
                                    boolean success) {
     }
 
-    private record InvalidationResult(long epoch, long chunkKey, boolean success) {
+    private record InvalidationResult(long token, long chunkKey, boolean success) {
     }
 
     /** Stable 16-hex directory component for the world identity, dimension, data version, and seed. */
