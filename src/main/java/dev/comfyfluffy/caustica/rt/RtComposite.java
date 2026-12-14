@@ -1525,6 +1525,11 @@ public final class RtComposite {
                     new Float4(effectiveLightning, weather.lightningDirX(), weather.lightningDirZ(),
                             CausticaConfig.Rt.Weather.LIGHTNING_QUALITY.value()),
                     new Float4(wetnessDetail, weather.snowResidual(), 0f, 0f),
+                    new Float4(
+                            CausticaConfig.Rt.Materials.PARALLAX_ENABLED.value()
+                                    ? 1f + CausticaConfig.Rt.Materials.PARALLAX_QUALITY.value() : 0f,
+                            CausticaConfig.Rt.Materials.PARALLAX_DEPTH.value(),
+                            0f, 0f),
                     roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);

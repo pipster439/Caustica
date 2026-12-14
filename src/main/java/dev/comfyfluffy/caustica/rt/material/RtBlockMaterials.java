@@ -73,7 +73,7 @@ public final class RtBlockMaterials {
         final TextureAtlasSprite sprite;
         final Identifier name;
         final Identifier albedoLocation;
-        final int features;
+        int features;
         final Identifier specLocation;
         final Identifier normalLocation;
         final int albedoWidth;
@@ -351,6 +351,9 @@ public final class RtBlockMaterials {
         authored.parallelStream().forEach(candidate -> {
             try {
                 Decoded decoded = decode(candidate);
+                if (decoded.heightVariation()) {
+                    candidate.features |= RtMaterialRegistry.FEATURE_HEIGHT;
+                }
                 candidate.emissionSummary = decoded.emissionSummary();
                 candidate.emissionGrid = decoded.emissionGrid();
                 pagePixels[candidate.page].write(candidate, decoded.levels());
@@ -452,7 +455,8 @@ public final class RtBlockMaterials {
     }
 
     record Decoded(List<RtMaterialTextureData.Level> levels,
-                   RtMaterialDesc.EmissionSummary emissionSummary, RtEmissionGrid emissionGrid) {
+                   RtMaterialDesc.EmissionSummary emissionSummary, RtEmissionGrid emissionGrid,
+                   boolean heightVariation) {
     }
 
     @FunctionalInterface
@@ -634,15 +638,23 @@ public final class RtBlockMaterials {
         }
 
         float[] normalAo;
+        boolean heightVariation = false;
         if (hasNormal) {
             int normalWidth = normal.width();
             int normalHeight = normal.height();
             float[] source = new float[normalWidth * normalHeight * 4];
+            int minAlpha = 255;
+            int maxAlpha = 0;
             for (int y = 0; y < normalHeight; y++) {
                 for (int x = 0; x < normalWidth; x++) {
-                    decodeNormalInto(normal.pixel(x, y), source, (y * normalWidth + x) * 4);
+                    int pixel = normal.pixel(x, y);
+                    int alpha = ARGB.alpha(pixel);
+                    if (alpha < minAlpha) minAlpha = alpha;
+                    if (alpha > maxAlpha) maxAlpha = alpha;
+                    decodeNormalInto(pixel, source, (y * normalWidth + x) * 4);
                 }
             }
+            heightVariation = maxAlpha - minAlpha >= 2;
             normalAo = normalWidth == width && normalHeight == height
                     ? source
                     : RtMaterialTextureData.resample(source, normalWidth, normalHeight,
@@ -674,7 +686,7 @@ public final class RtBlockMaterials {
         }
         int maxLod = maxLodFor(width, height);
         return new Decoded(RtMaterialTextureData.mipChain(new RtMaterialTextureData.Level(width, height,
-                surface0, normalAo, surface1), maxLod), emissionSummary, grid);
+                surface0, normalAo, surface1), maxLod), emissionSummary, grid, heightVariation);
     }
 
     private static float[] linearAlbedoSource(Raster raster) {

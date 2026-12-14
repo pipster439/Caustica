@@ -70,6 +70,11 @@
 	"caustica.options.materials.header": "Materials",
 	"caustica.options.materials.tailMips": "Per-Sprite Tail Mips",
 	"caustica.options.materials.tailMips.tooltip": "Use a per-sprite tail mip atlas beyond the main material page's mip-safe depth so normal, specular, and roughness converge to 1x1 at distance. Disabling clamps material sampling to the main page mips.",
+	"caustica.options.materials.parallax": "Height Parallax Mapping",
+	"caustica.options.materials.parallax.tooltip": "Offset LabPBR material sampling along the view ray using normal-map alpha height for visible relief on near surfaces. Only applies to materials whose normal map has real height variation.",
+	"caustica.options.materials.parallaxQuality": "Parallax Quality",
+	"caustica.options.materials.parallaxQuality.tooltip": "Parallax march steps and binary refinement: Low uses 4 steps, Medium 8, High 16.",
+	"caustica.options.materials.parallaxDepth": "Parallax Depth",
 
 	"caustica.options.lighting.header": "Dynamic Lights",
 	"caustica.options.lighting.dynamicLights": "Ray-Traced Dynamic Lights",

@@ -74,34 +74,50 @@ float rayConeUnitUvLod(uint rayCone, float2 textureSizePx) {
     return clamp(log2(footprint), 0.0, RAY_CONE_MAX_LOD);
 }
 
-// LabPBR _n decode (shared): rotate the tangent-space normal into world space via a TBN built from
-// the hit triangle's unflipped geometric face normal and UV derivatives (VK_KHR_ray_tracing_position_fetch).
-// The page stores canonical tangent X along +U and tangent Y along +V (top-down image rows); the
-// perturbed normal is oriented toward the viewer only after perturbation so back faces keep the same
-// TBN parity as front faces. Clamps the result above the horizon so grazing perturbations don't invert
-// it through the surface. Returns AO (blue) via `ao`; falls back to `viewerNormal` on a degenerate UV
-// or face frame.
-float3 perturbNormal(float3 windingNormal, float3 viewerNormal, float3 p0, float3 p1, float3 p2,
-        float2 t0, float2 t1, float2 t2, float3 vdir, float4 ntex, out float ao) {
-    ao = 1.0;
+// Tangent-space basis shared by normal perturbation and parallax mapping. Built from the hit
+// triangle's unflipped geometric face normal and UV derivatives (VK_KHR_ray_tracing_position_fetch).
+// The page stores canonical tangent X along +U and tangent Y along +V (top-down image rows).
+bool computeTbn(float3 windingNormal, float3 p0, float3 p1, float3 p2,
+        float2 t0, float2 t1, float2 t2, out float3 T, out float3 B, out float3 wn) {
+    T = float3(0.0, 0.0, 0.0);
+    B = float3(0.0, 0.0, 0.0);
+    wn = float3(0.0, 0.0, 0.0);
+    if (dot(windingNormal, windingNormal) <= 1.0e-20) {
+        return false;
+    }
     float2 g1 = t1 - t0;
     float2 g2 = t2 - t0;
     float det = g1.x * g2.y - g1.y * g2.x;
-    if (abs(det) <= 1.0e-12 || dot(windingNormal, windingNormal) <= 1.0e-20) {
-        return viewerNormal;
+    if (abs(det) <= 1.0e-12) {
+        return false;
     }
     float r = 1.0 / det;
     float3 dPdu = ((p1 - p0) * g2.y - (p2 - p0) * g1.y) * r;
     float3 dPdv = ((p2 - p0) * g1.x - (p1 - p0) * g2.x) * r;
-    float3 wn = normalize(windingNormal);
+    wn = normalize(windingNormal);
     float3 traw = dPdu - wn * dot(wn, dPdu);
     if (dot(traw, traw) <= 1.0e-20) {
-        return viewerNormal;
+        return false;
     }
-    float3 T = normalize(traw);
-    float3 B = normalize(cross(wn, T));
+    T = normalize(traw);
+    B = normalize(cross(wn, T));
     if (dot(B, dPdv) < 0.0) {
         B = -B;
+    }
+    return true;
+}
+
+// LabPBR _n decode (shared): rotate the tangent-space normal into world space via the shared TBN.
+// The perturbed normal is oriented toward the viewer only after perturbation so back faces keep
+// the same TBN parity as front faces. Clamps the result above the horizon so grazing perturbations
+// don't invert it through the surface. Returns AO (blue) via `ao`; falls back to `viewerNormal` on
+// a degenerate UV or face frame.
+float3 perturbNormal(float3 windingNormal, float3 viewerNormal, float3 p0, float3 p1, float3 p2,
+        float2 t0, float2 t1, float2 t2, float3 vdir, float4 ntex, out float ao) {
+    ao = 1.0;
+    float3 T, B, wn;
+    if (!computeTbn(windingNormal, p0, p1, p2, t0, t1, t2, T, B, wn)) {
+        return viewerNormal;
     }
     float2 nxy = ntex.xy * 2.0 - 1.0;                    // R,G = canonical tangent X (+U), Y (+V)
     float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));      // reconstruct Z
@@ -251,6 +267,55 @@ float4 sampleMaterialNormalAo(uint page, uint tailInfo, bool tailActive, float m
     return lerp(a, b, t);
 }
 
+// Height-based parallax occlusion mapping for LabPBR normal-map alpha. `localUv` is the geometric
+// sprite UV; the returned UV is shifted along the view ray in tangent space so raised relief
+// occludes lower surface detail. Only invoked for near, low-cone-spread hits with varying height.
+float2 parallaxOcclusionUv(MaterialHeader header, uint page, float2 localUv, float3 vdir,
+        float3 wn, float3 T, float3 B, float materialLod, int quality, float depthScale) {
+    float viewN = abs(dot(vdir, wn));
+    if (viewN <= 0.15) return localUv;
+    float3 viewTS = float3(dot(vdir, T), dot(vdir, B), viewN);
+    float2 rayDir = -(viewTS.xy / max(viewTS.z, 0.15)) * depthScale;
+    int steps = quality == 0 ? 4 : (quality == 1 ? 8 : 16);
+    float2 pageOrigin = header.materialUv.xy;
+    float2 pageExtent = header.materialUv.zw;
+    float sampleLod = min(materialLod, 1.0);
+    float2 startUv = clamp(localUv, float2(0.0), float2(1.0));
+    float startH = samplePageNormalAo(page, pageOrigin + startUv * pageExtent, sampleLod).a;
+    if (startH >= 0.999) return startUv;
+    float invSteps = 1.0 / float(steps);
+    float prevS = 0.0;
+    float hitS = 1.0;
+    bool found = false;
+    for (int i = 1; i <= steps; i++) {
+        float s = float(i) * invSteps;
+        float2 uv = clamp(startUv + rayDir * s, float2(0.0), float2(1.0));
+        float h = samplePageNormalAo(page, pageOrigin + uv * pageExtent, sampleLod).a;
+        if (s + h >= 1.0) {
+            prevS = float(i - 1) * invSteps;
+            hitS = s;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        return clamp(startUv + rayDir, float2(0.0), float2(1.0));
+    }
+    float lo = prevS;
+    float hi = hitS;
+    for (int i = 0; i < 2; i++) {
+        float mid = 0.5 * (lo + hi);
+        float2 uv = clamp(startUv + rayDir * mid, float2(0.0), float2(1.0));
+        float h = samplePageNormalAo(page, pageOrigin + uv * pageExtent, sampleLod).a;
+        if (mid + h >= 1.0) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return clamp(startUv + rayDir * hi, float2(0.0), float2(1.0));
+}
+
 // The sole terrain/entity material evaluation path. LabPBR categorical bytes have already been
 // decoded on the CPU; every sample below is a continuously filterable physical channel with semantic mips.
 Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, float3 albedo,
@@ -268,16 +333,22 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
     surface.porosity = -1.0;
 
     float2 localUv = materialLocalUv(header, atlasUv);
-    float2 pageUv = materialPageUv(header, localUv);
     float maxMaterialLod = float((header.features >> MATERIAL_MAX_LOD_SHIFT) & MATERIAL_MAX_LOD_MASK);
     uint page = header.texturePage;
     uint pageFeatures = header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_NORMAL
             | MATERIAL_FEATURE_HEURISTIC_EMISSION);
     float materialLod = 0.0;
     bool tailActive = false;
+    int parallaxQuality = -1;
+    float parallaxDepth = 0.0;
     if (pageFeatures != 0u) {
+        ConstPtr<WorldPush> pushPtr = ConstPtr<WorldPush>(pc.worldPushAddr);
+        uint worldFlags = pushPtr[0].flags;
+        float4 materialParams = pushPtr[0].materialParams;
         tailActive = (header.tailInfo & MATERIAL_TAIL_PRESENT) != 0u
-                && (ConstPtr<WorldPush>(pc.worldPushAddr)[0].flags & WORLD_FLAG_MATERIAL_TAIL_MIPS) != 0u;
+                && (worldFlags & WORLD_FLAG_MATERIAL_TAIL_MIPS) != 0u;
+        parallaxQuality = materialParallaxQuality(materialParams);
+        parallaxDepth = clamp(materialParams.y, 0.0, 0.25);
         float effectiveMaxLod = tailActive ? maxMaterialLod : min(maxMaterialLod, MATERIAL_MAIN_MAX_LOD);
         float2 pageTexelSize = texSizePx(materialSurface0Tex[NonUniformResourceIndex(page)]);
         float2 puv0 = materialPageUv(header, materialLocalUv(header, uv0));
@@ -286,6 +357,18 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
         float pageLod = rayConeTextureLod(rayCone, pageTexelSize, p0, p1, p2, puv0, puv1, puv2);
         materialLod = min(pageLod, effectiveMaxLod);
     }
+    if (pageFeatures != 0u
+            && (header.features & MATERIAL_FEATURE_HEIGHT) != 0u
+            && materialLod <= 1.5
+            && parallaxQuality >= 0 && parallaxDepth > 0.0
+            && unpackHalf2(rayCone).y < 0.1) {
+        float3 T, B, wn;
+        if (computeTbn(windingNormal, p0, p1, p2, uv0, uv1, uv2, T, B, wn)) {
+            localUv = parallaxOcclusionUv(header, page, localUv, vdir, wn, T, B,
+                    materialLod, parallaxQuality, parallaxDepth);
+        }
+    }
+    float2 pageUv = materialPageUv(header, localUv);
     if ((header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_HEURISTIC_EMISSION)) != 0u) {
         float4 surface0 = sampleMaterialSurface0(page, header.tailInfo, tailActive, maxMaterialLod,
                 localUv, pageUv, materialLod);

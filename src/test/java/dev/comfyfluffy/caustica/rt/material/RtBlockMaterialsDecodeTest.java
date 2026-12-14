@@ -104,6 +104,22 @@ final class RtBlockMaterialsDecodeTest {
         assertEquals(0.5f, decoded.levels().get(1).surface1()[3], EPS);
     }
 
+    @Test
+    void detectsHeightVariationInNormalMapAlphaForParallax() {
+        RtBlockMaterials.Raster albedo = solid(2, 2, WHITE);
+        RtBlockMaterials.Raster flatAlpha = new RtBlockMaterials.Raster(2, 2,
+                (x, y) -> argb(128, 128, 255, 255));
+        RtBlockMaterials.Decoded flat = RtBlockMaterials.decode(
+                albedo, null, flatAlpha, RtMaterialRegistry.FEATURE_NORMAL);
+        assertTrue(!flat.heightVariation(), "constant normal alpha has no height field");
+
+        RtBlockMaterials.Raster variedAlpha = new RtBlockMaterials.Raster(2, 2,
+                (x, y) -> x == 0 ? argb(128, 128, 255, 40) : argb(128, 128, 255, 220));
+        RtBlockMaterials.Decoded varied = RtBlockMaterials.decode(
+                albedo, null, variedAlpha, RtMaterialRegistry.FEATURE_NORMAL);
+        assertTrue(varied.heightVariation(), "varying normal alpha must enable height feature");
+    }
+
     private static final float ARGB_RED_128_ENCODED =
             ((128.0f / 127.5f - 1.0f) / (float) Math.sqrt(1.0f + (128.0f / 127.5f - 1.0f) * (128.0f / 127.5f - 1.0f))) * 0.5f + 0.5f;
 

@@ -45,6 +45,9 @@ public final class RtMaterialRegistry {
     public static final int FEATURE_SPEC = 1;
     public static final int FEATURE_NORMAL = 2;
     public static final int FEATURE_HEURISTIC_EMISSION = 4;
+    // Normal-map alpha carries LabPBR height with real variation; height-based parallax is only
+    // meaningful when this bit is set.
+    public static final int FEATURE_HEIGHT = 8;
     public static final int FEATURE_STOCHASTIC_ALPHA = 16;
     // Explicit JSON base overrides: these bits make a rule's roughness/metalness authoritative over
     // the LabPBR page channels while leaving the remaining page channels intact.
@@ -180,7 +183,7 @@ public final class RtMaterialRegistry {
         for (TextureAtlasSprite sprite : sprites) {
             RtBlockMaterials.Entry entry = entriesBySprite.get(sprite);
             int baseFeatures = entry.features()
-                    & (FEATURE_SPEC | FEATURE_NORMAL | FEATURE_HEURISTIC_EMISSION);
+                    & (FEATURE_SPEC | FEATURE_NORMAL | FEATURE_HEURISTIC_EMISSION | FEATURE_HEIGHT);
             SpriteStats stats = spriteStats.getOrDefault(sprite, SpriteStats.NEUTRAL);
 
             // The first sprite-wide (block == null) rule owns this sprite for every state, so its variants
@@ -242,7 +245,7 @@ public final class RtMaterialRegistry {
         Set<RtMaterialOverrides.Rule> entityMatchedOverrides = new HashSet<>();
         for (Identifier name : entityResources) {
             RtBlockMaterials.Entry entry = entriesByResource.get(name);
-            int features = entry.features() & (FEATURE_SPEC | FEATURE_NORMAL);
+            int features = entry.features() & (FEATURE_SPEC | FEATURE_NORMAL | FEATURE_HEIGHT);
             RtMaterialDesc desc = compileEntityDesc(features, false, entry.emissionSummary());
             for (RtMaterialOverrides.Rule rule : overrides.rules()) {
                 if (!rule.matchesEntity(name)) continue;

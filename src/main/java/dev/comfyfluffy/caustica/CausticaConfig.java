@@ -93,7 +93,8 @@ public final class CausticaConfig {
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.HELD_ITEM_LIGHTING,
             Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY,
-            Rt.Materials.TAIL_MIPS,
+            Rt.Materials.TAIL_MIPS, Rt.Materials.PARALLAX_ENABLED,
+            Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
         };
@@ -1098,6 +1099,17 @@ public final class CausticaConfig {
              */
             public static final BooleanSetting TAIL_MIPS =
                     bool("caustica.rt.materials.tailMips", "materials.tail-mips", true);
+            /** Height-based parallax occlusion mapping for LabPBR normal-map alpha height fields. */
+            public static final BooleanSetting PARALLAX_ENABLED =
+                    bool("caustica.rt.materials.parallax.enabled", "materials.parallax.enabled", true);
+            /** 0 = Low (4 steps), 1 = Medium (8 steps), 2 = High (16 steps). */
+            public static final IntSetting PARALLAX_QUALITY =
+                    intChoice("caustica.rt.materials.parallax.quality", "materials.parallax.quality",
+                            1, List.of(0, 1, 2));
+            /** Parallax depth as a fraction of a block face (local UV units). */
+            public static final FloatSetting PARALLAX_DEPTH =
+                    clampedFloat("caustica.rt.materials.parallax.depth", "materials.parallax.depth",
+                            0.05f, 0.0f, 0.25f);
 
             private Materials() {
             }

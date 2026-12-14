@@ -63,7 +63,8 @@ public struct WorldPush {
     // bit12 rain wetness, bit13 dynamic lights, bit14 terrain LOD, bit15 dynamic-light fade active,
     // bit16 analytic fog tail past weatherFog.w, bit17 underwater shafts/refraction blur/depth fill,
     // bit18 per-hit sky-visibility probe for secondary wetness, bit19 per-sprite tail mip atlas,
-    // bit20 dielectric emission, bit21 dielectric GGX, bit22 water material page.
+    // bit20 dielectric emission, bit21 dielectric GGX, bit22 water material page,
+    // bit23 cutout ray-cone LOD, bit24 AO separated from specular/emission.
     public uint     flags;
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
@@ -130,13 +131,12 @@ public struct WorldPush {
     // w caustic control: 0 disables wave-refraction caustics, otherwise 1 + quality (0..2;
     // see weatherCausticQuality).
     public float4   weatherGodRays;
-    // xy wrapped horizontal wind advection offset in blocks (folded modulo the 4096-block periodic
-    // cloud domain in double precision on the CPU); z/w reserved.
-    public float4   weatherAdvection;
-    // x lightning flash intensity 0..2, yz horizontal unit direction toward the strike, w quality 0..2.
-    public float4   weatherLightning;
     // x wetness detail packed as 0 disabled or 1 + quality (0..2), y residual snow/slush 0..1, z/w reserved.
     public float4   weatherWetness;
+    // x parallax control: 0 disables height-based parallax occlusion mapping, otherwise
+    // 1 + quality (0..2; see materialParallaxQuality). y parallax depth in local UV units
+    // (fraction of a block face). z/w reserved.
+    public float4   materialParams;
     // 256x256 MOTION_BLOCKING_NO_LEAVES column grid in rebased space (same grid as the rain
     // heightmap); 0 means unavailable and the weather march treats every column as open sky.
     public uint64_t roofHeightmapAddr;
@@ -161,6 +161,11 @@ public static const uint WORLD_FLAG_FOG_TAIL = 1u << 16u;
 public static const uint WORLD_FLAG_UNDERWATER_GOD_RAYS = 1u << 17u;
 public static const uint WORLD_FLAG_WETNESS_SECONDARY_PROBE = 1u << 18u;
 public static const uint WORLD_FLAG_MATERIAL_TAIL_MIPS = 1u << 19u;
+public static const uint WORLD_FLAG_DIELECTRIC_EMISSION = 1u << 20u;
+public static const uint WORLD_FLAG_DIELECTRIC_GGX = 1u << 21u;
+public static const uint WORLD_FLAG_WATER_MATERIAL = 1u << 22u;
+public static const uint WORLD_FLAG_CUTOUT_LOD = 1u << 23u;
+public static const uint WORLD_FLAG_AO_SEPARATION = 1u << 24u;
 public static const uint WORLD_FLAG_SNOW = 1u << 10u;
 
 // Underwater light shafts, wave refraction blur, and depth-tinted water fill are enabled by the
@@ -183,6 +188,13 @@ public float weatherSnowAmount(WorldPush push) {
 // floor(w + 0.5) - 1 is the quality tier 0..2 (Low/Medium/High). Returns -1 when disabled.
 public int weatherCausticQuality(WorldPush push) {
     int packed = int(push.weatherGodRays.w + 0.5);
+    return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
+}
+
+// materialParams.x: parallax control. 0 disables height-based parallax; otherwise
+// floor(x + 0.5) - 1 is the quality tier 0..2 (Low/Medium/High). Returns -1 when disabled.
+public int materialParallaxQuality(float4 materialParams) {
+    int packed = int(materialParams.x + 0.5);
     return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
 }
 
@@ -418,6 +430,8 @@ public static const float MATERIAL_TAIL_PAGE_SIZE = 512.0;
 public static const uint MATERIAL_FEATURE_SPEC = 1u;
 public static const uint MATERIAL_FEATURE_NORMAL = 2u;
 public static const uint MATERIAL_FEATURE_HEURISTIC_EMISSION = 4u;
+// Normal-map alpha carries LabPBR height with real variation; height-based parallax is gated on this.
+public static const uint MATERIAL_FEATURE_HEIGHT = 8u;
 public static const uint MATERIAL_FEATURE_STOCHASTIC_ALPHA = 16u;
 // Explicit JSON base overrides: when set, the header's params.x/params.y roughness/metalness are
 // authoritative and the canonical page's corresponding channel is ignored.

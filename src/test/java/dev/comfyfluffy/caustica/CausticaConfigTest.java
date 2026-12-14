@@ -233,15 +233,27 @@ final class CausticaConfigTest {
     void materialSettingsExposeDefaultsAndClamps() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting tailMips = CausticaConfig.Rt.Materials.TAIL_MIPS;
+        CausticaConfig.BooleanSetting parallaxEnabled = CausticaConfig.Rt.Materials.PARALLAX_ENABLED;
+        CausticaConfig.IntSetting parallaxQuality = CausticaConfig.Rt.Materials.PARALLAX_QUALITY;
+        CausticaConfig.FloatSetting parallaxDepth = CausticaConfig.Rt.Materials.PARALLAX_DEPTH;
         assertEquals(true, tailMips.defaultValue());
+        assertEquals(true, parallaxEnabled.defaultValue());
+        assertEquals(1, parallaxQuality.defaultValue());
+        assertEquals(0.05f, parallaxDepth.defaultValue(), 1.0e-6f);
         boolean previous = tailMips.value();
         try {
             tailMips.set(false);
             assertEquals(false, tailMips.value());
             tailMips.set(true);
             assertEquals(true, tailMips.value());
+            parallaxQuality.set(9);
+            assertEquals(1, parallaxQuality.value());
+            parallaxDepth.set(1.0f);
+            assertEquals(0.25f, parallaxDepth.value(), 1.0e-6f);
         } finally {
             tailMips.set(previous);
+            parallaxQuality.set(1);
+            parallaxDepth.set(0.05f);
         }
     }
 
