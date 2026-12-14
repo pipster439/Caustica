@@ -94,6 +94,12 @@ public final class CausticaClient implements ClientModInitializer {
 		WorldRenderScaler.INSTANCE.destroy();
 		RtUiOverlay.destroy(); // GUI redirect is not gated by rtInitDone; always release its TextureTarget
 		if (!rtInitDone) {
+			RtComposite.INSTANCE.destroy();
+			dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg.INSTANCE.destroy();
+			dev.comfyfluffy.caustica.rt.pipeline.RtDlssRr.INSTANCE.destroy();
+			dev.comfyfluffy.caustica.rt.RtFramePresenter.INSTANCE.destroy(null);
+			dev.comfyfluffy.caustica.rt.RtReflex.INSTANCE.destroy(null);
+			dev.comfyfluffy.caustica.ngx.NgxRuntime.INSTANCE.shutdown();
 			RtWorkerPool.INSTANCE.shutdown();
 			return;
 		}

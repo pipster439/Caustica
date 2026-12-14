@@ -1,9 +1,16 @@
 package dev.comfyfluffy.caustica.rt.pipeline;
 
 import dev.comfyfluffy.caustica.CausticaConfig;
+import dev.comfyfluffy.caustica.rt.RtFramePresenter;
+import dev.comfyfluffy.caustica.rt.RtReflex;
 import org.junit.jupiter.api.Test;
 
+import java.lang.foreign.MemorySegment;
+import java.lang.reflect.Field;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class RtDlssFgTest {
     @Test
@@ -49,5 +56,130 @@ final class RtDlssFgTest {
         } finally {
             setting.set(previous);
         }
+    }
+
+    @Test
+    void destroyResetsFrameGenerationProbeAndFailureState() throws Exception {
+        RtDlssFg fg = RtDlssFg.INSTANCE;
+        setField(fg, "failed", true);
+        setField(fg, "probed", true);
+        setField(fg, "available", true);
+        setField(fg, "multiFrameCountMax", 5);
+        setField(fg, "initialized", true);
+        setField(fg, "featureWidth", 1920);
+        setField(fg, "featureHeight", 1080);
+        setField(fg, "featureRenderWidth", 960);
+        setField(fg, "featureRenderHeight", 540);
+        setField(fg, "featureBackbufferFormat", 44);
+        setField(fg, "featureMultiFrameCount", 3);
+        setField(fg, "feature", MemorySegment.ofAddress(0x1000L));
+
+        fg.destroy();
+        // A second destroy must be a safe no-op that keeps the state clean.
+        fg.destroy();
+
+        assertFalse((boolean) getField(fg, "failed"));
+        assertFalse((boolean) getField(fg, "probed"));
+        assertFalse((boolean) getField(fg, "available"));
+        assertFalse((boolean) getField(fg, "initialized"));
+        assertEquals(0, (int) getField(fg, "multiFrameCountMax"));
+        assertEquals(MemorySegment.NULL, getField(fg, "feature"));
+        assertEquals(-1, (int) getField(fg, "featureWidth"));
+        assertEquals(-1, (int) getField(fg, "featureHeight"));
+        assertEquals(-1, (int) getField(fg, "featureRenderWidth"));
+        assertEquals(-1, (int) getField(fg, "featureRenderHeight"));
+        assertEquals(Integer.MIN_VALUE, (int) getField(fg, "featureBackbufferFormat"));
+        assertEquals(-1, (int) getField(fg, "featureMultiFrameCount"));
+        assertFalse(fg.isReady());
+        assertFalse(fg.isAvailable());
+        assertEquals(1, fg.effectiveMultiFrameCount());
+    }
+
+    @Test
+    void destroyResetsRayReconstructionFailureAndProbeState() throws Exception {
+        RtDlssRr rr = RtDlssRr.INSTANCE;
+        setField(rr, "failed", true);
+        setField(rr, "loggedAvailable", true);
+        setField(rr, "initialized", true);
+        setField(rr, "resetHistory", true);
+        setField(rr, "lastFrameNanos", 1234L);
+        setField(rr, "featureRenderWidth", 960);
+        setField(rr, "featureRenderHeight", 540);
+        setField(rr, "featureDisplayWidth", 1920);
+        setField(rr, "featureDisplayHeight", 1080);
+        setField(rr, "featureQuality", 0);
+        setField(rr, "featurePreset", 1);
+        setField(rr, "feature", MemorySegment.ofAddress(0x2000L));
+
+        rr.destroy();
+        rr.destroy();
+
+        assertFalse((boolean) getField(rr, "failed"));
+        assertFalse((boolean) getField(rr, "loggedAvailable"));
+        assertFalse((boolean) getField(rr, "initialized"));
+        assertFalse((boolean) getField(rr, "resetHistory"));
+        assertEquals(0L, (long) getField(rr, "lastFrameNanos"));
+        assertEquals(MemorySegment.NULL, getField(rr, "feature"));
+        assertEquals(-1, (int) getField(rr, "featureRenderWidth"));
+        assertEquals(-1, (int) getField(rr, "featureRenderHeight"));
+        assertEquals(-1, (int) getField(rr, "featureDisplayWidth"));
+        assertEquals(-1, (int) getField(rr, "featureDisplayHeight"));
+        assertEquals(Integer.MIN_VALUE, (int) getField(rr, "featureQuality"));
+        assertEquals(Integer.MIN_VALUE, (int) getField(rr, "featurePreset"));
+        assertFalse(rr.isReady());
+    }
+
+    @Test
+    void framePresenterAndReflexDestroyResetSessionState() throws Exception {
+        RtFramePresenter presenter = RtFramePresenter.INSTANCE;
+        setField(presenter, "failed", true);
+        setField(presenter, "loggedCapacityClamp", true);
+        setField(presenter, "pendingCount", 2);
+        setField(presenter, "pendingImageIndex", new int[] {1, 2});
+        setField(presenter, "pendingPresentSem", new long[] {10L, 11L});
+        setField(presenter, "realFramesInWindow", 4);
+        setField(presenter, "generatedFramesInWindow", 12);
+        setField(presenter, "interpOkInWindow", 11);
+        setField(presenter, "interpFallbackInWindow", 1);
+        presenter.destroy(null);
+
+        assertFalse((boolean) getField(presenter, "failed"));
+        assertFalse((boolean) getField(presenter, "loggedCapacityClamp"));
+        assertEquals(0, (int) getField(presenter, "pendingCount"));
+        assertEquals(0, ((int[]) getField(presenter, "pendingImageIndex")).length);
+        assertEquals(0, ((long[]) getField(presenter, "pendingPresentSem")).length);
+        assertEquals(0, (int) getField(presenter, "realFramesInWindow"));
+        assertEquals(0, (int) getField(presenter, "generatedFramesInWindow"));
+        assertEquals(0, (int) getField(presenter, "interpOkInWindow"));
+        assertEquals(0, (int) getField(presenter, "interpFallbackInWindow"));
+
+        RtReflex reflex = RtReflex.INSTANCE;
+        setField(reflex, "failed", true);
+        setField(reflex, "sleepModeSwapchain", 99L);
+        setField(reflex, "counter", 7L);
+        setField(reflex, "presentCounter", 9L);
+        setField(reflex, "lastBoost", true);
+        setField(reflex, "lastMinIntervalUs", 2000);
+        reflex.destroy(null);
+
+        assertFalse((boolean) getField(reflex, "failed"));
+        assertEquals(0L, (long) getField(reflex, "sleepModeSwapchain"));
+        assertEquals(0L, (long) getField(reflex, "counter"));
+        assertEquals(0L, (long) getField(reflex, "presentCounter"));
+        assertFalse((boolean) getField(reflex, "lastBoost"));
+        assertEquals(0, (int) getField(reflex, "lastMinIntervalUs"));
+        assertTrue(RtReflex.INSTANCE.currentSimFrameId() == 0L);
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    private static Object getField(Object target, String name) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
 }

@@ -1918,9 +1918,8 @@ public final class RtComposite {
         // Teardown runs after the device is idle (CLIENT_STOPPING waits), so the TLAS ring's slots are no
         // longer in flight and can be freed immediately.
         tlasRing.destroy();
-        if (RtDlssRr.enabled()) {
-            RtDlssRr.INSTANCE.destroy();
-        }
+        RtDlssRr.INSTANCE.destroy();
+        RtDlssFg.INSTANCE.destroy();
         if (displayImage != null) {
             displayImage.destroy();
             displayImage = null;
@@ -1950,6 +1949,20 @@ public final class RtComposite {
         fgReset = true;
         fgWasEnabled = false;
         fgBackbufferFrameId = 0L;
+        fgCamDeltaX = 0f;
+        fgCamDeltaY = 0f;
+        fgCamDeltaZ = 0f;
+        fgCameraNear = 0.05f;
+        fgCameraFar = 1000.0f;
+        fgCameraFovRadians = 0f;
+        fgCameraAspect = 1.0f;
+        fgCurProjView.identity();
+        fgPrevProjView.identity();
+        fgViewToClip.identity();
+        fgClipToCameraView.identity();
+        fgClipToPrevClip.identity();
+        fgPrevClipToClip.identity();
+        frameCaptured = false;
         RtWorldOverlay.INSTANCE.destroy(); // overlay features/pipelines/scratch live on the same device lifetime
         if (output != null) {
             output.destroy();

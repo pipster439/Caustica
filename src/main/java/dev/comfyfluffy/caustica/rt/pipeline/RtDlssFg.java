@@ -321,21 +321,25 @@ public final class RtDlssFg {
     /** Release the FG feature and reset all probe/failure state for a future device session. */
     public void destroy() {
         VulkanDevice device = currentVulkanDevice();
-        if (lib != null && !isNull(feature)) {
-            if (device != null) {
-                releaseFeature(device);
-            } else {
-                lib.release(feature);
+        try {
+            if (lib != null && !isNull(feature)) {
+                if (device != null) {
+                    releaseFeature(device);
+                } else {
+                    lib.release(feature);
+                }
             }
+        } catch (Throwable t) {
+            CausticaMod.LOGGER.warn("DLSS-FG feature release failed during destroy", t);
+        } finally {
+            resetFeatureTracking();
+            initialized = false;
+            failed = false;
+            probed = false;
+            available = false;
+            multiFrameCountMax = 0;
+            lib = null;
         }
-        feature = MemorySegment.NULL;
-        resetFeatureTracking();
-        initialized = false;
-        failed = false;
-        probed = false;
-        available = false;
-        multiFrameCountMax = 0;
-        lib = null;
     }
 
     private void releaseFeature(VulkanDevice device) {

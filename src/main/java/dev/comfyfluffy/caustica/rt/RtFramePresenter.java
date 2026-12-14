@@ -316,9 +316,11 @@ public final class RtFramePresenter {
     }
 
     private void destroySemaphores(VulkanDevice device) {
-        for (long sem : acquireSemaphores) {
-            if (sem != 0L) {
-                VK10.vkDestroySemaphore(device.vkDevice(), sem, null);
+        if (device != null) {
+            for (long sem : acquireSemaphores) {
+                if (sem != 0L) {
+                    VK10.vkDestroySemaphore(device.vkDevice(), sem, null);
+                }
             }
         }
         acquireSemaphores = new long[0];
@@ -328,6 +330,8 @@ public final class RtFramePresenter {
     /** Destroy acquire semaphores and reset per-session present state (device teardown). */
     public void destroy(VulkanDevice device) {
         destroySemaphores(device);
+        pendingImageIndex = new int[0];
+        pendingPresentSem = new long[0];
         pendingCount = 0;
         failed = false;
         loggedCapacityClamp = false;

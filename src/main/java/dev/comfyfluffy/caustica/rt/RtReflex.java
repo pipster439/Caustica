@@ -236,12 +236,16 @@ public final class RtReflex {
     /** Device teardown: destroy the timeline semaphore + reset all per-swapchain/per-session state. */
     public void destroy(VkDevice device) {
         if (timelineSemaphore != 0L) {
-            VK10.vkDestroySemaphore(device, timelineSemaphore, null);
+            if (device != null) {
+                VK10.vkDestroySemaphore(device, timelineSemaphore, null);
+            }
             timelineSemaphore = 0L;
         }
         sleepModeSwapchain = 0L;
         counter = 0L;
         presentCounter = 0L;
+        lastBoost = false;
+        lastMinIntervalUs = 0;
         failed = false;
     }
 }

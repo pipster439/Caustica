@@ -228,19 +228,36 @@ public final class RtDlssRr {
     }
 
     /**
-     * Release the RR feature. Does NOT shut down NGX — that is the shared {@link NgxRuntime}'s job at device
-     * teardown ({@code NgxRuntime.shutdown()} in {@code CausticaClient.shutdownRt}), so FG can keep using NGX.
+     * Release the RR feature and reset all initialization/failure/probe state for a future device
+     * session. Does NOT shut down NGX — that is the shared {@link NgxRuntime}'s job at device
+     * teardown ({@code NgxRuntime.shutdown()} in {@code CausticaClient.shutdownRt}), so FG can keep
+     * using NGX.
      */
     public void destroy() {
-        if (((GpuDeviceAccessor) RenderSystem.getDevice()).caustica$getBackend() instanceof VulkanDevice device) {
-            releaseFeature(device);
+        VulkanDevice device = currentVulkanDevice();
+        try {
+            if (lib != null && !isNull(feature)) {
+                if (device != null) {
+                    releaseFeature(device);
+                } else {
+                    lib.release(feature);
+                }
+            }
+        } catch (Throwable t) {
+            CausticaMod.LOGGER.warn("DLSS-RR feature release failed during destroy", t);
+        } finally {
+            resetFeatureTracking();
+            initialized = false;
+            failed = false;
+            loggedAvailable = false;
+            resetHistory = false;
+            lastFrameNanos = 0L;
+            lib = null;
         }
-        initialized = false;
-        lib = null;
     }
 
     private void releaseFeature(VulkanDevice device) {
-        if (!isNull(feature)) {
+        if (lib != null && !isNull(feature)) {
             RtContext ctx = RtContext.currentOrNull();
             if (ctx != null && ctx.device() == device) {
                 ctx.waitIdle();
@@ -248,14 +265,30 @@ public final class RtDlssRr {
                 VK10.vkDeviceWaitIdle(device.vkDevice());
             }
             lib.release(feature);
-            feature = MemorySegment.NULL;
         }
+        resetFeatureTracking();
+    }
+
+    private void resetFeatureTracking() {
+        feature = MemorySegment.NULL;
         featureRenderWidth = -1;
         featureRenderHeight = -1;
         featureDisplayWidth = -1;
         featureDisplayHeight = -1;
         featureQuality = Integer.MIN_VALUE;
         featurePreset = Integer.MIN_VALUE;
+    }
+
+    private static VulkanDevice currentVulkanDevice() {
+        try {
+            var gpu = RenderSystem.getDevice();
+            if (gpu != null && ((GpuDeviceAccessor) gpu).caustica$getBackend() instanceof VulkanDevice device) {
+                return device;
+            }
+        } catch (Throwable ignored) {
+            // Device unavailable (shutdown/tests); callers treat as not ready.
+        }
+        return null;
     }
 
     private static boolean isNull(MemorySegment segment) {

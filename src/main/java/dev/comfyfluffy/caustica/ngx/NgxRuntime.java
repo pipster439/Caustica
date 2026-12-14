@@ -85,10 +85,11 @@ public final class NgxRuntime {
      * device from the current render backend; no-op if NGX was never initialized.
      */
     public synchronized void shutdown() {
-        if (lib != null && initialized
-                && ((GpuDeviceAccessor) RenderSystem.getDevice()).caustica$getBackend() instanceof VulkanDevice device) {
+        if (lib != null && initialized) {
             try {
-                lib.shutdown(device.vkDevice().address());
+                if (((GpuDeviceAccessor) RenderSystem.getDevice()).caustica$getBackend() instanceof VulkanDevice device) {
+                    lib.shutdown(device.vkDevice().address());
+                }
             } catch (Throwable t) {
                 CausticaMod.LOGGER.warn("NGX shutdown failed", t);
             }
