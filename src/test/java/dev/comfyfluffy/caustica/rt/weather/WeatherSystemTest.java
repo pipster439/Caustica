@@ -215,6 +215,7 @@ final class WeatherSystemTest {
         // Snow precipitation stays available so the composite can render snow particles, while the
         // rain-streak and water-film outputs remain suppressed.
         assertEquals(0.8f, snow.precipitation(), EPSILON);
+        assertEquals(0.8f, snow.snowResidual(), EPSILON);
         assertEquals(0.0f, snow.rainIntensity());
         assertEquals(0.0f, snow.wetness());
         assertEquals(0.0f, snow.puddleCoverage());
@@ -222,6 +223,7 @@ final class WeatherSystemTest {
         assertFalse(snow.rain().wetnessActive());
         assertEquals(0.8f, rain.rainIntensity(), EPSILON);
         assertEquals(0.8f, rain.wetness(), EPSILON);
+        assertEquals(0.0f, rain.snowResidual(), EPSILON);
         assertFalse(rain.snow());
     }
 
@@ -517,7 +519,7 @@ final class WeatherSystemTest {
                 8_193.5f, -1.5f,
                 -5.0f, 0.1f, -3, 99,
                 1.0f, Float.NaN, -1.0f, 1.0e6f,
-                2.0f, -1.0f, Float.NaN, Float.NaN, Float.NaN, 2.0f, false,
+                2.0f, -1.0f, Float.NaN, Float.NaN, Float.NaN, 2.0f, false, 2.0f,
                 8_193.5f, -1.5f,
                 true, -1.0f, 2.0f, Float.NaN, -5.0f, 99.0f, 2.0f, -1.0f,
                 new WeatherState.Rain(true, true, 2.0f, -1.0f, 2.0f, Float.NaN,
@@ -546,6 +548,7 @@ final class WeatherSystemTest {
         assertEquals(1.0f, state.lightningDirX());
         assertEquals(0.0f, state.lightningDirZ());
         assertEquals(1.0f, state.sunTransmittance());
+        assertEquals(1.0f, state.snowResidual());
         assertEquals(1.5f, state.anchorX());
         assertEquals(4_094.5f, state.anchorZ());
         assertEquals(0.0f, state.highCloudCoverage());
@@ -748,6 +751,7 @@ final class WeatherSystemTest {
         assertTrue(Float.isFinite(state.lightningDirZ()));
         assertTrue(Math.abs(Math.hypot(state.lightningDirX(), state.lightningDirZ()) - 1.0) < 1.0e-3);
         assertTrue(state.sunTransmittance() >= 0.0f && state.sunTransmittance() <= 1.0f);
+        assertTrue(state.snowResidual() >= 0.0f && state.snowResidual() <= 1.0f);
         assertTrue(state.anchorX() >= 0.0f && state.anchorX() < 4096.0f);
         assertTrue(state.anchorZ() >= 0.0f && state.anchorZ() < 4096.0f);
         assertTrue(state.highCloudCoverage() >= 0.0f && state.highCloudCoverage() <= 1.0f);

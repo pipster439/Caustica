@@ -38,6 +38,7 @@ public record WeatherState(
         float lightningDirZ,
         float sunTransmittance,
         boolean snow,
+        float snowResidual,
         float anchorX,
         float anchorZ,
         boolean highCloudsEnabled,
@@ -85,6 +86,7 @@ public record WeatherState(
             lightningDirZ /= dirLength;
         }
         sunTransmittance = clamp01(sunTransmittance);
+        snowResidual = clamp01(snowResidual);
         anchorX = wrapAnchor(anchorX);
         anchorZ = wrapAnchor(anchorZ);
         highCloudCoverage = clamp01(highCloudCoverage);

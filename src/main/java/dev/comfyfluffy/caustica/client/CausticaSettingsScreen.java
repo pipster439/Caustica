@@ -74,6 +74,10 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN));
         list.addBig(boolOption("caustica.options.rain.wetness",
                 CausticaConfig.Rt.Weather.RAIN_WETNESS));
+        list.addBig(boolOption("caustica.options.rain.wetnessDetails",
+                CausticaConfig.Rt.Weather.WETNESS_DETAILS_ENABLED));
+        list.addBig(qualityOption("caustica.options.rain.wetnessDetailsQuality",
+                CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY));
         list.addBig(floatOption("caustica.options.rain.density", CausticaConfig.Rt.Weather.RAIN_DENSITY,
                 0, 200, 100.0f, "%.2f", "caustica.options.unit.scale"));
         list.addBig(floatOption("caustica.options.rain.speed", CausticaConfig.Rt.Weather.RAIN_SPEED,

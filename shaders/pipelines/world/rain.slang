@@ -22,6 +22,10 @@ public static const float3 SNOW_ALBEDO = float3(0.867, 0.886, 0.965);
 public static const float SNOW_ROUGHNESS = 0.88;
 public static const float3 SNOW_F0 = float3(0.035, 0.035, 0.035);
 public static const float SNOW_ACCUMULATION_MAX = 0.90;
+public static const int RAIN_ROOF_HEIGHTMAP_SIZE = 256;
+public static const int RAIN_ROOF_HEIGHTMAP_HALF = 128;
+public static const int RAIN_ROOF_HEIGHTMAP_SNAP = 16;
+public static const int RAIN_ROOF_HEIGHTMAP_EMPTY = 0x7FFFFFFF;
 
 // Payload flags are input-only while a ray is in flight. The exposure is carried in f0.x, which the
 // closest-hit shader overwrites with the surface F0 after reading it. This avoids growing the
@@ -29,7 +33,7 @@ public static const float SNOW_ACCUMULATION_MAX = 0.90;
 public static const uint PAYLOAD_RAIN_EXPOSURE_FLAG = PAYLOAD_RAIN_EXPOSURE;
 
 // The small subset of WorldPush needed by the surface helper. Keeping this separate lets a closest-hit
-// shader read only the rain cache lines instead of copying the whole 864-byte frame record.
+// shader read only the rain cache lines instead of copying the whole frame record.
 public struct RainState {
     public uint flags;
     public float4 params;
@@ -40,6 +44,10 @@ public struct RainState {
     public float precipitation;
     public float snowRender;
     public int precipQuality;
+    public float2 camOffsetXZ;
+    public uint64_t roofHeightmapAddr;
+    public float wetnessDetail;
+    public float snowResidual;
 };
 
 public RainState rainStateFromPush(ConstPtr<WorldPush> push) {
@@ -53,6 +61,10 @@ public RainState rainStateFromPush(ConstPtr<WorldPush> push) {
     state.precipitation = clamp(push[0].weatherMotion.w, 0.0, 1.0);
     state.snowRender = weatherSnowRenderAmount(push[0]);
     state.precipQuality = weatherPrecipitationQuality(push[0]);
+    state.camOffsetXZ = push[0].camOffset.xz;
+    state.roofHeightmapAddr = push[0].roofHeightmapAddr;
+    state.wetnessDetail = max(push[0].weatherWetness.x, 0.0);
+    state.snowResidual = clamp(push[0].weatherWetness.y, 0.0, 1.0);
     return state;
 }
 
@@ -68,6 +80,10 @@ public RainState rainStateFromValues(uint flags, float4 params, float4 wind, flo
     state.precipitation = clamp(precipitation, 0.0, 1.0);
     state.snowRender = (flags & RAIN_WORLD_FLAG_SNOW) != 0u ? 1.0 : 0.0;
     state.precipQuality = 1;
+    state.camOffsetXZ = float2(0.0, 0.0);
+    state.roofHeightmapAddr = 0u;
+    state.wetnessDetail = 0.0;
+    state.snowResidual = 0.0;
     return state;
 }
 
@@ -143,9 +159,46 @@ public float rainSmoothstep(float edge0, float edge1, float value) {
     return t * t * (3.0 - 2.0 * t);
 }
 
+public bool rainRoofHeightAt(float3 rebasedPos, RainState rain, out float topY) {
+    topY = 0.0;
+    if (rain.roofHeightmapAddr == 0u) {
+        return false;
+    }
+    float2 center = floor(rain.camOffsetXZ / float(RAIN_ROOF_HEIGHTMAP_SNAP))
+            * float(RAIN_ROOF_HEIGHTMAP_SNAP);
+    int2 cell = int2(floor(rebasedPos.xz)) - int2(center) + int2(RAIN_ROOF_HEIGHTMAP_HALF);
+    if (cell.x < 0 || cell.y < 0
+            || cell.x >= RAIN_ROOF_HEIGHTMAP_SIZE || cell.y >= RAIN_ROOF_HEIGHTMAP_SIZE) {
+        return false;
+    }
+    int top = ConstPtr<int>(rain.roofHeightmapAddr)[
+            uint(cell.y) * uint(RAIN_ROOF_HEIGHTMAP_SIZE) + uint(cell.x)];
+    if (top == RAIN_ROOF_HEIGHTMAP_EMPTY) {
+        return false;
+    }
+    topY = float(top);
+    return true;
+}
+
+// World-stable vertical runoff streaks for exposed vertical walls. `along` runs horizontally across
+// the face tangent and world Y scrolls downward with rain time so water streaks slide toward the ground.
+public void rainVerticalWetness(RainState rain, float3 hitPos, float3 geometricNormal, float time,
+                                out float streakMask, out float dripMask, out float2 tangent) {
+    float2 worldXZ = hitPos.xz + rain.occlusion.xz;
+    tangent = normalize(float2(-geometricNormal.z, geometricNormal.x) + float2(1.0e-4, 0.0));
+    float along = dot(worldXZ, tangent);
+    float worldY = hitPos.y + rain.occlusion.y;
+    float streakField = rainFbm(float2(along * 3.1, worldY * 0.22 - time * 0.45));
+    streakMask = rainSmoothstep(0.36, 0.72, streakField);
+    float fineNoise = rainValueNoise(float2(along * 9.0, worldY * 0.35 - time * 0.85));
+    dripMask = rainSmoothstep(0.52, 0.84, fineNoise);
+}
+
 public float rainPuddleMask(RainState rain, float3 hitPos, float3 geometricNormal,
                             float skyExposure) {
-    if (geometricNormal.y <= RAIN_PUDDLE_NORMAL_Y) {
+    float detail = rain.wetnessDetail;
+    float slopeMin = detail > 0.5 ? 0.70 : RAIN_PUDDLE_NORMAL_Y;
+    if (geometricNormal.y <= slopeMin) {
         return 0.0;
     }
     float coverage = clamp(rain.params.z, 0.0, 1.0);
@@ -155,8 +208,47 @@ public float rainPuddleMask(RainState rain, float3 hitPos, float3 geometricNorma
     float2 worldXZ = hitPos.xz + rain.occlusion.xz;
     float field = rainFbm(worldXZ * 0.52 + float2(31.7, -17.3));
     float threshold = lerp(0.82, 0.16, coverage);
+    float slopeWeight = 1.0;
+    if (detail > 0.5) {
+        // Smooth slope pooling: shallow slopes shed water while flat ground retains it.
+        slopeWeight = rainSmoothstep(0.70, 0.96, geometricNormal.y);
+        threshold += (1.0 - slopeWeight) * 0.28;
+        if (detail >= 1.5) {
+            // Terrain-height pooling: depressions lower the puddle threshold and ridges raise it.
+            float topY;
+            if (rainRoofHeightAt(hitPos, rain, topY)) {
+                float clearance = abs(hitPos.y + rain.occlusion.y - topY);
+                if (clearance < 1.5) {
+                    float neighborSum = 0.0;
+                    float neighborCount = 0.0;
+                    float tapTop;
+                    if (rainRoofHeightAt(hitPos + float3(2.0, 0.0, 0.0), rain, tapTop)) {
+                        neighborSum += tapTop;
+                        neighborCount += 1.0;
+                    }
+                    if (rainRoofHeightAt(hitPos + float3(-2.0, 0.0, 0.0), rain, tapTop)) {
+                        neighborSum += tapTop;
+                        neighborCount += 1.0;
+                    }
+                    if (rainRoofHeightAt(hitPos + float3(0.0, 0.0, 2.0), rain, tapTop)) {
+                        neighborSum += tapTop;
+                        neighborCount += 1.0;
+                    }
+                    if (rainRoofHeightAt(hitPos + float3(0.0, 0.0, -2.0), rain, tapTop)) {
+                        neighborSum += tapTop;
+                        neighborCount += 1.0;
+                    }
+                    if (neighborCount > 0.0) {
+                        float depression = clamp((neighborSum / neighborCount - topY) / 2.5,
+                                -1.0, 1.0);
+                        threshold -= 0.24 * depression;
+                    }
+                }
+            }
+        }
+    }
     float mask = rainSmoothstep(threshold, threshold + 0.10, field);
-    return mask * clamp(skyExposure, 0.0, 1.0);
+    return mask * clamp(skyExposure, 0.0, 1.0) * slopeWeight;
 }
 
 // Raindrop rings plus capillary waves. The returned gradient is a slope, not a displacement, so it
@@ -243,49 +335,95 @@ public RainSurface rainApplySurfaceWetness(
     if (rainWetnessActive(rain)) {
         float wetness = clamp(rain.params.y * exposure, 0.0, 1.0);
         if (wetness > 0.0) {
+            float detail = rain.wetnessDetail;
+            float previousTime = rain.limits.w;
+            if (!(previousTime < rain.params.w && rain.params.w - previousTime <= 0.5)) {
+                previousTime = rain.params.w;
+            }
+            float upness = saturate(geometricNormal.y);
+            float verticalFace = 1.0 - smoothstep(0.15, 0.75, upness);
+            float surfaceWetness = wetness;
+            float streakMask = 0.0;
+            float dripMask = 0.0;
+            float previousStreakMask = 0.0;
+            float previousDripMask = 0.0;
+            float2 tangent = float2(0.0, 0.0);
+            float2 previousTangent = float2(0.0, 0.0);
+            if (detail > 0.5 && verticalFace > 0.0) {
+                rainVerticalWetness(rain, hitPos, geometricNormal, rain.params.w,
+                        streakMask, dripMask, tangent);
+                rainVerticalWetness(rain, hitPos, geometricNormal, previousTime,
+                        previousStreakMask, previousDripMask, previousTangent);
+                float streakMod = lerp(0.66, 1.16, streakMask);
+                if (detail >= 2.5) {
+                    streakMod *= lerp(0.92, 1.10, dripMask);
+                }
+                surfaceWetness = wetness * lerp(1.0, streakMod, verticalFace);
+            }
             float puddle = rainPuddleMask(rain, hitPos, geometricNormal, exposure);
             float roughnessPorosity = rainSmoothstep(0.02, 0.65, clamp(roughness, 0.0, 1.0));
             float porousAmount = labPorosity >= 0.0
                     ? lerp(roughnessPorosity, saturate(labPorosity), 0.65)
                     : roughnessPorosity;
             float porous = (1.0 - surface.metalness) * porousAmount;
-            float darkening = wetness * clamp(rain.response.x, 0.0, 1.0)
+            float darkening = surfaceWetness * clamp(rain.response.x, 0.0, 1.0)
                     * (0.25 + 0.75 * porous) * (1.0 - 0.7 * surface.metalness);
             float3 wetAlbedo = albedo * max(0.0, 1.0 - darkening);
             wetAlbedo *= lerp(1.0, 0.55, puddle * 0.65);
 
             float wetRoughness = lerp(roughness,
                     roughness * clamp(rain.response.y, 0.05, 1.0),
-                    wetness * (0.25 + 0.75 * porous));
+                    surfaceWetness * (0.25 + 0.75 * porous));
             wetRoughness = lerp(wetRoughness, RAIN_PUDDLE_ROUGHNESS, puddle);
 
             float3 wetF0 = lerp(f0, float3(0.04, 0.04, 0.04),
-                    wetness * (1.0 - surface.metalness) * 0.45 * porous);
+                    surfaceWetness * (1.0 - surface.metalness) * 0.45 * porous);
             wetF0 = lerp(wetF0, float3(0.02, 0.02, 0.02), puddle);
 
-            float previousTime = rain.limits.w;
-            if (!(previousTime < rain.params.w && rain.params.w - previousTime <= 0.5)) {
-                previousTime = rain.params.w;
-            }
             float2 worldXZ = hitPos.xz + rain.occlusion.xz;
             float2 currentGradient = rainRippleGradient(rain, worldXZ, rain.params.w, puddle);
             float2 previousGradient = rainRippleGradient(rain, worldXZ, previousTime, puddle);
             float3 up = float3(0.0, 1.0, 0.0);
             // A water film on a vertical wall must not be bent toward the world up vector. Only upward-facing
             // geometry receives the broad wetness flattening; puddles already require a horizontal surface.
-            float3 flattened = normalize(lerp(normal, up,
-                    wetness * 0.08 * saturate(geometricNormal.y) + puddle * 0.90));
+            float3 flattenedBase = normalize(lerp(normal, up,
+                    surfaceWetness * 0.08 * saturate(geometricNormal.y) + puddle * 0.90));
+            float3 streakTilt = float3(0.0);
+            float3 previousStreakTilt = float3(0.0);
+            if (detail > 0.5 && verticalFace > 0.0) {
+                streakTilt = float3(tangent.x, 0.0, tangent.y)
+                        * ((streakMask - 0.5) * 0.06 * verticalFace * surfaceWetness);
+                previousStreakTilt = float3(previousTangent.x, 0.0, previousTangent.y)
+                        * ((previousStreakMask - 0.5) * 0.06 * verticalFace * surfaceWetness);
+            }
+            float3 flattened = normalize(flattenedBase + streakTilt);
+            float3 previousFlattened = normalize(flattenedBase + previousStreakTilt);
             float3 puddleNormal = normalize(float3(-currentGradient.x, 1.0, -currentGradient.y));
             float3 previousPuddleNormal = normalize(float3(-previousGradient.x, 1.0, -previousGradient.y));
             float3 wetNormal = normalize(lerp(flattened, puddleNormal, puddle * 0.90));
-            float3 wetPreviousNormal = normalize(lerp(flattened, previousPuddleNormal, puddle * 0.90));
+            float3 wetPreviousNormal = normalize(lerp(previousFlattened, previousPuddleNormal,
+                    puddle * 0.90));
+
+            if (detail >= 1.5 && rain.snowResidual > 0.0) {
+                float upFacing = rainSmoothstep(0.30, 0.85, geometricNormal.y);
+                float slush = saturate(rain.snowResidual * exposure * upFacing
+                        * saturate(rain.params.y * 1.4 + 0.25));
+                if (slush > 0.0) {
+                    float3 slushAlbedo = SNOW_ALBEDO * float3(0.64, 0.67, 0.72);
+                    wetAlbedo = lerp(wetAlbedo, slushAlbedo, slush * 0.80);
+                    wetRoughness = lerp(wetRoughness,
+                            lerp(0.34, 0.10, saturate(rain.params.y)), slush);
+                    wetF0 = lerp(wetF0, float3(0.04, 0.04, 0.04), slush);
+                    surface.snow = slush;
+                }
+            }
 
             surface.albedo = wetAlbedo;
             surface.f0 = wetF0;
             surface.roughness = clamp(wetRoughness, 0.0, 1.0);
             surface.normal = wetNormal;
             surface.previousNormal = wetPreviousNormal;
-            surface.wetness = wetness;
+            surface.wetness = surfaceWetness;
             surface.puddle = puddle;
         }
         return surface;

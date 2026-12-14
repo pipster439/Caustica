@@ -133,6 +133,8 @@ public struct WorldPush {
     public float4   weatherAdvection;
     // x lightning flash intensity 0..2, yz horizontal unit direction toward the strike, w quality 0..2.
     public float4   weatherLightning;
+    // x wetness detail packed as 0 disabled or 1 + quality (0..2), y residual snow/slush 0..1, z/w reserved.
+    public float4   weatherWetness;
     // 256x256 MOTION_BLOCKING_NO_LEAVES column grid in rebased space (same grid as the rain
     // heightmap); 0 means unavailable and the weather march treats every column as open sky.
     public uint64_t roofHeightmapAddr;

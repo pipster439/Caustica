@@ -1211,9 +1211,14 @@ public final class RtComposite {
         boolean caveDustActive = !nonEarth
                 && CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value()
                 && CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() > 0f;
+        boolean wetnessDetailsActive = !nonEarth && weather.rainWetnessEnabled()
+                && CausticaConfig.Rt.Weather.WETNESS_DETAILS_ENABLED.value();
+        float wetnessDetail = wetnessDetailsActive
+                ? 1f + CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY.value() : 0f;
         boolean needRain = precipitationComposite;
         boolean needRoof = SkyEnvironment.needRoofHeightmap(skyMode,
-                weather.fogDensity() > 0f || caveDustActive);
+                weather.fogDensity() > 0f || caveDustActive
+                        || (wetnessDetailsActive && weather.wetness() > 0f));
         RtBuffer rainHeightBuffer = null;
         RtBuffer roofHeightBuffer = null;
         if (needRain || needRoof) {
@@ -1510,6 +1515,7 @@ public final class RtComposite {
                     new Float4(weather.windOffsetX(), weather.windOffsetZ(), 0f, 0f),
                     new Float4(effectiveLightning, weather.lightningDirX(), weather.lightningDirZ(),
                             CausticaConfig.Rt.Weather.LIGHTNING_QUALITY.value()),
+                    new Float4(wetnessDetail, weather.snowResidual(), 0f, 0f),
                     roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);

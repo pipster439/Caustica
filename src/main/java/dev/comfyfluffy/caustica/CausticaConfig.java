@@ -76,6 +76,7 @@ public final class CausticaConfig {
             Rt.Screenshots.EXR_ENABLED, Rt.Hdr.ENABLED, Rt.Weather.MODE,
             Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS, Rt.Weather.PRECISION_WRAP,
             Rt.Weather.LIGHTNING_ENABLED, Rt.Weather.LIGHTNING_STRENGTH, Rt.Weather.LIGHTNING_QUALITY,
+            Rt.Weather.WETNESS_DETAILS_ENABLED, Rt.Weather.WETNESS_DETAILS_QUALITY,
             Rt.Weather.SNOW_ENABLED, Rt.Weather.PRECIPITATION_QUALITY,
             Rt.Weather.CAUSTICS_ENABLED, Rt.Weather.CAUSTIC_QUALITY,
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
@@ -925,6 +926,14 @@ public final class CausticaConfig {
                             List.of(0, 1, 2));
             public static final BooleanSetting RAIN_WETNESS =
                     bool("caustica.rt.weather.rainWetness", "weather.rain-wetness", true);
+            /** Vertical face wetness streaks, terrain-height/slope puddle pooling, and snow-to-wet slush transition. */
+            public static final BooleanSetting WETNESS_DETAILS_ENABLED =
+                    bool("caustica.rt.weather.wetnessDetails.enabled",
+                            "weather.wetness-details.enabled", true);
+            /** 0 = Low (vertical streaks), 1 = Medium (+ slope/height puddle pooling & snow-to-wet), 2 = High (+ extra detail). */
+            public static final IntSetting WETNESS_DETAILS_QUALITY =
+                    intChoice("caustica.rt.weather.wetnessDetails.quality",
+                            "weather.wetness-details.quality", 1, List.of(0, 1, 2));
             public static final FloatSetting RAIN_DENSITY =
                     clampedFloat("caustica.rt.weather.rainDensity", "weather.rain-density", 1.0f, 0.0f, 2.0f);
             public static final FloatSetting RAIN_SPEED =

@@ -46,6 +46,7 @@ public final class WeatherSystem {
     private static float smoothedRain;
     private static float smoothedThunder;
     private static float smoothedWetness;
+    private static float smoothedSnowResidual;
     private static float lastRainTime;
     private static boolean rainTimeValid;
 
@@ -64,6 +65,7 @@ public final class WeatherSystem {
             smoothedRain = 0.0f;
             smoothedThunder = 0.0f;
             smoothedWetness = 0.0f;
+            smoothedSnowResidual = 0.0f;
             lastRainTime = 0.0f;
             rainTimeValid = false;
             return compute("off", 0.0f, 0.0f, false, 0L, 0L, camX, camY, camZ, 0, tuning);
@@ -102,6 +104,7 @@ public final class WeatherSystem {
             // A new level or dimension starts dry; wetness then builds at WETNESS_BUILD_SECONDS instead
             // of inheriting the previous world's water film.
             smoothedWetness = 0.0f;
+            smoothedSnowResidual = 0.0f;
             lastRainTime = rainTime;
             rainTimeValid = true;
         } else if (dtSeconds > 0.0f) {
@@ -121,6 +124,14 @@ public final class WeatherSystem {
             }
             smoothedWetness = stepWetness(smoothedWetness, targetWetness, dtSeconds,
                     tuning.wetnessBuildSeconds(), tuning.wetnessDrySeconds());
+            if (snowing) {
+                smoothedSnowResidual = approach(smoothedSnowResidual,
+                        clamp01(targets.precipitation()), dtSeconds, 2.0f);
+            } else {
+                float meltSeconds = Math.max(tuning.wetnessDrySeconds() * 0.35f, 4.0f);
+                smoothedSnowResidual = stepWetness(smoothedSnowResidual, 0.0f, dtSeconds,
+                        1.0f, meltSeconds);
+            }
             if (rainTimeValid && rainTime >= lastRainTime && rainTime - lastRainTime <= 0.25f) {
                 previousRainTime = lastRainTime;
             }
@@ -136,7 +147,8 @@ public final class WeatherSystem {
         lastSampleNanos = now;
 
         return assemble(smoothedRain, smoothedThunder, snowing, dimensionSeed, camX, camY, camZ,
-                seaLevel, smoothedWetness, elapsedSeconds, rainTime, previousRainTime, tuning);
+                seaLevel, smoothedWetness, smoothedSnowResidual, elapsedSeconds, rainTime,
+                previousRainTime, tuning);
     }
 
     /**
@@ -164,8 +176,10 @@ public final class WeatherSystem {
         float rainTime = tuning.precisionWrap()
                 ? wrapSeconds(elapsedSeconds, RAIN_TIME_WRAP_SECONDS)
                 : (float) elapsedSeconds;
+        float snowResidual = snow ? clamp01(rain) : 0.0f;
         return assemble(targets.precipitation(), targets.thunder(), snow, dimensionSeed,
-                camX, camY, camZ, seaLevel, wetness, elapsedSeconds, rainTime, rainTime, tuning);
+                camX, camY, camZ, seaLevel, wetness, snowResidual, elapsedSeconds, rainTime,
+                rainTime, tuning);
     }
 
     private static WeatherState assemble(
@@ -178,6 +192,7 @@ public final class WeatherSystem {
             double camZ,
             int seaLevel,
             float wetness,
+            float snowResidual,
             double elapsedSeconds,
             float rainTime,
             float previousRainTime,
@@ -270,6 +285,7 @@ public final class WeatherSystem {
                 lightning.dirZ(),
                 sunTransmittance,
                 snow,
+                snowResidual,
                 anchor(camX),
                 anchor(camZ),
                 highCloudsEnabled,
