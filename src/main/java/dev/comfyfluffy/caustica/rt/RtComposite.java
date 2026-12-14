@@ -375,6 +375,31 @@ public final class RtComposite {
         return this.failed;
     }
 
+    /** Dynamic point-light block level ({@code 0..15}) at a world-space position. */
+    public int dynamicLightLevelAt(double worldX, double worldY, double worldZ) {
+        return dynamicLights.lightLevelAt(worldX, worldY, worldZ);
+    }
+
+    /**
+     * Dynamic point-light level at the local player's held-item position, used to keep the
+     * screen-fixed first-person hand overlay lit in dark scenes when the ray-traced world is lit by
+     * held or nearby dynamic lights.
+     */
+    public int handDynamicLightLevel() {
+        Minecraft mc = Minecraft.getInstance();
+        var player = mc.player;
+        if (player == null || !dynamicLights.active()) {
+            return 0;
+        }
+        float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        var eye = player.getEyePosition(partial);
+        var forward = player.getViewVector(partial);
+        double x = eye.x + forward.x * 0.65;
+        double y = eye.y + forward.y * 0.65 - 0.18;
+        double z = eye.z + forward.z * 0.65;
+        return dynamicLights.lightLevelAt(x, y, z);
+    }
+
     /** Read-only access to the auto-exposure controller, for diagnostics (F3 entry, frame stats log). */
     public RtExposure exposure() {
         return exposure;

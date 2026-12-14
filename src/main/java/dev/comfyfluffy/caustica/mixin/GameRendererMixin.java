@@ -1,5 +1,6 @@
 package dev.comfyfluffy.caustica.mixin;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -10,13 +11,17 @@ import dev.comfyfluffy.caustica.client.WorldRenderScaler;
 import dev.comfyfluffy.caustica.rt.RtComposite;
 import dev.comfyfluffy.caustica.rt.RtReflex;
 import dev.comfyfluffy.caustica.rt.RtUiOverlay;
+import dev.comfyfluffy.caustica.rt.light.dynamic.DynamicLightCollector;
 import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.util.LightCoordsUtil;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.spongepowered.asm.mixin.Final;
@@ -72,6 +77,27 @@ public abstract class GameRendererMixin {
 		WorldRenderScaler.INSTANCE.begin(this.mainRenderTarget);
 	}
 
+	// The held item is rasterized into the UI overlay rather than traced, so its vanilla lightmap
+	// only knows static block/sky light. Drive it from the same held-item emission and dynamic point
+	// lights that light the RT world so a glowing held item does not render black in a dark room.
+	@ModifyExpressionValue(method = "renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V",
+			at = @At(value = "INVOKE",
+					target = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;getPackedLightCoords(Lnet/minecraft/world/entity/Entity;F)I"))
+	private int caustica$rtHandLight(int original) {
+		Minecraft mc = Minecraft.getInstance();
+		LocalPlayer player = mc.player;
+		if (player == null) {
+			return original;
+		}
+		int block = LightCoordsUtil.block(original);
+		int sky = LightCoordsUtil.sky(original);
+		int held = Math.max(DynamicLightCollector.heldItemLightLevel(player.getMainHandItem()),
+				DynamicLightCollector.heldItemLightLevel(player.getOffhandItem()));
+		int dynamic = RtComposite.INSTANCE.handDynamicLightLevel();
+		int boosted = Math.max(block, Math.max(held, dynamic));
+		return boosted == block ? original : LightCoordsUtil.pack(boosted, sky);
+	}
+
 	// Redirect the held-item/hand render into the combined UI overlay. SDR and HDR then feed DLSS-FG the same
 	// shape: hudless excludes the screen-fixed hand, while pUI carries hand + screen effects + GUI overlays.
 	// try/finally guarantees the output overrides are cleared even if the hand render throws.
@@ -81,6 +107,10 @@ public abstract class GameRendererMixin {
 	private void caustica$redirectHandToOverlay(GameRenderer self, CameraRenderState cameraState, float deltaPartialTick,
 			Matrix4fc modelViewMatrix, Operation<Void> original) {
 		boolean redirect = RtUiOverlay.enabled();
+		// The RT world cancels LevelRenderer.render(), which normally installs the level's cardinal
+		// lighting UBO before the hand renders. Restore it so the vanilla item shader uses world
+		// lighting instead of the previous frame's GUI lighting.
+		self.lighting().setupFor(com.mojang.blaze3d.platform.Lighting.Entry.LEVEL);
 		if (redirect) {
 			RtUiOverlay.beginOutputRedirect(this.mainRenderTarget);
 		}

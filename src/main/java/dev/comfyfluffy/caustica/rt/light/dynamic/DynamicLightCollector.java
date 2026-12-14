@@ -37,6 +37,7 @@ public final class DynamicLightCollector {
     private static final float ENTITY_LIGHT_EXCLUSION_MARGIN = 0.08f;
 
     private final DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+    private static final IdentityHashMap<Item, Integer> HELD_EMISSION_CACHE = new IdentityHashMap<>();
     private final IdentityHashMap<Item, ItemRule> itemRules = new IdentityHashMap<>();
     private final IdentityHashMap<EntityType<?>, EntityRule> entityRules = new IdentityHashMap<>();
     private final BlockPos.MutableBlockPos fluidPos = new BlockPos.MutableBlockPos();
@@ -147,6 +148,40 @@ public final class DynamicLightCollector {
             }
         }
         return accumulator;
+    }
+
+    public int lightLevelAt(double worldX, double worldY, double worldZ) {
+        return accumulator.lightLevelAt(worldX, worldY, worldZ);
+    }
+
+    /**
+     * Vanilla block-light level ({@code 0..15}) contributed by an item held in hand. Block items use
+     * their state light emission; item-only profiles such as glowstone dust or blaze rods count as
+     * full-bright held emitters so the first-person item does not render black in a dark room.
+     */
+    public static int heldItemLightLevel(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return 0;
+        }
+        Item item = stack.getItem();
+        Integer cached = HELD_EMISSION_CACHE.get(item);
+        if (cached != null) {
+            return cached;
+        }
+        String itemId = String.valueOf(BuiltInRegistries.ITEM.getKey(item));
+        String blockId = itemId;
+        int lightEmission = 0;
+        boolean blockItem = item instanceof BlockItem;
+        if (blockItem) {
+            Block block = ((BlockItem) item).getBlock();
+            blockId = String.valueOf(BuiltInRegistries.BLOCK.getKey(block));
+            lightEmission = block.defaultBlockState().getLightEmission();
+        }
+        DynamicLightProfile profile = DynamicLightRules.itemProfile(
+                itemId, blockId, lightEmission, blockItem);
+        int level = profile != null ? 15 : 0;
+        HELD_EMISSION_CACHE.put(item, level);
+        return level;
     }
 
     private void offerItem(ClientLevel level, ItemStack stack, long sourceId,

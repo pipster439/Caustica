@@ -437,7 +437,7 @@ public final class VisualTestDriver {
         command(client, "item replace entity @s weapon.offhand with minecraft:glowstone");
         step(client, 30, () -> {
             CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
-            if (!client.gui.hud.isHidden()) {
+            if (client.gui.hud.isHidden()) {
                 client.gui.hud.toggle();
             }
         });
@@ -492,13 +492,21 @@ public final class VisualTestDriver {
         command(client, "item replace entity @s weapon.offhand with minecraft:air");
         step(client, 30, () -> {
             CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
-            if (!client.gui.hud.isHidden()) {
+            if (client.gui.hud.isHidden()) {
                 client.gui.hud.toggle();
             }
         });
         step(client, 40, () -> {
             logState(client, "mainhand-glowstone-near-wall");
             capture(client, "mainhand-glowstone-near-wall");
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(false));
+        step(client, 30, () -> {
+            logState(client, "mainhand-glowstone-near-wall-lights-off");
+            capture(client, "mainhand-glowstone-near-wall-lights-off");
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true));
+        step(client, 20, () -> {
         });
         command(client, "tp @s -222.4 121.0 -213.7 0 70");
         step(client, 40, () -> {

@@ -92,6 +92,10 @@ public final class RtDynamicLightBuffer {
         return active ? count : 0;
     }
 
+    public int lightLevelAt(double worldX, double worldY, double worldZ) {
+        return active ? collector.lightLevelAt(worldX, worldY, worldZ) : 0;
+    }
+
     public int capacity() {
         return CAPACITY;
     }

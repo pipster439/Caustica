@@ -144,6 +144,46 @@ public final class DynamicLightAccumulator {
         return count;
     }
 
+    /**
+     * Sample the retained point lights at a world-space position and return a vanilla-compatible block
+     * light level in {@code [0, 15]}. Used to drive screen-fixed first-person hand lighting from the
+     * same dynamic emitters that illuminate the ray-traced scene.
+     */
+    public int lightLevelAt(double worldX, double worldY, double worldZ) {
+        if (count <= 0 || !Double.isFinite(worldX) || !Double.isFinite(worldY)
+                || !Double.isFinite(worldZ)) {
+            return 0;
+        }
+        float best = 0.0f;
+        for (int i = 0; i < count; i++) {
+            double dx = (x[i] + originX) - worldX;
+            double dy = (y[i] + originY) - worldY;
+            double dz = (z[i] + originZ) - worldZ;
+            double distanceSquared = dx * dx + dy * dy + dz * dz;
+            float r = radius[i];
+            if (!(r > 0.0f) || distanceSquared >= (double) r * r) {
+                continue;
+            }
+            double distance = Math.sqrt(distanceSquared);
+            float t = (float) (distance / r);
+            float window = t <= 0.80f ? 1.0f : 1.0f - smoothstep(0.80f, 1.0f, t);
+            float luma = 0.27222872f * this.r[i] + 0.67408177f * this.g[i]
+                    + 0.05368952f * this.b[i];
+            float strength = Math.clamp(0.55f + 0.45f * (float) Math.sqrt(luma / 320.0f),
+                    0.55f, 1.0f);
+            float level = 15.0f * (1.0f - t) * window * strength;
+            if (level > best) {
+                best = level;
+            }
+        }
+        return Math.clamp(Math.round(best), 0, 15);
+    }
+
+    private static float smoothstep(float edge0, float edge1, float x) {
+        float t = Math.clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
     public int limit() {
         return limit;
     }
