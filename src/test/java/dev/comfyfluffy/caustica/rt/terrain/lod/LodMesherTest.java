@@ -10,25 +10,25 @@ final class LodMesherTest {
     private static final int ALBEDO = 0x336699;
 
     @Test
-    void flatTileMergesIntoOneTopRectangleAndEmitsEdgeSkirts() {
+    void flatTileMergesIntoOneTopRectangleWithoutOuterSkirts() {
         LodMesher.LodTileMesh mesh = LodMesher.build(
                 new LodTileKey(0, 0), 8, summaries(64, 0), null, 0, 0, Integer.MAX_VALUE);
 
         assertFalse(mesh.isEmpty());
-        assertEquals(66, mesh.triangleCount());
+        assertEquals(2, mesh.triangleCount());
         assertEquals(mesh.triangleCount() * 3, mesh.indices().length);
         assertEquals(mesh.triangleCount() * 8, mesh.primWords().length);
         assertEquals(0, mesh.baseX());
         assertEquals(0, mesh.baseZ());
         assertEquals(0, mesh.baseY());
         assertEquals(2, countPrims(mesh, 0.0f, 1.0f));
-        assertEquals(16, countPrims(mesh, 1.0f, 0.0f));
-        assertEquals(64, countHorizontalPrims(mesh));
+        assertEquals(0, countPrims(mesh, 1.0f, 0.0f));
+        assertEquals(0, countHorizontalPrims(mesh));
         assertEquals(0, countWaterPrims(mesh));
         assertEquals(0.0f, mesh.positions()[0], 1.0e-6f);
         assertEquals(64.0f, maxPosition(mesh, 0), 1.0e-6f);
         assertEquals(64.0f, maxPosition(mesh, 2), 1.0e-6f);
-        assertEquals(0.0f, minPosition(mesh, 1), 1.0e-6f);
+        assertEquals(64.0f, minPosition(mesh, 1), 1.0e-6f);
         assertEquals(64.0f, maxPosition(mesh, 1), 1.0e-6f);
     }
 
@@ -64,7 +64,7 @@ final class LodMesherTest {
     }
 
     @Test
-    void tileAndNearOwnedBoundarySkirtsReachWorldMinimumWithoutInset() {
+    void outerAndNearOwnedBoundariesEmitNoFullDepthSkirts() {
         int worldMinY = -64;
         LodMesher.LodTileMesh high = LodMesher.build(
                 new LodTileKey(0, 0), 8, summaries(96, 0),
@@ -75,18 +75,18 @@ final class LodMesherTest {
 
         assertEquals(worldMinY, high.baseY());
         assertEquals(worldMinY, low.baseY());
-        assertTrue(hasVertexAt(high, 64.0f, worldMinY),
-                "tile-edge skirt must reach worldMinY at the exact shared tile plane");
+        assertFalse(hasVertexAt(high, 64.0f, worldMinY),
+                "outer tile edge must not emit a full-depth skirt to worldMinY");
         assertFalse(hasVertexAt(high, 32.0f, worldMinY, 32.0f),
                 "near-owned boundary must not emit a full-depth skirt that occludes near terrain");
         assertFalse(hasVertexAt(high, 32.0f, worldMinY, 48.0f));
-        assertTrue(hasVertexAt(low, 64.0f, worldMinY),
-                "adjacent tile skirt must reach worldMinY at the exact shared tile plane");
+        assertFalse(hasVertexAt(low, 64.0f, worldMinY),
+                "outer tile edge must not emit a full-depth skirt to worldMinY");
         assertFalse(hasVertexInsetAtX(high, 64.0f));
         assertFalse(hasVertexInsetAtX(high, 32.0f));
         assertFalse(hasVertexInsetAtX(low, 64.0f));
-        assertEquals(worldMinY, minWorldY(high), 1.0e-5f);
-        assertEquals(worldMinY, minWorldY(low), 1.0e-5f);
+        assertEquals(96.0f, minWorldY(high), 1.0e-5f);
+        assertEquals(24.0f, minWorldY(low), 1.0e-5f);
     }
 
     @Test
@@ -160,7 +160,7 @@ final class LodMesherTest {
         assertTrue(hasVertexAt(mesh, 0.0f, 48.0f));
         assertTrue(hasVertexAt(mesh, 0.0f, 32.0f));
         assertEquals(48.0f - worldMinY, maxPosition(mesh, 1), 1.0e-5f);
-        assertEquals(0.0f, minPosition(mesh, 1), 1.0e-5f);
+        assertEquals(32.0f - worldMinY, minPosition(mesh, 1), 1.0e-5f);
 
         int solidHorizontalPrims = 0;
         for (int prim = 0; prim < mesh.primWords().length; prim += 8) {
@@ -178,7 +178,7 @@ final class LodMesherTest {
     }
 
     @Test
-    void missingSummaryBoundarySkirtReachesWorldMinimumWithoutInset() {
+    void missingSummaryLeavesOpenEdgeWithoutFullDepthSkirt() {
         int worldMinY = -64;
         LodChunkSummary[] tileSummaries = summaries(96, 0);
         tileSummaries[0] = null;
@@ -188,10 +188,10 @@ final class LodMesherTest {
 
         assertFalse(mesh.isEmpty());
         assertEquals(worldMinY, mesh.baseY());
-        assertTrue(hasVertexAt(mesh, 16.0f, worldMinY, 16.0f),
-                "missing-summary boundary skirt must reach worldMinY at the exact cell plane");
+        assertFalse(hasVertexAt(mesh, 16.0f, worldMinY, 16.0f),
+                "missing-summary boundary must not skirt to worldMinY");
         assertFalse(hasVertexInsetAtX(mesh, 16.0f));
-        assertEquals(worldMinY, minWorldY(mesh), 1.0e-5f);
+        assertEquals(96.0f, minWorldY(mesh), 1.0e-5f);
     }
 
     @Test
@@ -224,7 +224,7 @@ final class LodMesherTest {
         LodMesher.LodTileMesh nearOnly = LodMesher.build(
                 new LodTileKey(0, 0), 8, summaries(64, 0), null, 0, 0, 0);
         assertFalse(nearOnly.isEmpty());
-        assertEquals(18, nearOnly.triangleCount());
+        assertEquals(2, nearOnly.triangleCount());
 
         LodChunkSummary[] cliffSummaries = summaries(64, 0);
         cliffSummaries[0] = summary(0, 0, 32, 0);

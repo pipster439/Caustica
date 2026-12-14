@@ -359,18 +359,18 @@ public final class LodMesher {
                                 bottom = Math.max(ownWaterBottom, neighborTop);
                             } else {
                                 float neighborSolid = solidHeight(neighbor, heights, waterTops, floorHeights);
-                                if (Float.isNaN(neighborSolid) || neighborSolid >= top - EPSILON) {
-                                    if (Float.isNaN(neighborSolid)) {
-                                        bottom = baseY;
-                                    } else {
-                                        continue;
-                                    }
-                                } else {
-                                    bottom = Math.max(baseY, neighborSolid);
+                                if (Float.isNaN(neighborSolid)) {
+                                    continue;
                                 }
+                                if (neighborSolid >= top - EPSILON) {
+                                    continue;
+                                }
+                                bottom = Math.max(baseY, neighborSolid);
                             }
                         } else {
-                            bottom = ownWater ? ownWaterBottom : baseY;
+                            // Missing neighbour data (unloaded or partial tile) must not become a
+                            // full-depth wall down to the world floor.
+                            continue;
                         }
                         if (top - bottom < EPSILON) {
                             continue;
@@ -399,11 +399,8 @@ public final class LodMesher {
         int alongStart = (direction < 2) ? gz * stride : gx * stride;
         int alongEnd = alongStart + stride;
         if (neighborStride <= 0 || boundary.halo() == null) {
-            float bottom = ownWater ? ownWaterBottom : baseY;
-            if (top - bottom >= EPSILON) {
-                emitSideSegment(mesh, direction, top, bottom, baseY, x0, x1, z0, z1,
-                        alongStart, alongEnd, albedo, roughnessQ, flags);
-            }
+            // Outer tile/max-distance boundary: leave the top surface open instead of dropping a
+            // full-height skirt to the world floor, which reads as a separate floating chunk.
             return;
         }
         int segment = alongStart;
@@ -419,7 +416,8 @@ public final class LodMesher {
             }
             float bottom;
             if (sample.kind == ABSENT) {
-                bottom = ownWater ? ownWaterBottom : baseY;
+                segment = segmentEnd;
+                continue;
             } else if (ownWater) {
                 if (sample.mainTop >= top - EPSILON) {
                     segment = segmentEnd;
@@ -429,7 +427,8 @@ public final class LodMesher {
             } else {
                 float neighborSolid = sample.solidTop;
                 if (Float.isNaN(neighborSolid)) {
-                    bottom = baseY;
+                    segment = segmentEnd;
+                    continue;
                 } else if (neighborSolid >= top - EPSILON) {
                     segment = segmentEnd;
                     continue;
@@ -475,11 +474,6 @@ public final class LodMesher {
                     if (outside) {
                         int neighborStride = boundary.stride(direction);
                         if (neighborStride <= 0 || boundary.halo() == null) {
-                            if (top - baseY >= EPSILON) {
-                                emitSideSegment(mesh, direction, top, baseY, baseY, x0, x1, z0, z1,
-                                        alongStart, alongEnd, floorAlbedos[cell],
-                                        floorRoughness[cell], 0);
-                            }
                             continue;
                         }
                         int segment = alongStart;
@@ -489,14 +483,12 @@ public final class LodMesher {
                             NeighborSample sample = sampleBoundary(direction, neighborStride,
                                     neighborCellStart, tile, originX, originZ, tileChunkX, tileChunkZ,
                                     boundary, ownership, playerChunkX, playerChunkZ, maxChunkDistance);
-                            if (sample.kind == NEAR_OWNED) {
+                            if (sample.kind == NEAR_OWNED || sample.kind == ABSENT) {
                                 segment = segmentEnd;
                                 continue;
                             }
                             float bottom;
-                            if (sample.kind == ABSENT) {
-                                bottom = baseY;
-                            } else if (sample.waterTop) {
+                            if (sample.waterTop) {
                                 bottom = sample.floorKnown ? Math.max(baseY, sample.floorHeight) : baseY;
                             } else {
                                 bottom = Math.max(baseY, sample.mainTop);
@@ -530,7 +522,9 @@ public final class LodMesher {
                         } else if (states[neighbor] == NEAR_OWNED) {
                             continue;
                         } else {
-                            bottom = baseY;
+                            // Missing neighbour data: leave the seabed edge open instead of a
+                            // full-depth wall down to the world floor.
+                            continue;
                         }
                         if (top - bottom < EPSILON) {
                             continue;
