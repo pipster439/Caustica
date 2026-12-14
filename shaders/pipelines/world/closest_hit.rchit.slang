@@ -8,6 +8,7 @@
 // load we actually want. The cold WorldPush struct is dereferenced only for the breaking overlay.
 import world_common;
 import math;
+import rng;
 import bindings;
 import rain;
 

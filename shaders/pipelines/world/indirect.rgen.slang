@@ -21,6 +21,7 @@
 import world_common;
 import world_core;
 import math;
+import rng;
 import medium;
 import segment;
 import water;
@@ -246,10 +247,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
     // RIS emitter NEE: direct lighting from block emitters is active when lights are published and the
     // candidate count is non-zero. Otherwise emitters contribute only when a path hits them.
     bool risOn = worldPush.risCandidates > 0u && worldPush.lightCount > 0u && pc.lightBufAddr != 0;
-    // Independent light-proposal RNG. Screen-space coherent selection is intentionally deferred until
-    // there is a real presampled RIS tile buffer; direct sharing made tile-shaped lighting noise visible.
-    // Measured: making a 16x16 tile share this seed recovers at most 1.3ms, so a future pool should share
-    // the POOL rather than the seed — the win is in removing dependent loads, not in coherence.
+    // Independent light-proposal RNG for the per-pixel fallback path. The presampled tile pool
+    // shares the proposal pool across a tile rather than the seed, so each pixel still resamples
+    // from the pool with its own permutation and its own emitter-rectangle samples.
     uint proposalSeed = pix.x * 1973u + pix.y * 9277u + 26699u
             ^ worldPush.frameIndex * 2654435761u ^ sampleIndex * 2246822519u;
     proposalSeed = pcg(proposalSeed);
@@ -609,7 +609,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             if (risOn) {
                 float3 v = -rd;
                 Reservoir r = risInitial(hitPos, n, v, rd, albedo, float3(0.0, 0.0, 0.0), 1.0,
-                                         true, 0.0, seed, proposalSeed);
+                                         true, 0.0, pix, dimensions, seed, proposalSeed);
                 L += throughput * shadeReservoir(r, hitPos, n, v, rd, albedo, float3(0.0, 0.0, 0.0), 1.0,
                                                  true, 0.0);
             }
@@ -785,7 +785,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 restirWritten = true;
             } else if (!(restirActive() && bounce == 0 && hitDepth == 0)) {
                 Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
-                                         seed, proposalSeed);
+                                         pix, dimensions, seed, proposalSeed);
                 L += throughput * shadeReservoir(r, hitPos, n, v, rd, diffAlb, F0, rough, false,
                                                  activeSss);
             }

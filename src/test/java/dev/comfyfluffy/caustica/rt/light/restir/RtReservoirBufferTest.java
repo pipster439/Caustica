@@ -37,18 +37,22 @@ final class RtReservoirBufferTest {
 
     @Test
     void packedConfigMatchesShaderBitLayoutAndClampsInvalidQuality() {
-        int disabledReset = RtReservoirBuffer.packConfig(false, RtReservoirBuffer.QUALITY_HIGH, true);
+        int disabledReset = RtReservoirBuffer.packConfig(false, RtReservoirBuffer.QUALITY_HIGH, true, false);
         assertEquals(RtReservoirBuffer.CONFIG_RESET | (2 << RtReservoirBuffer.CONFIG_QUALITY_SHIFT),
                 disabledReset);
         assertFalse((disabledReset & RtReservoirBuffer.CONFIG_ENABLED) != 0);
+        assertFalse((disabledReset & RtReservoirBuffer.CONFIG_TILE_POOL) != 0);
 
-        int enabled = RtReservoirBuffer.packConfig(true, -5, false);
+        int enabled = RtReservoirBuffer.packConfig(true, -5, false, true);
         assertTrue((enabled & RtReservoirBuffer.CONFIG_ENABLED) != 0);
         assertEquals(0, (enabled >> RtReservoirBuffer.CONFIG_QUALITY_SHIFT) & 3);
+        assertTrue((enabled & RtReservoirBuffer.CONFIG_TILE_POOL) != 0);
+        assertEquals(1 << 4, RtReservoirBuffer.CONFIG_TILE_POOL);
 
-        int high = RtReservoirBuffer.packConfig(true, 99, false);
+        int high = RtReservoirBuffer.packConfig(true, 99, false, false);
         assertEquals(2, (high >> RtReservoirBuffer.CONFIG_QUALITY_SHIFT) & 3);
         assertEquals(0, high & RtReservoirBuffer.CONFIG_RESET);
+        assertEquals(0, high & RtReservoirBuffer.CONFIG_TILE_POOL);
     }
 
     @Test

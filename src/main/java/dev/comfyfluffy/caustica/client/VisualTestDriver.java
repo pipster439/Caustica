@@ -109,6 +109,7 @@ public final class VisualTestDriver {
             case "lod-cache" -> buildLodCache(client);
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
+            case "restir-pool" -> buildRestirPool(client);
             case "snow" -> buildSnow(client);
             case "cloud-motion" -> buildCloudMotion(client);
             case "fog-tail" -> buildFogTail(client);
@@ -1059,6 +1060,55 @@ public final class VisualTestDriver {
         });
     }
 
+    private static void buildRestirPool(Minecraft client) {
+        command(client, "gamemode creative");
+        command(client, "gamerule advance_time false");
+        command(client, "time set midnight");
+        command(client, "weather clear");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "forceload add -16 -16 16 16");
+        // Enclosed dark room with several emitters and a smooth diffuse floor so RIS sampling noise
+        // and the tile-pool resampling pattern are visible.
+        command(client, "fill -12 119 -12 12 127 12 stone");
+        command(client, "fill -11 120 -11 11 126 11 air");
+        command(client, "fill -8 120 -8 8 120 8 smooth_quartz");
+        command(client, "setblock -6 124 -6 minecraft:glowstone");
+        command(client, "setblock 6 124 4 minecraft:glowstone");
+        command(client, "setblock 0 126 6 minecraft:shroomlight");
+        command(client, "setblock -7 122 5 minecraft:torch");
+        command(client, "setblock 7 122 -5 minecraft:torch");
+        command(client, "tp @s 0.5 121.0 8.5 180 8");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(8);
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.set(false);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 120, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "ris-pool-off");
+        step(client, 1, () -> CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.set(true));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "ris-pool-on");
+        step(client, 1, () -> CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(16));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "ris-pool-on-m16");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(8);
+            CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.set(true);
+        });
+    }
+
     private static void freezeExposure(Minecraft client) {
         if ("accept".equals(SCENARIO)) {
             return;
@@ -1199,6 +1249,13 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.get(),
                 CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.get(),
                 CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.get());
+        CausticaMod.LOGGER.info(
+                "visual test {}: risCandidates={} restirEnabled={} restirQuality={} restirTilePool={}",
+                label,
+                CausticaConfig.Rt.Lights.RIS_CANDIDATES.get(),
+                CausticaConfig.Rt.Lights.RESTIR_ENABLED.get(),
+                CausticaConfig.Rt.Lights.RESTIR_QUALITY.get(),
+                CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.get());
     }
 
     private static void finish(Minecraft client) {

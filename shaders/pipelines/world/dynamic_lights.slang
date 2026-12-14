@@ -7,6 +7,7 @@ import world_common;
 import world_core;
 import bindings;
 import math;
+import rng;
 import trace;
 
 public static const uint DYNAMIC_LIGHT_ACTIVE = 1u;

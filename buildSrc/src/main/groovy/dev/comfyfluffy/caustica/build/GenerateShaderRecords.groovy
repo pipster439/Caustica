@@ -237,6 +237,7 @@ abstract class GenerateShaderRecords extends DefaultTask {
             ["bloomPushProbe", "BloomPush", "BloomPushData"],
             ["pushAddrLayoutProbe", "PushAddr", "PushAddrData"],
             ["rainPushProbe", "RainPush", "RainPushData"],
+            ["risPoolPushProbe", "RisPoolPush", "RisPoolPushData"],
     ]
 
     // NOT private: Gradle decorates this abstract task with a generated subclass, and Groovy's

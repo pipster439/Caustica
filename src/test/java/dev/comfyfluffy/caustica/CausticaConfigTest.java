@@ -210,6 +210,8 @@ final class CausticaConfigTest {
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.restir.quality")));
         assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.restir.tile-pool")));
+        assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("overlay.block-outline.enabled")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("diagnostics.heavy-crash-diagnostics")));
@@ -347,6 +349,32 @@ final class CausticaConfigTest {
             emissive.set(previousEmissive);
             sideMaterials.set(previousSideMaterials);
             slopeNormals.set(previousSlopeNormals);
+        }
+    }
+
+    @Test
+    void risCandidatesClampToPoolSizeAndTilePoolDefaultsOn() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.IntSetting candidates = CausticaConfig.Rt.Lights.RIS_CANDIDATES;
+        CausticaConfig.BooleanSetting tilePool = CausticaConfig.Rt.Lights.RESTIR_TILE_POOL;
+        assertEquals(8, candidates.defaultValue());
+        assertEquals(true, tilePool.defaultValue());
+        int previousCandidates = candidates.value();
+        boolean previousPool = tilePool.value();
+        try {
+            candidates.set(100);
+            assertEquals(32, candidates.value());
+            candidates.set(-5);
+            assertEquals(0, candidates.value());
+            candidates.set(24);
+            assertEquals(24, candidates.value());
+            tilePool.set(false);
+            assertEquals(false, tilePool.value());
+            tilePool.set(true);
+            assertEquals(true, tilePool.value());
+        } finally {
+            candidates.set(previousCandidates);
+            tilePool.set(previousPool);
         }
     }
 

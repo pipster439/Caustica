@@ -53,6 +53,8 @@ abstract class GenerateRtBindings extends DefaultTask {
                     MULTISCATTER_SAMPLER: "multiScatterLut"]],
             [prefix: "PRESENT", source: "pipelines/hdr_composite/main.comp.slang", resources: [
                     OUTPUT: "outputImage", SOURCE: "sourceImage"]],
+            [prefix: "RIS_POOL", source: "pipelines/ris_pool/main.comp.slang", resources: [
+                    DEPTH: "gDepth"]],
             [prefix: "OVERLAY_IMAGE", source: "pipelines/overlay_composite/glow.frag.slang", resources: [VALUE: "sourceImage"]],
             [prefix: "OVERLAY_SAMPLER", source: "pipelines/name_tag/fragment.frag.slang", resources: [VALUE: "fontAtlas"]],
             [prefix: "OVERLAY_TLAS", source: "pipelines/block_outline/fragment.frag.slang", resources: [VALUE: "tlas"]]

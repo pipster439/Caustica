@@ -92,7 +92,7 @@ public final class CausticaConfig {
             Rt.Terrain.LOD_SLOPE_NORMALS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.HELD_ITEM_LIGHTING,
             Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
-            Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY,
+            Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY, Rt.Lights.RESTIR_TILE_POOL,
             Rt.Materials.TAIL_MIPS, Rt.Materials.PARALLAX_ENABLED,
             Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
             Rt.Materials.DIELECTRIC_EMISSION,
@@ -1135,14 +1135,18 @@ public final class CausticaConfig {
 
         /** RIS block-emitter lights. {@code ris-candidates = 0} disables everything. */
         public static final class Lights {
+            /** Upper bound mirrors {@code RtRisPool.POOL_SIZE}: the tile candidate pool holds 32 entries. */
             public static final IntSetting RIS_CANDIDATES =
-                    intAtLeast("caustica.rt.risCandidates", "lights.ris-candidates", 8, 0);
+                    clampedInt("caustica.rt.risCandidates", "lights.ris-candidates", 8, 0, 32);
             /** Temporal + spatial reservoir reuse for primary-hit emitter direct lighting. */
             public static final BooleanSetting RESTIR_ENABLED =
                     bool("caustica.rt.restir.enabled", "lights.restir.enabled", true);
             /** 0 = Low (4 taps), 1 = Medium (8 taps, radius 1), 2 = High (8 taps, radius 2). */
             public static final IntSetting RESTIR_QUALITY =
                     intChoice("caustica.rt.restir.quality", "lights.restir.quality", 1, List.of(0, 1, 2));
+            /** Presample a shared candidate pool per screen tile instead of per-pixel grid walks. */
+            public static final BooleanSetting RESTIR_TILE_POOL =
+                    bool("caustica.rt.restir.tilePool", "lights.restir.tile-pool", true);
             public static final BooleanSetting DYNAMIC_LIGHTS =
                     bool("caustica.rt.dynamicLights", "lights.dynamic.enabled", true);
             /** Light the screen-fixed first-person held item from its emission and nearby dynamic lights. */

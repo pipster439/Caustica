@@ -11,6 +11,7 @@ import dev.comfyfluffy.caustica.CausticaConfig;
 import dev.comfyfluffy.caustica.CausticaMod;
 import dev.comfyfluffy.caustica.client.CausticaJitter;
 import dev.comfyfluffy.caustica.mixin.CommandEncoderAccessor;
+import dev.comfyfluffy.caustica.rt.gen.RisPoolPushData;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushConstantsData;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.BreakEntry;
@@ -20,6 +21,7 @@ import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float4;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Int4;
 import dev.comfyfluffy.caustica.rt.light.dynamic.RtDynamicLightBuffer;
 import dev.comfyfluffy.caustica.rt.light.restir.RtReservoirBuffer;
+import dev.comfyfluffy.caustica.rt.light.restir.RtRisPool;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -69,6 +71,7 @@ import dev.comfyfluffy.caustica.rt.pipeline.RtDlssRr;
 import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
 import dev.comfyfluffy.caustica.rt.pipeline.RtHdrCompositePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRainPipeline;
+import dev.comfyfluffy.caustica.rt.pipeline.RtRisPoolPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtSdrPresentPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
@@ -130,6 +133,11 @@ public final class RtComposite {
 
     private static boolean restirRequested() {
         return CausticaConfig.Rt.Lights.RESTIR_ENABLED.value()
+                && CausticaConfig.Rt.Lights.RIS_CANDIDATES.value() > 0;
+    }
+
+    private static boolean risPoolRequested() {
+        return CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.value()
                 && CausticaConfig.Rt.Lights.RIS_CANDIDATES.value() > 0;
     }
 
@@ -288,6 +296,7 @@ public final class RtComposite {
     // linear blit of `output` fills it when RR is off/unavailable (the no-RR reference / fallback).
     private RtImage rrOutput;
     private RtRainPipeline rainPipeline;
+    private RtRisPoolPipeline risPoolPipeline;
     // The rain output is single-buffered. The rain dispatch and every downstream read are recorded
     // into the same frame command buffer, and encoder.execute() defers that buffer into the
     // graphics-queue submission. The next frame is submitted later on the same queue, after this
@@ -297,6 +306,7 @@ public final class RtComposite {
     private final RtExposure exposure = new RtExposure();
     private final RtDynamicLightBuffer dynamicLights = new RtDynamicLightBuffer();
     private final RtReservoirBuffer reservoirs = new RtReservoirBuffer();
+    private final RtRisPool risPool = new RtRisPool();
 
     // Trace + guide buffers run at render res; composite (display-mapping) runs at display res.
     private int displayW = -1;
@@ -698,6 +708,9 @@ public final class RtComposite {
             if (rainPipeline == null) {
                 rainPipeline = RtRainPipeline.create(ctx);
             }
+            if (risPoolPipeline == null) {
+                risPoolPipeline = RtRisPoolPipeline.create(ctx);
+            }
             if (depthCopyPipeline == null) {
                 depthCopyPipeline = RtDepthCopyPipeline.create(ctx);
             }
@@ -751,6 +764,8 @@ public final class RtComposite {
             }
             ensureOutput(ctx, width, height);
             reservoirs.ensure(ctx, renderW, renderH, restirRequested());
+            risPool.ensure(ctx, renderW, renderH, risPoolRequested());
+            risPoolPipeline.setDepthImage(gDepth.view);
             rainPipeline.ensureResources(ctx, width, height);
             // Both calls above invalidate the rain bindings when they replace a sampled image;
             // otherwise setImages is a no-op and leaves the descriptor set untouched.
@@ -1091,6 +1106,9 @@ public final class RtComposite {
             // rrOutput/gDepth/gNormal are rain descriptor inputs. Their replacement can reuse the
             // old Vulkan handles, so invalidate explicitly instead of relying on handle equality.
             rainPipeline.invalidateImageBindings();
+        }
+        if (risPoolPipeline != null) {
+            risPoolPipeline.setDepthImage(gDepth.view);
         }
         exposure.ensureResources(ctx);
 
@@ -1574,9 +1592,12 @@ public final class RtComposite {
             // WorldPush at all, and the RIS light buffers are read from world.rgen's hot inner loop, so
             // none of them should cost an extra BDA dereference to find.
             RtReservoirBuffer.Frame reservoirFrame = reservoirs.beginFrame(graphicsUse);
+            RtRisPool.Frame risPoolFrame = risPool.beginFrame(graphicsUse);
+            boolean risPoolOn = risPoolRequested() && risPoolFrame.address() != 0L
+                    && terrain.lightCount() > 0 && terrain.lightBufferAddress() != 0L;
             boolean restirOn = restirRequested() && reservoirFrame.currentAddress() != 0L;
             int restirConfig = RtReservoirBuffer.packConfig(restirOn,
-                    CausticaConfig.Rt.Lights.RESTIR_QUALITY.value(), reservoirFrame.resetHistory());
+                    CausticaConfig.Rt.Lights.RESTIR_QUALITY.value(), reservoirFrame.resetHistory(), risPoolOn);
             ByteBuffer pushConstants = stack.malloc(WorldPushConstantsData.BYTE_SIZE);
             new WorldPushConstantsData(pushBuf.deviceAddress, terrain.tableAddress(), fe.geomTableAddr(),
                     RtMaterialRegistry.INSTANCE.tableAddress(),
@@ -1587,7 +1608,7 @@ public final class RtComposite {
                     terrain.lodTableAddress(),
                     restirOn ? reservoirFrame.previousAddress() : 0L,
                     restirOn ? reservoirFrame.currentAddress() : 0L,
-                    restirConfig).write(pushConstants);
+                    restirConfig, risPoolOn ? risPoolFrame.address() : 0L).write(pushConstants);
             // Sky LUTs, from the same WorldPush slot the trace is about to read: the sky the LUT holds and
             // the sky the frame shades are built from one set of angles, not two. Recorded here (after the
             // push flush, before the trace) so the miss shader's very first fetch sees this frame's dome.
@@ -1601,6 +1622,17 @@ public final class RtComposite {
                 active.trace(cmd, renderW, renderH, pushConstants, 0);
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // continuation/guide writes visible to pass B
+            if (risPoolOn) {
+                try (RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.risPool")) {
+                    risPoolPipeline.dispatch(cmd,
+                            new RisPoolPushData(pushBuf.deviceAddress, terrain.lightBufferAddress(),
+                                    terrain.lightAliasBufferAddress(), terrain.lightLocalAliasBufferAddress(),
+                                    terrain.lightGridCellBufferAddress(), terrain.lightGridSpanBufferAddress(),
+                                    risPoolFrame.address(), renderW, renderH, RtRisPool.TILE_SIZE,
+                                    RtRisPool.POOL_SIZE),
+                            RtRisPool.tilesX(renderW), RtRisPool.tilesY(renderH));
+                }
+            }
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world indirect trace");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.traceIndirect")) {
                 active.trace(cmd, renderW, renderH, pushConstants, 1);
@@ -1980,6 +2012,7 @@ public final class RtComposite {
         destroyGuideImages();
         dynamicLights.destroy();
         reservoirs.destroy();
+        risPool.destroy();
         rainHeightmap.destroy();
         exposure.destroy();
         if (displayPipeline != null) {
@@ -1993,6 +2026,10 @@ public final class RtComposite {
         if (rainPipeline != null) {
             rainPipeline.destroy();
             rainPipeline = null;
+        }
+        if (risPoolPipeline != null) {
+            risPoolPipeline.destroy();
+            risPoolPipeline = null;
         }
         if (depthCopyPipeline != null) {
             depthCopyPipeline.destroy();

@@ -7,6 +7,8 @@ import world_common;
 import world_core;
 import bindings;
 import math;
+import rng;
+import light_sampling;
 import trace;
 import dynamic_lights;
 
@@ -56,6 +58,10 @@ public static const uint RESTIR_RECORD_VALID = 1u;
 public static const uint RESTIR_CONFIG_ENABLED = 1u;
 public static const uint RESTIR_CONFIG_QUALITY_SHIFT = 1u;
 public static const uint RESTIR_CONFIG_RESET = 1u << 3u;
+public static const uint RESTIR_CONFIG_TILE_POOL = 1u << 4u;
+// Tile candidate pool geometry, mirrored by RtRisPool.
+public static const uint RIS_TILE_SIZE = 16u;
+public static const uint RIS_POOL_SIZE = 32u;
 // Spatial/temporal reuse is disabled across teleports and large camera cuts; reprojection
 // validation rejects ordinary motion that leaves the view cone.
 public static const float RESTIR_MAX_CAMERA_JUMP = 16.0;
@@ -308,152 +314,74 @@ public float3 evalSampleContrib(float3 sp, float3 lnrm, float3 le, float area, f
     return contrib;
 }
 
-// Select one light from the emitted-power distribution in O(1).
-public void selectGlobalLight(inout uint proposalSeed, out uint lightIndex) {
-    float aliasSample = rndf(proposalSeed) * float(worldPush.lightCount);
-    uint column = min(uint(aliasSample), worldPush.lightCount - 1u);
-    if (pc.lightAliasAddr != 0) {
-        LightAlias a = ConstPtr<LightAlias>(pc.lightAliasAddr)[column];
-        bool self = aliasSample - float(column) < a.accept;
-        lightIndex = self ? column : a.aliasIndex;
-    } else {
-        lightIndex = column;
-    }
-}
-
-public bool findLightGridCell(float3 p, out LightGridCell cell, out int3 cellCoord) {
-    cell.spanOffset = 0u;
-    cell.spanCount = 0u;
-    cell.invWeightSum = 0.0;
-    cellCoord = int3(0, 0, 0);
-    if (pc.lightGridCellAddr == 0 || pc.lightGridSpanAddr == 0) return false;
-    int3 coord = int3(floor((p - worldPush.lightGridOrigin.xyz) / worldPush.lightGridOrigin.w));
-    if (coord.x < 0 || coord.y < 0 || coord.z < 0
-            || coord.x >= worldPush.lightGridDims.x
-            || coord.y >= worldPush.lightGridDims.y
-            || coord.z >= worldPush.lightGridDims.z) return false;
-    uint linear = (uint(coord.z) * uint(worldPush.lightGridDims.y) + uint(coord.y))
-            * uint(worldPush.lightGridDims.x) + uint(coord.x);
-    cell = ConstPtr<LightGridCell>(pc.lightGridCellAddr)[linear];
-    cellCoord = coord;
-    return cell.spanCount > 0u;
-}
-
-public void selectSectionLight(uint firstLight, uint lightCount, inout uint proposalSeed,
-                        out uint lightIndex) {
-    float aliasSample = rndf(proposalSeed) * float(lightCount);
-    uint column = min(uint(aliasSample), lightCount - 1u);
-    LightAlias alias = ConstPtr<LightAlias>(pc.lightLocalAliasAddr)[firstLight + column];
-    bool self = aliasSample - float(column) < alias.accept;
-    uint localIndex = self ? column : alias.aliasIndex;
-    lightIndex = firstLight + localIndex;
-}
-
-public float unpackUnsignedFloat(uint bits, uint mantissaBits) {
-    uint mantissaMask = (1u << mantissaBits) - 1u;
-    uint mantissa = bits & mantissaMask;
-    uint exponent = (bits >> mantissaBits) & 31u;
-    if (exponent == 0u) {
-        return float(mantissa) * exp2(float(1 - 15 - int(mantissaBits)));
-    }
-    return (1.0 + float(mantissa) / float(1u << mantissaBits))
-            * exp2(float(int(exponent) - 15));
-}
-
-public float3 lightRadiance(Light light) {
-    uint packed = light.le;
-    return float3(unpackUnsignedFloat(packed & 0x7ffu, 6u),
-            unpackUnsignedFloat((packed >> 11u) & 0x7ffu, 6u),
-            unpackUnsignedFloat((packed >> 22u) & 0x3ffu, 5u));
-}
-
-public int3 lightSectionCoord(Light light) {
-    uint packed = light.section;
-    return int3(int(packed & 0x3ffu), int((packed >> 10u) & 0x3ffu),
-            int((packed >> 20u) & 0x3ffu));
-}
-
-// The half axes share three lanes two-at-a-time; see the Light record in world_common.
-public float3 lightHalfU(Light light) {
-    return float3(unpackHalf2(light.halfUxy), unpackHalf2(light.halfUzVx).x);
-}
-
-public float3 lightHalfV(Light light) {
-    return float3(unpackHalf2(light.halfUzVx).y, unpackHalf2(light.halfVyz));
-}
-
-// U x V drives both the emitter normal and the rectangle area, so it is computed once and shared.
-public float3 lightCrossUV(Light light) {
-    return cross(lightHalfU(light), lightHalfV(light));
-}
-
-// The rect spans 2U x 2V, so its area is 4|U x V|.
-public float lightArea(Light light) {
-    return 4.0 * length(lightCrossUV(light));
-}
-
-public float3 lightGeometricNormal(Light light) {
-    float3 normal = normalize(lightCrossUV(light));
-    return (light.section & 0x40000000u) != 0u ? -normal : normal;
-}
-
-public float proposalPdf(Light light, float3 le, LightGridCell cell, int3 cellCoord,
-                  float localProbability) {
-    float power = max(0.0, lightArea(light) * luminance(le));
-    float globalPdf = pc.lightAliasAddr != 0
-            ? power * worldPush.lightRebase.w : 1.0 / float(worldPush.lightCount);
-    float localPdf = 0.0;
-    if (localProbability > 0.0 && power > 0.0) {
-        int3 delta = lightSectionCoord(light) - cellCoord;
-        if (all(abs(delta) <= int3(2, 2, 2))) {
-            float3 deltaF = float3(delta);
-            localPdf = power * cell.invWeightSum / max(1.0, dot(deltaF, deltaF));
-        }
-    }
-    return localProbability * localPdf + (1.0 - localProbability) * globalPdf;
-}
-
-public void selectLightGridSpanLight(LightGridCell cell, inout uint proposalSeed,
-                              out uint lightIndex) {
-    ConstPtr<LightGridSpan> spans = ConstPtr<LightGridSpan>(pc.lightGridSpanAddr);
-    float aliasSample = rndf(proposalSeed) * float(cell.spanCount);
-    uint column = min(uint(aliasSample), cell.spanCount - 1u);
-    LightGridSpan span = spans[cell.spanOffset + column];
-    bool self = aliasSample - float(column) < span.accept;
-    uint firstLight = self ? span.firstLight : span.aliasFirstLight;
-    uint lightCount = self ? (span.packedLightCounts & 0xffffu)
-            : (span.packedLightCounts >> 16u);
-    selectSectionLight(firstLight, lightCount, proposalSeed, lightIndex);
-}
-
-// Sample the exact mixture q = alpha*qCell + (1-alpha)*qGlobal. qCell first selects a nearby section
-// by emitted power and section distance, then its section-local power alias. Every light in
-// the neighborhood is represented without a fixed cap; qGlobal gives distant lights full support.
-// Alias spans make weighted local selection O(1). The mixture PDF is reconstructed after the single
-// Light48 load: section power cancels with the section-local light PDF.
-public void selectLightGridLight(LightGridCell cell, bool useLocal, inout uint proposalSeed,
-                          out uint lightIndex) {
-    if (useLocal) {
-        selectLightGridSpanLight(cell, proposalSeed, lightIndex);
-    } else {
-        selectGlobalLight(proposalSeed, lightIndex);
-    }
-}
-
-// ---- RIS cost profile. Temporary probes pinned the candidate walk out of the shader to bound what
-// memory-side RIS work could ever be worth. Against an
-// 18.0ms frame at M=8, removing every dependent load (span -> alias -> record) and all lane divergence
-// saved 5.9ms — a third of the frame. Split by vertex that was ~4.3ms at secondary vertices against
-// ~1.1ms at the primary hit, and forcing coherent selection recovered at most 1.3ms of it. So the cost
-// was chasing depth, not divergence, and it lived at secondary vertices. A presampled candidate pool
-// would attack the same 5.9ms structurally, but see the note on
-// proposalSeed in tracePath for why it should share the pool rather than the seed.
+// ---- RIS cost profile. The per-pixel fallback walks the light grid per candidate (span ->
+// section alias -> light record). The presampled tile candidate pool removes that dependent load
+// chain from the per-pixel loop by evaluating the same proposal distribution once per tile.
 
 // Initial RIS over M power-weighted candidates -> one resampled sample, no shadow ray yet. The chosen
 // sample's W = wSum / (M * p-hat); M counts every candidate, including zero-weight ones.
+//
+// When the tile candidate pool is published (RESTIR_CONFIG_TILE_POOL and pc.risPoolAddr), candidates
+// are loaded from the presampled tile pool. Each pool slot is a stratified draw from the tile's
+// local/global mixture proposal q and carries its exact q(light), so sampling distinct slots with a
+// per-pixel permutation keeps the RIS estimator unbiased without per-pixel grid traversal.
 public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
-                     float rough, bool twoSided, float sss, inout uint seed, inout uint proposalSeed) {
+                     float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
+                     inout uint seed, inout uint proposalSeed) {
     Reservoir r = resEmpty();
+    uint candidateCount = min(worldPush.risCandidates, RIS_POOL_SIZE);
+    r.M = float(candidateCount);
+    if (candidateCount == 0u || worldPush.lightCount == 0u || pc.lightBufAddr == 0) {
+        return r;
+    }
+    LightSampleEnv env = makeLightSampleEnv(pc, worldPush);
+    bool usePool = (pc.restirConfig & RESTIR_CONFIG_TILE_POOL) != 0u && pc.risPoolAddr != 0;
+    if (usePool) {
+        uint tilesX = (dimensions.x - 1u) / RIS_TILE_SIZE + 1u;
+        uint2 tile = pixelCoord / RIS_TILE_SIZE;
+        uint poolBase = (tile.y * tilesX + tile.x) * RIS_POOL_SIZE;
+        uint slotSeed = pixelCoord.x * 1973u + pixelCoord.y * 9277u + 26699u
+                ^ worldPush.frameIndex * 2654435761u ^ 0x9e3779b9u;
+        slotSeed = pcg(slotSeed);
+        uint start = slotSeed & (RIS_POOL_SIZE - 1u);
+        // Odd stride is coprime with the power-of-two pool size, so candidates walk distinct slots.
+        uint stride = ((slotSeed >> 5u) | 1u) & (RIS_POOL_SIZE - 1u);
+        for (uint c = 0u; c < candidateCount; c++) {
+            uint slot = (start + c * stride) & (RIS_POOL_SIZE - 1u);
+            RisPoolEntry entry = ConstPtr<RisPoolEntry>(pc.risPoolAddr)[poolBase + slot];
+            if (!(entry.proposalPdf > 0.0) || !isfinite(entry.proposalPdf)) {
+                continue;
+            }
+            uint li = min(entry.lightIndex, worldPush.lightCount - 1u);
+            Light lg = ConstPtr<Light>(pc.lightBufAddr)[li];
+            // Soft shadows: uniform point on the emitter rectangle ((s,t) in [-1,1]^2, pdf 1/area).
+            float s = rndf(seed) * 2.0 - 1.0;
+            float t = rndf(seed) * 2.0 - 1.0;
+            float3 sp = lg.pos + worldPush.lightRebase.xyz
+                    + s * lightHalfU(lg) + t * lightHalfV(lg);
+            float3 le = lightRadiance(lg);
+            float3 lightNormal = lightGeometricNormal(lg);
+            float area = lightArea(lg);
+            float phat;
+            evalSampleContrib(sp, lightNormal, le, area, hitPos, n, v, rd,
+                    diffAlb, F0, rough, twoSided, sss, phat);
+            if (phat <= 0.0) {
+                continue;
+            }
+            float w = phat / max(entry.proposalPdf, 1.0e-20);
+            r.wSum += w;
+            if (rndf(seed) * r.wSum < w) { // weighted reservoir update
+                r.pos = sp;
+                r.lnrm = lightNormal;
+                r.le = le;
+                r.area = area;
+                r.phat = phat;
+            }
+        }
+        r.W = r.phat > 0.0 ? (r.wSum / (r.M * r.phat)) : 0.0;
+        return r;
+    }
+
     LightGridCell gridCell;
     int3 gridCellCoord;
     float3 gridLookup = hitPos;
@@ -463,9 +391,7 @@ public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3
         gridLookup += (float3(rndf(proposalSeed), rndf(proposalSeed), rndf(proposalSeed)) - 0.5)
                 * worldPush.lightGridOrigin.w;
     }
-    bool hasGridCell = findLightGridCell(gridLookup, gridCell, gridCellCoord);
-    uint candidateCount = worldPush.risCandidates;
-    r.M = float(candidateCount);
+    bool hasGridCell = findLightGridCell(env, gridLookup, gridCell, gridCellCoord);
     // Deterministically stratify the proposal mixture. At the default M=8 this schedules exactly six
     // local and two global candidates, with every lane taking the same branch for a given candidate.
     // Counts that are not divisible by four use the nearest practical split with at least one global
@@ -479,7 +405,7 @@ public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3
         uint globalsBefore = (c * globalCandidateCount) / candidateCount;
         uint globalsAfter = ((c + 1u) * globalCandidateCount) / candidateCount;
         bool useLocal = hasGridCell && globalsAfter == globalsBefore;
-        selectLightGridLight(gridCell, useLocal, proposalSeed, li);
+        selectLightGridLight(env, gridCell, useLocal, proposalSeed, li);
         Light lg = ConstPtr<Light>(pc.lightBufAddr)[li];
         // Soft shadows: uniform point on the emitter rectangle ((s,t) in [-1,1]^2, pdf 1/area).
         float s = rndf(seed) * 2.0 - 1.0;
@@ -495,7 +421,7 @@ public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3
         if (phat <= 0.0) {
             continue;
         }
-        float sourcePdf = proposalPdf(lg, le, gridCell, gridCellCoord, localProbability);
+        float sourcePdf = proposalPdf(env, lg, le, gridCell, gridCellCoord, localProbability);
         float w = phat / max(sourcePdf, 1.0e-20);
         r.wSum += w;
         if (rndf(seed) * r.wSum < w) { // weighted reservoir update
@@ -560,8 +486,10 @@ public void shadeRestirPrimary(float3 hitPos, float3 n, float3 v, float3 rd,
     RestirSettings settings = restirSettings();
     uint frameTag = worldPush.frameIndex;
     float3 hitCamRel = hitPos - worldPush.camOffset;
+    uint2 pixelCoord = uint2(pixelIndex % dimensions.x, pixelIndex / dimensions.x);
 
-    Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, sss, seed, proposalSeed);
+    Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
+            pixelCoord, dimensions, seed, proposalSeed);
     float wSum = r.wSum;
     float mTotal = r.M;
     bool hasSample = r.phat > 0.0 && r.W > 0.0;

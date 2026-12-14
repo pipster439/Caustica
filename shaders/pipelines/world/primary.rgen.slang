@@ -17,6 +17,7 @@ import world_common;
 import world_core;
 import bindings;
 import math;
+import rng;
 import medium;
 import segment;
 import water;

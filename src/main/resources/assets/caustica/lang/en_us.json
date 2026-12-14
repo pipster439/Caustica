@@ -99,6 +99,10 @@
 	"caustica.options.lighting.restirEnabled.tooltip": "Reuse block-emitter light samples across frames and neighboring pixels with temporal and spatial reservoir validation. Disabling falls back to single-frame RIS.",
 	"caustica.options.lighting.restirQuality": "ReSTIR Quality",
 	"caustica.options.lighting.restirQuality.tooltip": "Quality tier for ReSTIR reservoir reuse. Low uses 4 spatial taps at radius 1, Medium 8 taps at radius 1, High 8 taps at radius 2 with stronger reuse.",
+	"caustica.options.lighting.risCandidates": "RIS Candidate Count",
+	"caustica.options.lighting.risCandidates.tooltip": "Block-emitter candidates resampled per shading vertex, from 0 (disabled) up to 32. Higher values reduce noise at higher cost.",
+	"caustica.options.lighting.restirTilePool": "RIS Tile Candidate Pool",
+	"caustica.options.lighting.restirTilePool.tooltip": "Presample light candidates once per 16x16 tile and resample each pixel from that tile pool, removing dependent light-grid lookups from the RIS loop while preserving unbiased weighting.",
 
 	"caustica.options.exposure.header": "Dark Adaptation",
 	"caustica.options.exposure.underwaterBias": "Underwater Exposure Bias",

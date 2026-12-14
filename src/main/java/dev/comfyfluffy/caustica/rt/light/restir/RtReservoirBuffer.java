@@ -31,6 +31,7 @@ public final class RtReservoirBuffer {
     public static final int CONFIG_ENABLED = 1;
     public static final int CONFIG_QUALITY_SHIFT = 1;
     public static final int CONFIG_RESET = 1 << 3;
+    public static final int CONFIG_TILE_POOL = 1 << 4;
 
     private Slot[] slots;
     private int width = -1;
@@ -72,11 +73,12 @@ public final class RtReservoirBuffer {
         return q == QUALITY_LOW ? 16.0f : (q == QUALITY_MEDIUM ? 32.0f : 64.0f);
     }
 
-    public static int packConfig(boolean enabled, int quality, boolean resetHistory) {
+    public static int packConfig(boolean enabled, int quality, boolean resetHistory, boolean tilePool) {
         int q = Math.clamp(quality, QUALITY_LOW, QUALITY_HIGH);
         return (enabled ? CONFIG_ENABLED : 0)
                 | (q << CONFIG_QUALITY_SHIFT)
-                | (resetHistory ? CONFIG_RESET : 0);
+                | (resetHistory ? CONFIG_RESET : 0)
+                | (tilePool ? CONFIG_TILE_POOL : 0);
     }
 
     /**

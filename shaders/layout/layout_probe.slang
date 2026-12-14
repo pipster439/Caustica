@@ -107,3 +107,17 @@ void probeBloomPush(uint3 id : SV_DispatchThreadID) {
         float sink = float(bloomPushProbe.mode) + bloomPushProbe.radius;
     }
 }
+
+[[vk::push_constant]] RisPoolPush risPoolPushProbe;
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void probeRisPoolPush(uint3 id : SV_DispatchThreadID) {
+    if (id.x == 0xFFFFFFFFu) {
+        float sink = float(risPoolPushProbe.worldPushAddr + risPoolPushProbe.lightBufAddr
+                + risPoolPushProbe.lightAliasAddr + risPoolPushProbe.lightLocalAliasAddr
+                + risPoolPushProbe.lightGridCellAddr + risPoolPushProbe.lightGridSpanAddr
+                + risPoolPushProbe.risPoolAddr + risPoolPushProbe.renderWidth
+                + risPoolPushProbe.renderHeight + risPoolPushProbe.tileSize
+                + risPoolPushProbe.poolSize);
+    }
+}

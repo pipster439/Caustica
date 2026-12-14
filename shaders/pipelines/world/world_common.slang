@@ -32,8 +32,10 @@ public struct WorldPushConstants {
     public uint64_t terrainLodAddr;      // packed Section records for far-LOD instances (0 = no LOD)
     public uint64_t reservoirPrevAddr;   // ReSTIR DI ping-pong history reservoirs (0 = no history)
     public uint64_t reservoirCurrAddr;   // ReSTIR DI ping-pong current-frame reservoirs (0 = disabled)
-    // bit0 enabled, bits1..2 quality (0 Low / 1 Medium / 2 High), bit3 reset history
+    // bit0 enabled, bits1..2 quality (0 Low / 1 Medium / 2 High), bit3 reset history,
+    // bit4 tile candidate pool active
     public uint     restirConfig;
+    public uint64_t risPoolAddr;         // tile RIS candidate pool entries (0 = per-pixel proposal path)
 };
 
 // Minimal push block for the compute passes that only need to dereference the frame's WorldPush: the sky
@@ -295,6 +297,30 @@ public struct LightGridSpan {
     public uint aliasFirstLight;
     public uint packedLightCounts; // low16 self, high16 alias
     public float accept;
+};
+
+// One presampled RIS candidate in a tile's candidate pool: the selected light plus the exact
+// mixture proposal PDF q(light) used when the tile sampled it. Pixels resample from the pool using
+// the stored PDF so the RIS weight stays unbiased without per-pixel grid traversal.
+public struct RisPoolEntry {
+    public uint lightIndex;
+    public float proposalPdf;
+};
+
+// Push block for the tile RIS candidate pool compute pass. Mirrors the world trace's light
+// addresses plus the frame's WorldPush slot so pool proposals use the same light distribution.
+public struct RisPoolPush {
+    public uint64_t worldPushAddr;
+    public uint64_t lightBufAddr;
+    public uint64_t lightAliasAddr;
+    public uint64_t lightLocalAliasAddr;
+    public uint64_t lightGridCellAddr;
+    public uint64_t lightGridSpanAddr;
+    public uint64_t risPoolAddr;
+    public uint renderWidth;
+    public uint renderHeight;
+    public uint tileSize;
+    public uint poolSize;
 };
 
 // TerrainPrim.flags bit 0: this emissive quad is in the light buffer (RtLightCollector membership).
