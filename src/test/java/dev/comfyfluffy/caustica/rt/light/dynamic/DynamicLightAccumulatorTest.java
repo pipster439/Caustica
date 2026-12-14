@@ -118,6 +118,21 @@ final class DynamicLightAccumulatorTest {
     }
 
     @Test
+    void lightLevelAtSamplesRetainedSourcesInWorldSpace() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(4, 1.0f, 1.0f, 99.0, 64.0, -50.0, 10.0, 20.0, 30.0);
+        assertTrue(accumulator.offer(1L, 100.0, 64.0, -50.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+
+        assertTrue(accumulator.lightLevelAt(100.0, 64.0, -50.0) >= 12);
+        assertTrue(accumulator.lightLevelAt(105.0, 64.0, -50.0) > 0);
+        assertEquals(0, accumulator.lightLevelAt(111.0, 64.0, -50.0));
+
+        accumulator.begin(0, 1.0f, 1.0f, 99.0, 64.0, -50.0, 10.0, 20.0, 30.0);
+        assertEquals(0, accumulator.lightLevelAt(100.0, 64.0, -50.0));
+    }
+
+    @Test
     void invalidSourceExclusionRadiusIsRejected() {
         DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
         accumulator.begin(1, 1.0f, 1.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
