@@ -175,6 +175,8 @@
 	"caustica.options.sky.sunQuality.tooltip": "Additive solar corona layers: Low uses the inner glow, Medium adds the mid halo, High adds the wide halo.",
 	"caustica.options.sky.sunCorona": "Sun Corona Strength",
 	"caustica.options.sky.sunCorona.tooltip": "Brightness of the additive corona around the sun disc; zero disables it.",
+	"caustica.options.sky.dimensionSky": "Nether / End Sky",
+	"caustica.options.sky.dimensionSky.tooltip": "Render the dimension-specific Nether and End skies and their weather overrides. Disable to use the Earth sky everywhere.",
 
 	"caustica.options.unit.blocks": "%s blocks",
 	"caustica.options.unit.blocksPerSecond": "%s blocks/s",

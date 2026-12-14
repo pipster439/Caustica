@@ -412,6 +412,13 @@ public final class VisualTestDriver {
         });
         step(client, 40, () -> {
         });
+        step(client, 0, () -> CausticaConfig.Rt.Sky.DIMENSION_SKY_ENABLED.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "nether-before");
+        step(client, 0, () -> CausticaConfig.Rt.Sky.DIMENSION_SKY_ENABLED.set(true));
+        step(client, 60, () -> {
+        });
         captureWithDebug(client, "nether");
     }
 
@@ -419,6 +426,13 @@ public final class VisualTestDriver {
         command(client, "execute in minecraft:the_end run forceload add -16 -16 16 16");
         command(client, "execute in minecraft:the_end run tp @s 0.5 96.0 0.5 0 8");
         step(client, 180, () -> {
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Sky.DIMENSION_SKY_ENABLED.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "end-before");
+        step(client, 0, () -> CausticaConfig.Rt.Sky.DIMENSION_SKY_ENABLED.set(true));
+        step(client, 60, () -> {
         });
         captureWithDebug(client, "end");
     }

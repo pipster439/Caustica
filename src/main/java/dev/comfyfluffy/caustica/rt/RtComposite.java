@@ -1193,7 +1193,8 @@ public final class RtComposite {
         RtGpuExecutor.GraphicsUseWaiter graphicsUseWaiter = gpuExecutor.graphicsUseWaiter();
         RtTerrain terrain = RtTerrain.currentOrNull();
         var level = Minecraft.getInstance().level;
-        int skyMode = level == null ? SkyEnvironment.EARTH
+        int skyMode = level == null || !CausticaConfig.Rt.Sky.DIMENSION_SKY_ENABLED.value()
+                ? SkyEnvironment.EARTH
                 : SkyEnvironment.skyMode(level.dimension().identifier().toString());
         boolean nonEarth = SkyEnvironment.isNonEarth(skyMode);
         WeatherState weather = WeatherSystem.sample(
@@ -1785,7 +1786,8 @@ public final class RtComposite {
         float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
         var probe = mc.gameRenderer.mainCamera().attributeProbe();
         int seaLevel = mc.level != null ? mc.level.getSeaLevel() : 0;
-        int skyMode = mc.level == null ? SkyEnvironment.EARTH
+        int skyMode = mc.level == null || !CausticaConfig.Rt.Sky.DIMENSION_SKY_ENABLED.value()
+                ? SkyEnvironment.EARTH
                 : SkyEnvironment.skyMode(mc.level.dimension().identifier().toString());
         float viewerAltitudeKm = Math.clamp((float) ((camY - seaLevel) / 100.0), 0.0f, 99.0f);
         float toRadians = (float) (Math.PI / 180.0);
