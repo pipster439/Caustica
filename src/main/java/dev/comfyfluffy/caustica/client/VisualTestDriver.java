@@ -104,6 +104,7 @@ public final class VisualTestDriver {
             case "dynamic-close" -> buildDynamicClose(client);
             case "underwater-exposure" -> buildUnderwaterExposure(client);
             case "terrain-lod" -> buildTerrainLod(client);
+            case "lod-natural" -> buildLodNatural(client);
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
             case "snow" -> buildSnow(client);
@@ -622,6 +623,36 @@ public final class VisualTestDriver {
         step(client, 120, () -> {
         });
         captureWithDebug(client, "lod-off-after");
+    }
+
+    private static void buildLodNatural(Minecraft client) {
+        command(client, "gamemode spectator");
+        command(client, "gamerule advance_time false");
+        command(client, "time set 6000");
+        command(client, "weather clear");
+        command(client, "forceload add -112 -112 112 112");
+        command(client, "tp @s 0.5 140.0 0.5 0 22");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(0);
+            CausticaConfig.Rt.Terrain.LOD_ENABLED.set(false);
+            if (client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 160, () -> {
+            capture(client, "off");
+        });
+        step(client, 20, () -> CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true));
+        step(client, 400, () -> {
+            capture(client, "on");
+        });
     }
 
     private static void buildSnow(Minecraft client) {
