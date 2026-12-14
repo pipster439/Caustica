@@ -9,7 +9,8 @@ import java.util.Arrays;
  * Pure-CPU greedy mesher for one far-terrain tile.
  *
  * <p>Cells are sampled from immutable chunk summaries. Top surfaces are rectangle-merged when their
- * height and material agree. Water columns that sit above a solid floor emit both the water surface
+ * height and material agree; merged top faces use the averaged terrain-gradient normal of their cells
+ * unless slope normals are disabled. Water columns that sit above a solid floor emit both the water surface
  * and a separate solid seabed layer. Vertical faces are emitted only for real height discontinuities,
  * genuine data holes, and outer tile boundaries where no adjacent tile exists. Adjacent tiles share a
  * boundary context so exactly one side emits a cliff face and opposing coplanar walls are never
@@ -17,6 +18,7 @@ import java.util.Arrays;
  */
 public final class LodMesher {
     private static final float EPSILON = 1.0e-4f;
+    private static final float MAX_SLOPE = 2.0f;
     private static final int FLAGS_MASK = 0xFF;
     private static final int METALNESS_SHIFT = 8;
     private static final int EMISSION_SHIFT = 16;
@@ -32,8 +34,8 @@ public final class LodMesher {
     }
 
     /** Mesh enrichment switches captured on the render thread before a tile build is dispatched. */
-    public record Options(boolean emissive, boolean sideMaterials) {
-        public static final Options DEFAULT = new Options(true, true);
+    public record Options(boolean emissive, boolean sideMaterials, boolean slopeNormals) {
+        public static final Options DEFAULT = new Options(true, true, true);
     }
 
     /**
@@ -156,6 +158,7 @@ public final class LodMesher {
         int[] roughness = new int[cellCount];
         int[] flags = new int[cellCount];
         boolean[] waterTops = new boolean[cellCount];
+        boolean[] fluidTops = new boolean[cellCount];
         float[] floorHeights = new float[cellCount];
         Arrays.fill(floorHeights, Float.NaN);
         byte[] floorStates = new byte[cellCount];
@@ -216,6 +219,7 @@ public final class LodMesher {
                 heights[cell] = height;
                 minHeight = Math.min(minHeight, height);
                 waterTops[cell] = waterTop;
+                fluidTops[cell] = waterTop || lavaFluid;
                 if (waterTop) {
                     columnFlags |= LodChunkSummary.FLAG_WATER;
                 }
@@ -261,13 +265,22 @@ public final class LodMesher {
         if (cellCount == 0 || minHeight == Float.POSITIVE_INFINITY) {
             return LodTileMesh.EMPTY;
         }
+        float[] normalX = new float[cellCount];
+        float[] normalY = new float[cellCount];
+        float[] normalZ = new float[cellCount];
+        Arrays.fill(normalY, 1.0f);
+        if (activeOptions.slopeNormals()) {
+            computeSlopeNormals(cells, stride, states, heights, fluidTops,
+                    normalX, normalY, normalZ);
+        }
         int baseY = worldMinY;
         MeshBuilder mesh = new MeshBuilder();
         boolean[] used = new boolean[cellCount];
-        emitTopSurfaces(mesh, cells, stride, baseY, states, heights, albedos, roughness, flags, used);
+        emitTopSurfaces(mesh, cells, stride, baseY, states, heights, albedos, roughness, flags, used,
+                normalX, normalY, normalZ);
         Arrays.fill(used, false);
         emitTopSurfaces(mesh, cells, stride, baseY, floorStates, floorHeights, floorAlbedos,
-                floorRoughness, floorFlags, used);
+                floorRoughness, floorFlags, used, null, null, null);
         emitMainSides(mesh, tile, cells, stride, baseY, states, heights, albedos, sideAlbedos,
                 roughness, flags, waterTops, floorHeights, context, ownership,
                 playerChunkX, playerChunkZ, maxChunkDistance);
@@ -293,9 +306,54 @@ public final class LodMesher {
         return false;
     }
 
+    private static void computeSlopeNormals(int cells, int stride, byte[] states, float[] heights,
+                                            boolean[] fluidTops, float[] normalX, float[] normalY,
+                                            float[] normalZ) {
+        for (int gz = 0; gz < cells; gz++) {
+            for (int gx = 0; gx < cells; gx++) {
+                int cell = gz * cells + gx;
+                if (states[cell] != PRESENT || fluidTops[cell]) {
+                    continue;
+                }
+                float height = heights[cell];
+                boolean hasLeft = gx > 0 && states[cell - 1] == PRESENT;
+                boolean hasRight = gx + 1 < cells && states[cell + 1] == PRESENT;
+                boolean hasBack = gz > 0 && states[cell - cells] == PRESENT;
+                boolean hasFront = gz + 1 < cells && states[cell + cells] == PRESENT;
+                float dhdx;
+                if (hasLeft && hasRight) {
+                    dhdx = (heights[cell + 1] - heights[cell - 1]) / (2.0f * stride);
+                } else if (hasRight) {
+                    dhdx = (heights[cell + 1] - height) / stride;
+                } else if (hasLeft) {
+                    dhdx = (height - heights[cell - 1]) / stride;
+                } else {
+                    dhdx = 0.0f;
+                }
+                float dhdz;
+                if (hasBack && hasFront) {
+                    dhdz = (heights[cell + cells] - heights[cell - cells]) / (2.0f * stride);
+                } else if (hasFront) {
+                    dhdz = (heights[cell + cells] - height) / stride;
+                } else if (hasBack) {
+                    dhdz = (height - heights[cell - cells]) / stride;
+                } else {
+                    dhdz = 0.0f;
+                }
+                dhdx = Math.clamp(dhdx, -MAX_SLOPE, MAX_SLOPE);
+                dhdz = Math.clamp(dhdz, -MAX_SLOPE, MAX_SLOPE);
+                float invLength = (float) (1.0 / Math.sqrt(dhdx * dhdx + 1.0f + dhdz * dhdz));
+                normalX[cell] = -dhdx * invLength;
+                normalY[cell] = invLength;
+                normalZ[cell] = -dhdz * invLength;
+            }
+        }
+    }
+
     private static void emitTopSurfaces(MeshBuilder mesh, int cells, int stride, int baseY,
                                         byte[] states, float[] heights, int[] albedos,
-                                        int[] roughness, int[] flags, boolean[] used) {
+                                        int[] roughness, int[] flags, boolean[] used,
+                                        float[] normalX, float[] normalY, float[] normalZ) {
         for (int gz = 0; gz < cells; gz++) {
             for (int gx = 0; gx < cells; gx++) {
                 int cell = gz * cells + gx;
@@ -312,6 +370,28 @@ public final class LodMesher {
                         albedos, roughness, flags, used)) {
                     depth++;
                 }
+                float nx = 0.0f;
+                float ny = 1.0f;
+                float nz = 0.0f;
+                if (normalX != null) {
+                    float sumX = 0.0f;
+                    float sumY = 0.0f;
+                    float sumZ = 0.0f;
+                    for (int dz = 0; dz < depth; dz++) {
+                        for (int dx = 0; dx < width; dx++) {
+                            int merged = (gz + dz) * cells + gx + dx;
+                            sumX += normalX[merged];
+                            sumY += normalY[merged];
+                            sumZ += normalZ[merged];
+                        }
+                    }
+                    float length = (float) Math.sqrt(sumX * sumX + sumY * sumY + sumZ * sumZ);
+                    if (length > 1.0e-6f) {
+                        nx = sumX / length;
+                        ny = sumY / length;
+                        nz = sumZ / length;
+                    }
+                }
                 for (int dz = 0; dz < depth; dz++) {
                     for (int dx = 0; dx < width; dx++) {
                         used[(gz + dz) * cells + gx + dx] = true;
@@ -327,7 +407,7 @@ public final class LodMesher {
                         x0, y, z1,
                         x1, y, z1,
                         x1, y, z0,
-                        0.0f, 1.0f, 0.0f,
+                        nx, ny, nz,
                         albedos[cell], roughness[cell], flags[cell]);
             }
         }

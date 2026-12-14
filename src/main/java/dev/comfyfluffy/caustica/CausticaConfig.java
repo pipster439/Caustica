@@ -85,6 +85,7 @@ public final class CausticaConfig {
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Terrain.LOD_DISK_CACHE, Rt.Terrain.LOD_DISK_CACHE_MAX_MIB,
             Rt.Terrain.LOD_QUALITY, Rt.Terrain.LOD_EMISSIVE, Rt.Terrain.LOD_SIDE_MATERIALS,
+            Rt.Terrain.LOD_SLOPE_NORMALS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.HELD_ITEM_LIGHTING,
             Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY,
@@ -853,6 +854,9 @@ public final class CausticaConfig {
             /** Use each block's side-face texture average on LOD cliff walls instead of its top-face color. */
             public static final BooleanSetting LOD_SIDE_MATERIALS =
                     bool("caustica.rt.terrainLodSideMaterials", "terrain.lod.side-materials.enabled", true);
+            /** Tilt LOD top-surface normals along the sampled terrain height gradient instead of flat up normals. */
+            public static final BooleanSetting LOD_SLOPE_NORMALS =
+                    bool("caustica.rt.terrainLodSlopeNormals", "terrain.lod.slope-normals.enabled", true);
             public static final IntSetting LOD_BUILD_BUDGET_PER_PASS =
                     clampedInt("caustica.rt.terrainLodBuildBudget", "terrain.lod.build-budget-per-pass", 4, 0, 64);
             public static final IntSetting LOD_MAX_INFLIGHT =

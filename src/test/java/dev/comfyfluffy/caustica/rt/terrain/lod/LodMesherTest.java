@@ -83,7 +83,7 @@ final class LodMesherTest {
 
         LodMesher.LodTileMesh lava = LodMesher.build(
                 new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, -64,
-                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, false));
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, false, false));
         assertFalse(lava.isEmpty());
         assertEquals(2, countHorizontalPrimsByWater(lava, false));
         assertEquals(0, countHorizontalPrimsByWater(lava, true));
@@ -98,7 +98,7 @@ final class LodMesherTest {
 
         LodMesher.LodTileMesh disabled = LodMesher.build(
                 new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, -64,
-                LodMesher.BoundaryContext.NONE, new LodMesher.Options(false, false));
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(false, false, false));
         assertFalse(disabled.isEmpty());
         assertEquals(2, countHorizontalPrimsByWater(disabled, false));
         assertEquals(32.0f, maxPosition(disabled, 1) - 64.0f, 1.0e-4f);
@@ -123,10 +123,10 @@ final class LodMesherTest {
 
         LodMesher.LodTileMesh withSide = LodMesher.build(
                 new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, worldMinY,
-                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, true));
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, true, false));
         LodMesher.LodTileMesh withoutSide = LodMesher.build(
                 new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, worldMinY,
-                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, false));
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, false, false));
 
         assertEquals(verticalPrimCount(withSide), verticalPrimCount(withoutSide));
         assertTrue(verticalPrimCount(withSide) > 0);
@@ -136,6 +136,36 @@ final class LodMesherTest {
             assertPrimAlbedo(withSide, prim, expected);
             assertPrimAlbedo(withoutSide, prim, ALBEDO);
         }
+    }
+
+    @Test
+    void slopeNormalsTiltMergedTopFacesAlongHeightGradient() {
+        LodChunkSummary[] tile = rampSummaries();
+        LodMesher.LodTileMesh sloped = LodMesher.build(
+                new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, 0,
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, true, true));
+        LodMesher.LodTileMesh flat = LodMesher.build(
+                new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, 0,
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, true, false));
+
+        assertEquals(flat.triangleCount(), sloped.triangleCount());
+        int topPrims = 0;
+        for (int prim = 0; prim < sloped.primWords().length; prim += 8) {
+            float ny = Float.intBitsToFloat(sloped.primWords()[prim + 1]);
+            if (ny > 0.5f) {
+                topPrims++;
+                assertEquals(-0.4472136f, Float.intBitsToFloat(sloped.primWords()[prim]), 1.0e-3f);
+                assertEquals(0.8944272f, ny, 1.0e-3f);
+                assertEquals(0.0f, Float.intBitsToFloat(sloped.primWords()[prim + 2]), 1.0e-3f);
+            }
+            float flatNy = Float.intBitsToFloat(flat.primWords()[prim + 1]);
+            if (flatNy > 0.5f) {
+                assertEquals(0.0f, Float.intBitsToFloat(flat.primWords()[prim]), 1.0e-6f);
+                assertEquals(1.0f, flatNy, 1.0e-6f);
+                assertEquals(0.0f, Float.intBitsToFloat(flat.primWords()[prim + 2]), 1.0e-6f);
+            }
+        }
+        assertTrue(topPrims > 0);
     }
 
     @Test
@@ -340,6 +370,26 @@ final class LodMesherTest {
             builder.setMaterial(column, ALBEDO, 0.6f, metalness, flags);
         }
         return builder.build();
+    }
+
+    private static LodChunkSummary[] rampSummaries() {
+        LodChunkSummary[] result = new LodChunkSummary[16];
+        for (int localZ = 0; localZ < 4; localZ++) {
+            for (int localX = 0; localX < 4; localX++) {
+                LodChunkSummary.Builder builder = new LodChunkSummary.Builder(localX, localZ);
+                for (int localColZ = 0; localColZ < 16; localColZ++) {
+                    for (int localColX = 0; localColX < 16; localColX++) {
+                        int worldX = localX * 16 + localColX;
+                        float height = 64.0f + (worldX / 8) * 4.0f;
+                        int column = LodChunkSummary.columnIndex(localColX, localColZ);
+                        builder.setSurfaceYQ(column, LodChunkSummary.quantizeHeight(height));
+                        builder.setMaterial(column, ALBEDO, 0.6f, 0.0f, 0);
+                    }
+                }
+                result[localZ * 4 + localX] = builder.build();
+            }
+        }
+        return result;
     }
 
     private static LodChunkSummary summaryWithSide(int chunkX, int chunkZ, int blockY,
