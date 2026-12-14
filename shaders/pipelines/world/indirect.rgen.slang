@@ -40,6 +40,9 @@ import rain;
 // multiple-scattering tail, so the direct term uses a bounded gain to keep the water ambient visible.
 static const float WATER_MOON_AMBIENT_GAIN = 8.0;
 static const float GODRAY_SHADOW_DISTANCE = 256.0;
+static const float WATER_SHAFT_MAX_DISTANCE = 48.0;
+static const float WATER_SHAFT_GAIN = 0.14;
+static const float WATER_DIRECT_FILL = 0.03;
 
 /**
  * Shadow-traced single scattering (Tyndall shafts) through fog and cave dust. This lives in the
@@ -138,6 +141,83 @@ float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyStat
     return min(max(result, float3(0.0)), float3(HALF_MAX));
 }
 
+/**
+ * Underwater light shafts: shadow-traced single scattering of the wave-refracted celestial light
+ * along a water segment. The wave field bends each sample's light direction, and at High quality a
+ * finite-difference landing focus concentrates the beam under wave crests. Each sample attenuates
+ * through the water column above it with the biome's per-channel extinction, tinting deep shafts.
+ * The result is ACEScg in-scattered radiance integrated over the segment.
+ */
+[noinline]
+float3 waterGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, float surfaceY,
+                         bool surfaceValid, CelestialLight light, float3 extinction,
+                         bool allowShafts) {
+    if (!allowShafts || !surfaceValid || !weatherUnderwaterGodRaysEnabled(worldPush)
+            || dot(light.illuminance, float3(0.2126, 0.7152, 0.0722)) <= 0.0
+            || light.dir.y <= 0.02) {
+        return float3(0.0);
+    }
+    float start = max(tMin, 0.0);
+    float end = min(max(tMax, 0.0), start + WATER_SHAFT_MAX_DISTANCE);
+    if (end <= start) {
+        return float3(0.0);
+    }
+    int quality = clamp(int(worldPush.weatherGodRays.y), 0, 2);
+    int samples = quality == 0 ? 2 : (quality == 1 ? 4 : 8);
+    float span = end - start;
+    float dt = span / float(samples);
+    float strength = max(worldPush.weatherGodRays.z, 0.0);
+    float3 shaftGain = bt709ToAcesCg(light.illuminance)
+            * (weatherShaftTransmittance(worldPush) * strength * WATER_SHAFT_GAIN);
+    float3 sigmaT = max(extinction, float3(0.0));
+    float sigmaShaft = max((sigmaT.r + sigmaT.g + sigmaT.b) * (1.0 / 3.0), 1.0e-4) * 0.65;
+    float tWave = worldPush.waterParams.w;
+    float frameJitter = weatherHash13(ro * 0.73 + rd * 9.17
+            + float(worldPush.frameIndex & 1023u) * 0.618);
+    float transmittance = 1.0;
+    float3 result = float3(0.0);
+    for (int i = 0; i < samples; i++) {
+        float frac = (float(i) + frameJitter) / float(samples);
+        float t = start + span * frac;
+        float3 p = ro + rd * t;
+        float depth = max(surfaceY - p.y, 0.0);
+        float2 xz = p.xz + worldPush.waterAnchor.xy;
+        float3 sampleDir;
+        float focus = 1.0;
+        if (quality == 0) {
+            sampleDir = waterRefractedLightDir(light.dir, float3(0.0, 1.0, 0.0));
+        } else {
+            float2 grad = waterWaveGrad(xz, tWave, 0.35);
+            float3 waveNormal = normalize(float3(-grad.x, 1.0, -grad.y));
+            sampleDir = waterRefractedLightDir(light.dir, waveNormal);
+            if (quality >= 2 && depth > 0.05) {
+                float eps = 0.25;
+                float2 gx = waterWaveGrad(xz + float2(eps, 0.0), tWave, 0.35);
+                float2 gz = waterWaveGrad(xz + float2(0.0, eps), tWave, 0.35);
+                float2 p0 = causticLandingFromGrad(xz, -light.dir, depth, WATER_IOR, grad);
+                float2 px = causticLandingFromGrad(xz + float2(eps, 0.0), -light.dir, depth,
+                        WATER_IOR, gx);
+                float2 pz = causticLandingFromGrad(xz + float2(0.0, eps), -light.dir, depth,
+                        WATER_IOR, gz);
+                float det = abs((px.x - p0.x) * (pz.y - p0.y) - (px.y - p0.y) * (pz.x - p0.x));
+                focus = clamp((eps * eps) / max(det, 1.0e-5), 0.3, 3.0);
+            }
+        }
+        float toSurface = depth / max(sampleDir.y, 0.08);
+        float shadowDistance = clamp(toSurface + 64.0, 48.0, 192.0);
+        float3 vis = visibility(p + sampleDir * 0.05, sampleDir, shadowDistance).transmittance;
+        float3 depthTint = exp(-sigmaT * toSurface);
+        float phase = waterShaftPhase(dot(sampleDir, -rd));
+        float stepT = exp(-min(sigmaShaft * dt, 60.0));
+        result += transmittance * shaftGain * (phase * focus) * depthTint * vis * (1.0 - stepT);
+        transmittance *= stepT;
+        if (transmittance < 0.01) {
+            break;
+        }
+    }
+    return min(max(result, float3(0.0)), float3(HALF_MAX));
+}
+
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
 // to colour the NEE sun/moonlight, the miss shader reads it to tint the visible discs and stars.
 public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixelIndex,
@@ -178,6 +258,19 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
     // a dielectric it is whatever the parent was travelling through.
     MediumStack medium = seg.medium;
     bool waterWaves = (worldPush.flags & 16u) != 0u; // animated wave-normal perturbation
+    // Water column state for depth-tinted fill and underwater shafts. The surface Y is the eye's
+    // surface when the camera is submerged, otherwise the first water interface the ray enters; it
+    // updates on every dielectric water crossing so refracted paths through stacked water bodies
+    // keep a valid column height.
+    bool waterSurfaceValid = medium.current.water;
+    float waterSurfaceY = waterSurfaceValid
+            ? (((worldPush.flags & 1u) != 0u)
+                    ? worldPush.camOffset.y + max(worldPush.waterAnchor.w, 0.0) : ro.y)
+            : 0.0;
+    float3 waterDirectFill = weatherUnderwaterGodRaysEnabled(worldPush)
+            ? bt709ToAcesCg(pathCelestialLight.illuminance)
+                    * (weatherShaftTransmittance(worldPush) * WATER_DIRECT_FILL)
+            : float3(0.0);
     // Sky-disc gate (see world.rmiss): the sun/moon disc is shown to the primary ray and to rays spawned
     // by a specular/dielectric bounce (mirror reflections + refractions of the sun/moon), but hidden from
     // diffuse-sampled continuation rays — those are already covered by the sun NEE, so the tiny disc
@@ -214,9 +307,19 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // streamed/open volume has no known exit; do not reinterpret that unknown region as air
             // and reveal sky. Fill the unknown depth with the same bounded in-scatter the visible
             // medium uses, so deep water stays blue-green instead of collapsing to black.
-            L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
-                                            waterDepthAtMidpoint(ro, rd, WATER_MISS_SCATTER_DISTANCE),
-                                            WATER_MISS_SCATTER_DISTANCE);
+            float missDistance = WATER_MISS_SCATTER_DISTANCE;
+            if (weatherUnderwaterGodRaysEnabled(worldPush)) {
+                float depth = waterSurfaceValid
+                        ? waterDepthAtSurface(ro, rd, missDistance, waterSurfaceY) : 0.0;
+                L += throughput * (waterInScatterDepth(waterSkyRadiance, waterDirectFill,
+                        medium.current.extinction, depth, missDistance)
+                        + waterGodRayShafts(ro, rd, 0.0, missDistance, waterSurfaceY,
+                                waterSurfaceValid, pathCelestialLight,
+                                medium.current.extinction, bounce <= 1));
+            } else {
+                L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                        waterDepthAtMidpoint(ro, rd, missDistance), missDistance);
+            }
             break;
         }
 
@@ -226,8 +329,18 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // attenuated. This is the term that keeps unlit underwater geometry readable; it is bounded by
             // the ambient radiance and disappears outside a participating medium.
             if (medium.current.water) {
-                L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
-                        waterDepthAtMidpoint(ro, rd, payload.hitT), payload.hitT);
+                if (weatherUnderwaterGodRaysEnabled(worldPush)) {
+                    float depth = waterSurfaceValid
+                            ? waterDepthAtSurface(ro, rd, payload.hitT, waterSurfaceY) : 0.0;
+                    L += throughput * (waterInScatterDepth(waterSkyRadiance, waterDirectFill,
+                            medium.current.extinction, depth, payload.hitT)
+                            + waterGodRayShafts(ro, rd, 0.0, payload.hitT, waterSurfaceY,
+                                    waterSurfaceValid, pathCelestialLight,
+                                    medium.current.extinction, bounce <= 1));
+                } else {
+                    L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                            waterDepthAtMidpoint(ro, rd, payload.hitT), payload.hitT);
+                }
             }
             // Beer-Lambert: attenuate along the segment just travelled by the medium it lay inside. Applies
             // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
@@ -304,6 +417,15 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 n = applyWaterWaves(geometricNormal, waterDomain,
                                     worldPush.waterParams.w, waterFootprint);
             }
+            // Wave-tilted refraction blurs the transmitted image: widen only the transmitted ray's
+            // cone so underwater texture LOD softens with the wave slope while the reflected lobe
+            // keeps its sharp mirror cone.
+            float refractedConeSpread = rayConeSpread;
+            if (isWater && waterWaves && weatherUnderwaterGodRaysEnabled(worldPush)) {
+                float blurScale = 0.35 + 0.20 * clamp(worldPush.weatherGodRays.y, 0.0, 2.0);
+                refractedConeSpread = max(refractedConeSpread,
+                        (0.015 + length(n - geometricNormal) * 0.55) * blurScale);
+            }
 
             // The medium this face opens into, and the one it returns to on the way out — which is what
             // the stack remembers.
@@ -363,12 +485,21 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 if (dot(transmittedDir, transmittedDir) <= 0.0) break; // TIR with F < 1 cannot happen
                 rd = normalize(transmittedDir);
                 ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, transmitBias);
+                rayConeSpread = refractedConeSpread;
                 // Crossing into or out of the volume. Absorption is the medium's job from here, so the
                 // tint is NOT also multiplied into the throughput — that would double-count it.
                 if (entering) {
                     mediumPush(medium, entered);
                 } else {
                     mediumPop(medium);
+                }
+                if (isWater) {
+                    if (entering) {
+                        waterSurfaceY = hitPos.y;
+                        waterSurfaceValid = true;
+                    } else {
+                        waterSurfaceValid = false;
+                    }
                 }
             }
             showCelestial = true; // specular interface: the continuation ray may see the sun/moon disc
@@ -797,9 +928,22 @@ void main() {
                     prefixTransmittance = prefix.transmittance;
                 }
                 if (submerged) {
-                    prefixRadiance += waterInScatter(waterSkyRadiance,
-                            waterExtinction(worldPush.waterParams.xyz),
-                            waterDepthAtMidpoint(camOrigin, camDir, prefixDistance), prefixDistance);
+                    float3 waterExt = waterExtinction(worldPush.waterParams.xyz);
+                    if (weatherUnderwaterGodRaysEnabled(worldPush)) {
+                        float surfaceY = worldPush.camOffset.y
+                                + max(worldPush.waterAnchor.w, 0.0);
+                        float depth = waterDepthAtSurface(camOrigin, camDir, prefixDistance, surfaceY);
+                        float3 directFill = bt709ToAcesCg(pathCelestialLight.illuminance)
+                                * (weatherShaftTransmittance(worldPush) * WATER_DIRECT_FILL);
+                        prefixRadiance += waterInScatterDepth(waterSkyRadiance, directFill, waterExt,
+                                depth, prefixDistance);
+                        prefixRadiance += waterGodRayShafts(camOrigin, camDir, 0.0, prefixDistance,
+                                surfaceY, true, pathCelestialLight, waterExt, true);
+                    } else {
+                        prefixRadiance += waterInScatter(waterSkyRadiance, waterExt,
+                                waterDepthAtMidpoint(camOrigin, camDir, prefixDistance),
+                                prefixDistance);
+                    }
                 }
             }
         }

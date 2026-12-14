@@ -190,6 +190,8 @@
 	"caustica.options.godrays.quality.tooltip": "Number of shadow-ray samples along each fog segment: Low 2, Medium 4, High 8.",
 	"caustica.options.godrays.strength": "Sun Shaft Strength",
 	"caustica.options.godrays.strength.tooltip": "Brightness multiplier for shadowed sun/moon single scattering in fog and cave dust.",
+	"caustica.options.godrays.underwater": "Underwater Light Shafts",
+	"caustica.options.godrays.underwater.tooltip": "Wave-refracted shadow shafts, wave-driven refraction blur, and depth-tinted water scattering. Uses the Sun Shaft quality tier and strength multiplier.",
 	"caustica.options.sky.header": "Sky",
 	"caustica.options.sky.sunSize": "Sun Size",
 	"caustica.options.sky.sunSize.tooltip": "Angular size multiplier for the sun disc. Total solar irradiance is conserved, so a larger sun spreads the same light over a wider disc instead of blowing out the frame.",

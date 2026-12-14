@@ -51,6 +51,14 @@ public float waterDepthAtMidpoint(float3 start, float3 dir, float distanceBlocks
     return max(surfaceY - midpointY, 0.0);
 }
 
+// Depth below a caller-tracked water surface Y at the midpoint of a ray segment. Unlike
+// waterDepthAtMidpoint this stays valid when the camera is above water and the segment entered a
+// refracted water volume, so deep refracted views receive the same depth-tinted fill.
+public float waterDepthAtSurface(float3 start, float3 dir, float distanceBlocks, float surfaceY) {
+    float midpointY = start.y + dir.y * max(distanceBlocks, 0.0) * 0.5;
+    return max(surfaceY - midpointY, 0.0);
+}
+
 public float waterWaveLodWeight(float wavelength, float footprint) {
     float cyclesPerPixel = max(footprint, 0.0) / max(wavelength, 1.0e-4);
     return 1.0 - smoothstep(0.25, 0.5, cyclesPerPixel);
@@ -287,4 +295,40 @@ public float3 waterInScatter(float3 surfaceSkyRadiance, float3 extinction, float
 
 public float3 waterInScatter(float3 surfaceSkyRadiance, float3 extinction, float distanceBlocks) {
     return waterInScatter(surfaceSkyRadiance, extinction, 0.0, distanceBlocks);
+}
+
+// Water in-scatter with a depth-tinted direct-light fill. Both the sky ambient and a bounded
+// fraction of the refracted direct illuminance (ACEScg, already scaled by weather transmittance)
+// attenuate through the water column above the segment, so deep segments shift toward the biome's
+// per-channel absorption colour instead of keeping the surface sky hue.
+public float3 waterInScatterDepth(float3 surfaceSkyRadiance, float3 directIlluminance,
+                                  float3 extinction, float depthBlocks, float distanceBlocks) {
+    float3 sigmaT = max(extinction, float3(1.0e-9));
+    float3 depthAtten = exp(-sigmaT * max(depthBlocks, 0.0));
+    float3 ambient = (max(surfaceSkyRadiance, float3(0.0)) * WATER_SURFACE_TRANSMISSION
+            + max(directIlluminance, float3(0.0)) * 0.03) * depthAtten;
+    return mediumInScatter(ambient, extinction, WATER_SCATTERING, distanceBlocks);
+}
+
+public float waterPhaseHG(float cosTheta, float g) {
+    float g2 = g * g;
+    float denominator = pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1.0e-4), 1.5);
+    return (1.0 - g2) / (4.0 * PI * denominator);
+}
+
+// Underwater particle phase: a forward-scattering lobe around the refracted light direction with a
+// weak back-scatter lobe so shafts remain readable from the side.
+public float waterShaftPhase(float cosTheta) {
+    return 0.78 * waterPhaseHG(cosTheta, 0.62) + 0.22 * waterPhaseHG(cosTheta, -0.20);
+}
+
+// Direction toward the celestial light after refraction through a water surface. `lightDir` points
+// toward the light in air (unit, y > 0) and `surfaceNormal` is the world-oriented water surface
+// normal (unit, y > 0). Returns the unit direction toward the refracted light inside the water.
+public float3 waterRefractedLightDir(float3 lightDir, float3 surfaceNormal) {
+    float3 travel = refract(-lightDir, surfaceNormal, 1.0 / WATER_IOR);
+    if (dot(travel, travel) <= 1.0e-8) {
+        return normalize(float3(lightDir.x * 0.75, max(lightDir.y, 0.05), lightDir.z * 0.75));
+    }
+    return -normalize(travel);
 }

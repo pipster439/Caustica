@@ -173,6 +173,15 @@ public PathSegment tracePrimary(PathSegment seg,
                                     worldPush.waterParams.w, waterFootprint);
             }
         }
+        // Wave-tilted refraction blurs the transmitted image: widen only the transmitted ray's cone
+        // so underwater texture LOD softens with the wave slope while the reflected lobe keeps its
+        // sharp mirror cone.
+        float refractedConeSpread = rayConeSpread;
+        if (isWater && waterWaves && weatherUnderwaterGodRaysEnabled(worldPush)) {
+            float blurScale = 0.35 + 0.20 * clamp(worldPush.weatherGodRays.y, 0.0, 2.0);
+            refractedConeSpread = max(refractedConeSpread,
+                    (0.015 + length(n - geometricNormal) * 0.55) * blurScale);
+        }
 
         float transmission = clamp(payloadTransmission(), 0.0, 1.0);
         Medium entered = makeDielectricMedium(isWater, max(payloadIor(), 1.0),
@@ -224,7 +233,7 @@ public PathSegment tracePrimary(PathSegment seg,
             PathSegment deferred = makePathSegment(
                     offsetSurfaceOrigin(hitPos, geometricNormal, deferredDir, transmitBias),
                     deferredDir, throughput * (1.0 - F), transmittedMedium,
-                    rayConeWidth, rayConeSpread, seed, bounce + 1,
+                    rayConeWidth, refractedConeSpread, seed, bounce + 1,
                     true);
             queue[splitRecord] = packPathSegment(deferred, PATH_NO_NEXT);
             nextRecord = splitRecord;
@@ -256,7 +265,7 @@ public PathSegment tracePrimary(PathSegment seg,
             continuation = makePathSegment(
                     offsetSurfaceOrigin(hitPos, geometricNormal, deferredDir, transmitBias),
                     deferredDir, throughput * (1.0 - F), medium,
-                    rayConeWidth, rayConeSpread, seed, bounce + 1,
+                    rayConeWidth, refractedConeSpread, seed, bounce + 1,
                     true);
         }
         return continuation;

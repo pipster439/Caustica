@@ -83,6 +83,7 @@ public final class CausticaConfig {
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
+            Rt.Weather.UNDERWATER_GODRAYS_ENABLED,
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA, Rt.Sky.DIMENSION_SKY_ENABLED,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
@@ -1067,6 +1068,9 @@ public final class CausticaConfig {
             public static final FloatSetting GODRAY_STRENGTH =
                     clampedFloat("caustica.rt.weather.godRays.strength", "fog.god-rays.strength",
                             1.0f, 0.0f, 2.0f);
+            /** Underwater wave-refracted shafts, wave refraction blur, and depth-tinted water fill. */
+            public static final BooleanSetting UNDERWATER_GODRAYS_ENABLED =
+                    bool("caustica.rt.weather.underwaterGodRays", "fog.god-rays.underwater", true);
 
             private Weather() {
             }

@@ -1319,6 +1319,9 @@ public final class RtComposite {
             if (!nonEarth && CausticaConfig.Rt.Weather.WETNESS_SECONDARY_PROBE.value()) {
                 flags |= 1 << 18;
             }
+            if (!nonEarth && CausticaConfig.Rt.Weather.UNDERWATER_GODRAYS_ENABLED.value()) {
+                flags |= 1 << 17;
+            }
             if (CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL.value()) {
                 flags |= 1 << 16;
             }
