@@ -12,6 +12,7 @@ import math;
 import medium;
 import sky;
 import water;
+import weather;
 import trace;
 
 public static float3 gv_normal = float3(0.0, 0.0, 0.0);
@@ -275,6 +276,55 @@ float3 previousSkyDirection(float3 dir) {
     return rotateSkyDirection(dir, axis, -delta);
 }
 
+/**
+ * Previous-frame direction of the sky feature seen along {@code dir}. Clear sky follows the
+ * celestial rotation; when the ray crosses an enabled cloud deck, the wind-advected cloud point's
+ * direction from the previous camera is blended in so DLSS-RR reprojects drifting clouds with their
+ * true wind and parallax motion instead of smearing them.
+ */
+float3 previousSkyFeatureDirection(float3 dir) {
+    float3 celestial = previousSkyDirection(dir);
+    if (!weatherCloudsEnabled(worldPush) || dir.y <= 0.01) {
+        return celestial;
+    }
+    float dt = clamp(worldPush.weatherMotion.z - worldPush.skyPrev.w, 0.0, 0.25);
+    float2 wind = float2(worldPush.weatherMotion.x, worldPush.weatherMotion.y);
+    float3 prevCam = worldPush.camOffset - worldPush.camDelta;
+    float3 cloudDir = float3(0.0);
+    float weight = 0.0;
+
+    if (weatherLowCloudsEnabled(worldPush)) {
+        float thickness = max(worldPush.weatherClouds.w, 1.0e-3);
+        float height = weatherLowCloudBaseY(worldPush) + thickness * 0.35 - worldPush.camOffset.y;
+        if (height > 0.0) {
+            float3 p = worldPush.camOffset + dir * (height / dir.y);
+            float density = weatherLowCloudDensity(p, worldPush, false);
+            float w = saturate(density * 2.5);
+            if (w > 0.0) {
+                float3 pPrev = p - float3(wind.x, 0.0, wind.y) * dt;
+                cloudDir = normalize(pPrev - prevCam);
+                weight = w;
+            }
+        }
+    }
+    if (weatherHighCloudsEnabled(worldPush) && weight < 0.999) {
+        float thickness = max(worldPush.weatherHighClouds.w, 1.0e-3);
+        float height = weatherHighCloudBaseY(worldPush) + thickness * 0.35 - worldPush.camOffset.y;
+        if (height > 0.0) {
+            float3 p = worldPush.camOffset + dir * (height / dir.y);
+            float density = weatherHighCloudDensity(p, worldPush, false);
+            float w = saturate(density * 2.5) * (1.0 - weight);
+            if (w > 0.0) {
+                float3 pPrev = p - float3(wind.x, 0.0, wind.y) * dt;
+                float3 highDir = normalize(pPrev - prevCam);
+                cloudDir = normalize(lerp(cloudDir, highDir, w / max(weight + w, 1.0e-4)));
+                weight += w;
+            }
+        }
+    }
+    return weight > 0.0 ? normalize(lerp(celestial, cloudDir, saturate(weight))) : celestial;
+}
+
 // Resolve the captured gv_* guide state into the DLSS-RR guide images after Pass A queues continuations.
 public void writeGuides(int2 pix, float3 primaryDir, float2 jndc, float2 size, float primaryConeSpread,
                         bool underwater) {
@@ -302,7 +352,7 @@ public void writeGuides(int2 pix, float3 primaryDir, float2 jndc, float2 size, f
         // Sky is at infinity: its reprojection is the same celestial direction under the previous
         // camera, with the time-of-day rotation removed. Without this, a stationary camera reports
         // zero motion while the sun/moon/starfield keeps moving, so RR accumulates a stale sky.
-        float3 previousDir = previousSkyDirection(primaryDir);
+        float3 previousDir = previousSkyFeatureDirection(primaryDir);
         float4 prevClip = mul(worldPush.prevViewProj,
                 float4(previousDir * 1.0e6 + worldPush.camDelta, 1.0));
         motion = prevClip.w > 0.0

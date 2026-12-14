@@ -307,11 +307,11 @@ float2 weatherCloudDomainXZ(float3 rebasedP, WorldPush push) {
     return weatherWrapWorldXZ(worldXZ);
 }
 
-float weatherLowCloudBaseY(WorldPush push) {
+public float weatherLowCloudBaseY(WorldPush push) {
     return push.camOffset.y + push.weatherClouds.z;
 }
 
-float weatherHighCloudBaseY(WorldPush push) {
+public float weatherHighCloudBaseY(WorldPush push) {
     float base = push.camOffset.y + push.weatherHighClouds.z;
     // The two deck intervals must not overlap in height: weatherCompositeSky treats each deck as one
     // disjoint slab. Keep the high deck above the low deck's top even for a hand-edited TOML.
@@ -468,7 +468,7 @@ void weatherCloudDomainWarp(float2 domain, int period, int salt, out float2 warp
  * builds a taller dense tower with an anvil widening near the top. Base and top noise move each
  * cloud independently inside the configured altitude envelope.
  */
-float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
+public float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
     float coverage = saturate(push.weatherClouds.x);
     float densityScale = saturate(push.weatherClouds.y);
     float thickness = max(push.weatherClouds.w, 1.0e-3);
@@ -593,7 +593,7 @@ float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
  * and fibre density for anvil outflow. All anisotropic magnifications are integer multiples so
  * the field remains exactly periodic.
  */
-float weatherHighCloudDensity(float3 p, WorldPush push, bool detail) {
+public float weatherHighCloudDensity(float3 p, WorldPush push, bool detail) {
     float coverage = saturate(push.weatherHighClouds.x);
     float densityScale = saturate(push.weatherHighClouds.y);
     float thickness = max(push.weatherHighClouds.w, 1.0e-3);

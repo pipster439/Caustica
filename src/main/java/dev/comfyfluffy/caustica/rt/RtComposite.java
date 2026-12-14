@@ -329,7 +329,10 @@ public final class RtComposite {
     private float pendingMoonAngle;
     private float pendingStarAngle;
     private float pendingNoonTilt;
+    private float previousWeatherAnimation;
+    private float pendingWeatherAnimation;
     private boolean skyAngleHistoryValid;
+    private boolean weatherAnimationHistoryValid;
     private boolean waterWaveTimeValid;
     private long atlasSampler;
     private long materialPageSampler;
@@ -1399,7 +1402,9 @@ public final class RtComposite {
             float effectiveRainIntensity = nonEarth ? 0f : weather.rainIntensity();
             float effectiveWetness = nonEarth ? 0f : weather.wetness();
             float effectivePuddleCoverage = nonEarth ? 0f : weather.puddleCoverage();
-            SkyPush sky = skyPush();
+            float weatherPartial = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
+            float weatherAnimation = weather.animationSeconds() + weatherPartial / 20.0f;
+            SkyPush sky = skyPush(weatherAnimation);
             new WorldPushData(
                     frameInvViewProj,
                     new Float3((float) (camX - terrain.blockX), (float) (camY - terrain.blockY),
@@ -1424,7 +1429,7 @@ public final class RtComposite {
                     new Float4(effectiveFogDensity, weather.fogBaseRelative(),
                             effectiveFogFalloff, weather.fogMaxDistance()),
                     new Float4(weather.windX(), weather.windZ(),
-                            weather.animationSeconds(), effectivePrecipitation),
+                            weatherAnimation, effectivePrecipitation),
                     new Float4(effectiveSunTransmittance, effectiveThunder,
                             effectiveSnow, weather.cloudDetailScale()),
                     new Float4(weather.anchorX(), weather.anchorZ(),
@@ -1747,7 +1752,7 @@ public final class RtComposite {
      * floor — see {@code sky.MIN_VIEWER_ALTITUDE_KM}, which is set by what fp32 can resolve at planet
      * radius, not by anything visual — so zero here is safe and means "at or below sea level".
      */
-    private SkyPush skyPush() {
+    private SkyPush skyPush(float animationSeconds) {
         Minecraft mc = Minecraft.getInstance();
         float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
         var probe = mc.gameRenderer.mainCamera().attributeProbe();
@@ -1782,10 +1787,16 @@ public final class RtComposite {
         float previousSun = historyUsable ? previousSunAngle : sunAngle;
         float previousMoon = historyUsable ? previousMoonAngle : moonAngle;
         float previousStar = historyUsable ? previousStarAngle : starAngle;
+        boolean animationHistoryUsable = weatherAnimationHistoryValid
+                && animationSeconds >= previousWeatherAnimation
+                && animationSeconds - previousWeatherAnimation <= 0.5f;
+        float previousAnimation = animationHistoryUsable
+                ? previousWeatherAnimation : animationSeconds;
         pendingSunAngle = sunAngle;
         pendingMoonAngle = moonAngle;
         pendingStarAngle = starAngle;
         pendingNoonTilt = noonTilt;
+        pendingWeatherAnimation = animationSeconds;
         SkyPush result = new SkyPush(
                 new Float4(sunAngle, moonAngle, starAngle, starBrightness),
                 new Float4(lighting.sunIlluminanceLux(), lighting.moonIlluminanceLux(),
@@ -1800,7 +1811,7 @@ public final class RtComposite {
                 new Float4(sky.groundAlbedo(), sky.horizonSoftenDegrees() * toRadians,
                         CausticaConfig.Rt.Sky.SUN_QUALITY.value(),
                         CausticaConfig.Rt.Sky.SUN_CORONA.value()),
-                new Float4(previousSun, previousMoon, previousStar, 0f),
+                new Float4(previousSun, previousMoon, previousStar, previousAnimation),
                 new Float4(0f, 0f, 1f, 1f),
                 new Float4(0f, 0f, 1f, 1f));
         return result;
@@ -1811,7 +1822,9 @@ public final class RtComposite {
         previousMoonAngle = pendingMoonAngle;
         previousStarAngle = pendingStarAngle;
         previousNoonTilt = pendingNoonTilt;
+        previousWeatherAnimation = pendingWeatherAnimation;
         skyAngleHistoryValid = true;
+        weatherAnimationHistoryValid = true;
     }
 
     private static float wrappedAngleDelta(float current, float previous) {

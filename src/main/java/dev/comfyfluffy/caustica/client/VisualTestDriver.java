@@ -104,6 +104,7 @@ public final class VisualTestDriver {
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
             case "snow" -> buildSnow(client);
+            case "cloud-motion" -> buildCloudMotion(client);
             case "accept" -> {
                 buildAcceptCave(client);
                 buildAcceptForest(client);
@@ -653,6 +654,39 @@ public final class VisualTestDriver {
         captureWithDebug(client, "snow-outdoor-disabled");
         step(client, 1, () -> CausticaConfig.Rt.Weather.SNOW_ENABLED.set(true));
         command(client, "fillbiome -8 100 -8 8 140 8 minecraft:plains");
+    }
+
+    private static void buildCloudMotion(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamerule advance_time true");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fill -16 119 -16 16 119 16 stone");
+        command(client, "tp @s 0.5 120.0 0.5 0 -35");
+        step(client, 20, () -> {
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(1);
+            CausticaConfig.Rt.Weather.CLOUD_COVERAGE.set(0.65f);
+            CausticaConfig.Rt.Weather.CLOUD_DENSITY.set(0.85f);
+            CausticaConfig.Rt.Weather.WIND_SPEED.set(48.0f);
+            CausticaConfig.Rt.Weather.WIND_DIRECTION.set(45.0f);
+        });
+        step(client, 120, () -> {
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(5));
+        step(client, 10, () -> {
+        });
+        captureWithDebug(client, "cloud-motion-vectors");
+        for (int i = 2; i <= 6; i++) {
+            String label = "cloud-motion-vectors-" + i;
+            step(client, 1, () -> {
+            });
+            step(client, 0, () -> capture(client, label));
+        }
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0));
+        step(client, 10, () -> {
+        });
+        captureWithDebug(client, "cloud-motion-view");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.WIND_SPEED.set(10.0f));
     }
 
     private static void buildRain(Minecraft client) {
