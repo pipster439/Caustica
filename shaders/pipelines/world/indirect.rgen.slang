@@ -439,16 +439,34 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             float etaI = medium.current.ior;
             float etaT = entering ? entered.ior : medium.outer.ior;
 
-            float cosI = clamp(dot(-rd, n), 0.0, 1.0);
+            // Rough dielectric interfaces sample a GGX microfacet normal from the material's linear
+            // roughness; smooth materials keep the macro normal as a delta interface.
+            float dielectricRoughness = 0.0;
+            if ((worldPush.flags & WORLD_FLAG_DIELECTRIC_GGX) != 0u) {
+                dielectricRoughness = clamp(payloadRoughness(), 0.0, 1.0);
+            }
+            float3 interfaceNormal = n;
+            if (dielectricRoughness > DIELECTRIC_GGX_MIN_ALPHA) {
+                interfaceNormal = sampleGGXVNDF(n, -rd, dielectricRoughness, seed);
+            }
+            float3 reflectedDir = reflect(rd, interfaceNormal);
+            if (dot(reflectedDir, n) <= 0.0) {
+                reflectedDir = reflect(rd, n);
+            }
+
+            float cosI = clamp(dot(-rd, interfaceNormal), 0.0, 1.0);
             float F = fresnelDielectric(cosI, etaI, etaT);
-            float3 transmittedDir = refract(rd, n, etaI / etaT);
+            float3 transmittedDir = refract(rd, interfaceNormal, etaI / etaT);
+            if (dot(transmittedDir, n) > 0.0) {
+                transmittedDir = float3(0.0);
+            }
             // A dielectric still reflects nearby point emitters. NEE is evaluated once at the
             // interface, before the stochastic reflection/transmission branch, so the reflected
             // highlight does not depend on which continuation was sampled. The finite GGX width
             // keeps a smooth water surface from producing a delta-light firefly. Far LOD water skips
             // this local-light pass and keeps only celestial/sky/weather lighting.
             if (!farLod && dynamicLightsActive()) {
-                float specularRoughness = max(isWater ? 0.03 : payloadRoughness(), 0.02);
+                float specularRoughness = max(payloadRoughness(), isWater ? 0.03 : 0.02);
                 L += throughput * shadeDynamicLightsNee(hitPos, n, -rd,
                         float3(0.0), float3(F), specularRoughness, false, seed);
             }
@@ -483,12 +501,16 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // comes from the fluid mesher, which applies no inset, so it takes the ordinary bias.
             float transmitBias = isWater ? SURF_BIAS : INSET_TRANSMIT_BIAS;
 
-            bool chooseReflection = rndf(seed) < F;
+            bool chooseReflection = dot(transmittedDir, transmittedDir) <= 0.0 || rndf(seed) < F;
             if (chooseReflection) {
-                rd = reflect(rd, n);
+                // A forced reflection (microfacet TIR) samples the branch with probability 1 instead
+                // of F, so weight it by F to keep the estimator unbiased.
+                if (dot(transmittedDir, transmittedDir) <= 0.0) {
+                    throughput *= F;
+                }
+                rd = reflectedDir;
                 ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, SURF_BIAS);
             } else {
-                if (dot(transmittedDir, transmittedDir) <= 0.0) break; // TIR with F < 1 cannot happen
                 rd = normalize(transmittedDir);
                 ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, transmitBias);
                 rayConeSpread = refractedConeSpread;

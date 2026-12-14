@@ -17,6 +17,15 @@ final class RtDielectricsTest {
     }
 
     @Test
+    void waterSpritesRefractAtWaterIndex() {
+        assertEquals(RtDielectrics.WATER_IOR,
+                RtDielectrics.iorForSprite(Identifier.parse("minecraft:" + RtDielectrics.WATER_STILL_SPRITE)),
+                1.0e-6f);
+        assertEquals(RtDielectrics.WATER_IOR,
+                RtDielectrics.iorForSprite(Identifier.parse("minecraft:block/water_flow")), 1.0e-6f);
+    }
+
+    @Test
     void unknownAndNullSpritesFallBackToSodaLimeGlass() {
         assertEquals(RtDielectrics.GLASS_IOR,
                 RtDielectrics.iorForSprite(Identifier.parse("minecraft:block/glass")), 1.0e-6f);

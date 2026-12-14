@@ -358,6 +358,7 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
         materialLod = min(pageLod, effectiveMaxLod);
     }
     if (pageFeatures != 0u
+            && header.model != MATERIAL_WATER
             && (header.features & MATERIAL_FEATURE_HEIGHT) != 0u
             && materialLod <= 1.5
             && parallaxQuality >= 0 && parallaxDepth > 0.0
@@ -725,11 +726,22 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     payload.motionPrev = half3(0.0h, 0.0h, 0.0h); // static terrain: camera-only motion vector
     uint material = materialHeader.model == MATERIAL_WATER ? MATERIAL_WATER : MATERIAL_OPAQUE;
 
-    Surface surface = evaluateMaterial(materialHeader, uv, rayCone, unpackAlbedo(payload), n,
+    // Water normally uses the dedicated fluid header, whose features may carry water_still LabPBR
+    // pages; disabling the water material toggle forces the neutral profile fallback instead.
+    MaterialHeader evalHeader = materialHeader;
+    if (materialHeader.model == MATERIAL_WATER
+            && (ConstPtr<WorldPush>(pc.worldPushAddr)[0].flags & WORLD_FLAG_WATER_MATERIAL) == 0u) {
+        evalHeader.features = 0u;
+    }
+    Surface surface = evaluateMaterial(evalHeader, uv, rayCone, unpackAlbedo(payload), n,
             windingNormal, tp0, tp1, tp2, uv0, uv1, uv2, vdir,
-            materialHeader.params.x, materialHeader.params.y, emission, nonSolid);
+            evalHeader.params.x, evalHeader.params.y, emission, nonSolid);
     n = surface.normal;
-    float3 finalAlbedo = unpackAlbedo(payload) * surface.ao;
+    // Water albedo is its absorption tint, not a surface reflectance; keep it independent of
+    // normal-map AO so Beer–Lambert extinction is not darkened by a material AO channel.
+    float3 finalAlbedo = material == MATERIAL_WATER
+            ? unpackAlbedo(payload)
+            : unpackAlbedo(payload) * surface.ao;
     // Block-breaking overlay: opaque/cutout terrain (water skips — fluids aren't breakable). Decal
     // axis selection and block lookup use the unperturbed geometric normal, not the perturbed shading
     // normal, so normal-map bumps cannot shift the selected face axes or neighboring block.
@@ -747,7 +759,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     payload.f0 = half3(finalF0);
     payloadSetPacked(payload, material, finalRoughness, finalMetalness,
             surface.emission, surface.sss, materialHeader.params.z, materialHeader.params.w,
-            materialEmissionSource(materialHeader, surface.emission));
+            materialEmissionSource(evalHeader, surface.emission));
     rainStoreSurfaceMeta(payload, surface.porosity, geometricNormal.y);
     payloadSetDielectric(payload, material, entering);
     // RIS emitter-NEE membership: raygen gates this emitter's direct-hit emission term (RIS covers it).

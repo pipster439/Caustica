@@ -200,14 +200,36 @@ public PathSegment tracePrimary(PathSegment seg,
                                               payloadAlbedo(), transmission);
         float etaI = medium.current.ior;
         float etaT = entering ? entered.ior : medium.outer.ior;
-        float F = fresnelDielectric(clamp(dot(-rd, n), 0.0, 1.0), etaI, etaT);
-        float3 transmittedDir = refract(rd, n, etaI / etaT);
+        // Rough dielectric interfaces sample a GGX microfacet normal from the material's linear
+        // roughness; smooth materials keep the deterministic macro normal so delta glass/water
+        // stays noise-free.
+        float dielectricRoughness = 0.0;
+        if ((worldPush.flags & WORLD_FLAG_DIELECTRIC_GGX) != 0u) {
+            dielectricRoughness = clamp(payloadRoughness(), 0.0, 1.0);
+        }
+        float3 interfaceNormal = n;
+        if (dielectricRoughness > DIELECTRIC_GGX_MIN_ALPHA) {
+            interfaceNormal = sampleGGXVNDF(n, -rd, dielectricRoughness, seed);
+        }
+        float3 reflectedDir = reflect(rd, interfaceNormal);
+        if (dot(reflectedDir, n) <= 0.0) {
+            reflectedDir = reflect(rd, n);
+        }
+        float F = fresnelDielectric(clamp(dot(-rd, interfaceNormal), 0.0, 1.0), etaI, etaT);
+        float3 transmittedDir = refract(rd, interfaceNormal, etaI / etaT);
+        if (dot(transmittedDir, n) > 0.0) {
+            // A tilted microfacet cannot refract through the macro plane; keep the ray on the
+            // reflection branch rather than crossing the medium stack in the wrong direction.
+            transmittedDir = float3(0.0);
+        }
         float transmitBias = isWater ? SURF_BIAS : INSET_TRANSMIT_BIAS;
 
         if (bounce == 0) {
             bool interfaceEmissive = payloadEmission() > 0.0;
+            float guideRoughness = dielectricRoughness > DIELECTRIC_GGX_MIN_ALPHA
+                    ? dielectricRoughness : 0.0;
             gv_normal = n;
-            gv_rough = 0.0;
+            gv_rough = guideRoughness;
             gv_albedo = float3(0.0, 0.0, 0.0);
             gv_emissive = interfaceEmissive;
             gv_hitCamRel = hitPos - worldPush.camOffset;
@@ -216,7 +238,7 @@ public PathSegment tracePrimary(PathSegment seg,
             gv_motionObjDisp = isWater ? float3(0.0, 0.0, 0.0) : payload.motionPrev;
             gv_spec = makeSpecSurface(gv_hitCamRel, n, previousNormal, geometricNormal,
                                       isWater ? float3(0.0, 0.0, 0.0) : float3(payload.motionPrev),
-                                      gv_rough, float3(F, F, F));
+                                      guideRoughness, float3(F, F, F));
             if (dot(transmittedDir, transmittedDir) > 0.0) {
                 MediumStack guideMedium = medium;
                 if (entering) {
@@ -251,7 +273,6 @@ public PathSegment tracePrimary(PathSegment seg,
                     true);
             queue[splitRecord] = packPathSegment(deferred, PATH_NO_NEXT);
             nextRecord = splitRecord;
-            float3 reflectedDir = reflect(rd, n);
             PathSegment reflected = makePathSegment(
                     offsetSurfaceOrigin(hitPos, geometricNormal, reflectedDir, SURF_BIAS),
                     reflectedDir, throughput * F, medium,
@@ -263,7 +284,6 @@ public PathSegment tracePrimary(PathSegment seg,
         bool hasTransmission = dot(transmittedDir, transmittedDir) > 0.0;
         PathSegment continuation;
         if (!hasTransmission || F >= 1.0) {
-            float3 reflectedDir = reflect(rd, n);
             continuation = makePathSegment(
                     offsetSurfaceOrigin(hitPos, geometricNormal, reflectedDir, SURF_BIAS),
                     reflectedDir, throughput * F, medium,

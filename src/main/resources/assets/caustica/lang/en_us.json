@@ -77,6 +77,10 @@
 	"caustica.options.materials.parallaxDepth": "Parallax Depth",
 	"caustica.options.materials.dielectricEmission": "Dielectric Emission",
 	"caustica.options.materials.dielectricEmission.tooltip": "Shade LabPBR or heuristic emission authored on glass, ice, and other dielectrics at the interface instead of forcing their emission to zero.",
+	"caustica.options.materials.dielectricGgx": "Rough Dielectric GGX",
+	"caustica.options.materials.dielectricGgx.tooltip": "Sample a GGX microfacet normal from material roughness for glass, ice, and water reflection and refraction. Disabling treats every dielectric interface as a mirror using the macro normal.",
+	"caustica.options.materials.waterPbr": "Water LabPBR Material",
+	"caustica.options.materials.waterPbr.tooltip": "Apply the block/water_still LabPBR specular and normal maps to fluid water surfaces instead of the neutral water profile fallback.",
 
 	"caustica.options.lighting.header": "Dynamic Lights",
 	"caustica.options.lighting.dynamicLights": "Ray-Traced Dynamic Lights",

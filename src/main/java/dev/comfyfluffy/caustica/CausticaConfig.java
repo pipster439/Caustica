@@ -96,6 +96,7 @@ public final class CausticaConfig {
             Rt.Materials.TAIL_MIPS, Rt.Materials.PARALLAX_ENABLED,
             Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
             Rt.Materials.DIELECTRIC_EMISSION,
+            Rt.Materials.DIELECTRIC_GGX, Rt.Materials.WATER_PBR,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
         };
@@ -1114,6 +1115,19 @@ public final class CausticaConfig {
             /** Shade LabPBR/heuristic emission authored on dielectrics (glass, ice, water) at the interface. */
             public static final BooleanSetting DIELECTRIC_EMISSION =
                     bool("caustica.rt.materials.dielectricEmission", "materials.dielectric-emission", true);
+            /**
+             * Roughness-aware GGX microfacet reflection/refraction for glass, ice, and water instead of
+             * an always-mirror dielectric interface. Uses the material's linear roughness (LabPBR specular
+             * red or JSON roughness override).
+             */
+            public static final BooleanSetting DIELECTRIC_GGX =
+                    bool("caustica.rt.materials.dielectricGgx", "materials.dielectric-ggx", true);
+            /**
+             * Resolve the block/water_still LabPBR material page (specular roughness/emission and normal
+             * map) onto the fluid water material instead of using the neutral water profile fallback.
+             */
+            public static final BooleanSetting WATER_PBR =
+                    bool("caustica.rt.materials.waterPbr", "materials.water-pbr", true);
 
             private Materials() {
             }

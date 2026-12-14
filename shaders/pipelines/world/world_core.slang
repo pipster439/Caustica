@@ -64,6 +64,9 @@ public static const float RAY_TMIN = 0.001;   // tiny tmin: the normal offset al
 
 // Water is a smooth dielectric. IOR 1.333; absorption is per-block Beer-Lambert extinction.
 public static const float WATER_IOR = 1.333;
+// Dielectric roughness at or below this stays a delta mirror/refraction interface; above it the
+// interface samples a GGX microfacet normal.
+public static const float DIELECTRIC_GGX_MIN_ALPHA = 0.01;
 public static const float3 SKY_SPEC_ALBEDO = float3(0.5, 0.5, 0.5); // RR guide default for sky pixels.
 public static const float3 SKY_DIFF_ALBEDO = float3(0.5, 0.5, 0.5);
 

@@ -163,8 +163,22 @@ public final class RtMaterialRegistry {
             }
         }
         int waterId = headers.size();
-        add(headers, descriptions, grids, compileDesc(MODEL_WATER, 0, RtMaterials.Profile.WATER,
-                false, true, RtMaterialDesc.EmissionSummary.NONE), whiteAverage(), fallbackEntry, null);
+        // The fluid mesher assigns the singleton water header (no per-sprite resolve), but a
+        // resource pack's water_still LabPBR maps can still drive its roughness, normal, and
+        // emission. The compiled page transform comes from that sprite; the header keeps the
+        // neutral white average used for translucent shadow filtering.
+        TextureAtlasSprite waterSprite = findSprite(sprites, RtDielectrics.WATER_STILL_SPRITE);
+        RtBlockMaterials.Entry waterEntry = waterSprite != null
+                ? entriesBySprite.getOrDefault(waterSprite, fallbackEntry) : fallbackEntry;
+        int waterFeatures = waterEntry.features()
+                & (FEATURE_SPEC | FEATURE_NORMAL | FEATURE_HEURISTIC_EMISSION | FEATURE_HEIGHT);
+        add(headers, descriptions, grids,
+                compileDesc(MODEL_WATER, waterFeatures, RtMaterials.Profile.WATER, false,
+                        waterFeatures == 0,
+                        waterFeatures != 0
+                                ? waterEntry.emissionSummary()
+                                : RtMaterialDesc.EmissionSummary.NONE),
+                whiteAverage(), waterEntry, null);
         int lavaId = headers.size();
         // Lava's fluid mesher assigns this singleton id (no sprite resolve), so its light color comes from
         // the lava_still albedo grid, producing a mean-color area light.
@@ -531,11 +545,17 @@ public final class RtMaterialRegistry {
     private static RtEmissionGrid albedoGridFor(List<TextureAtlasSprite> sprites,
                                                 Map<TextureAtlasSprite, SpriteStats> spriteStats,
                                                 String name) {
+        TextureAtlasSprite sprite = findSprite(sprites, name);
+        if (sprite == null) return null;
+        SpriteStats stats = spriteStats.get(sprite);
+        return stats != null ? stats.albedoGrid() : null;
+    }
+
+    private static TextureAtlasSprite findSprite(List<TextureAtlasSprite> sprites, String name) {
         Identifier id = Identifier.withDefaultNamespace(name);
         for (TextureAtlasSprite sprite : sprites) {
             if (sprite.contents().name().equals(id)) {
-                SpriteStats stats = spriteStats.get(sprite);
-                return stats != null ? stats.albedoGrid() : null;
+                return sprite;
             }
         }
         return null;
