@@ -112,6 +112,7 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS));
         list.addBig(boolOption("caustica.options.lighting.heldItemLighting",
                 CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING));
+        list.addBig(dynamicLightQualityOption());
         list.addBig(floatOption("caustica.options.lighting.dynamicLightBrightness",
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS, 0, 400, 100.0f, "%.2f",
                 "caustica.options.unit.scale"));
@@ -273,6 +274,25 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 new OptionInstance.Enum<>(modes, Codec.STRING),
                 initialMode,
                 setting::set);
+    }
+
+    private static OptionInstance<Integer> dynamicLightQualityOption() {
+        CausticaConfig.IntSetting setting = CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY;
+        List<Integer> values = List.of(0, 1, 2);
+        int initialValue = Math.clamp(setting.value(), 0, 2);
+        return new OptionInstance<>(
+                "caustica.options.lighting.dynamicLightQuality",
+                tooltip("caustica.options.lighting.dynamicLightQuality.tooltip"),
+                (caption, value) -> Options.genericValueLabel(caption,
+                        Component.translatable("caustica.options.lighting.dynamicLightQuality."
+                                + dynamicLightQualityName(value))),
+                new OptionInstance.Enum<>(values, Codec.INT),
+                initialValue,
+                setting::set);
+    }
+
+    private static String dynamicLightQualityName(int value) {
+        return value <= 0 ? "uniform" : value == 1 ? "weighted" : "weightedRis";
     }
 
     private static OptionInstance<Integer> cloudTypeOption() {

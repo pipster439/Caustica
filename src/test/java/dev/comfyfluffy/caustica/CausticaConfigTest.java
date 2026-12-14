@@ -212,6 +212,8 @@ final class CausticaConfigTest {
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.restir.tile-pool")));
         assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.dynamic.quality")));
+        assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("overlay.block-outline.enabled")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("diagnostics.heavy-crash-diagnostics")));
@@ -375,6 +377,26 @@ final class CausticaConfigTest {
         } finally {
             candidates.set(previousCandidates);
             tilePool.set(previousPool);
+        }
+    }
+
+    @Test
+    void dynamicLightQualityAcceptsConfiguredTiersAndClampsInvalidValues() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.IntSetting quality = CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY;
+        assertEquals(1, quality.defaultValue());
+        int previous = quality.value();
+        try {
+            quality.set(0);
+            assertEquals(0, quality.value());
+            quality.set(2);
+            assertEquals(2, quality.value());
+            quality.set(7);
+            assertEquals(1, quality.value());
+            quality.set(-3);
+            assertEquals(1, quality.value());
+        } finally {
+            quality.set(previous);
         }
     }
 

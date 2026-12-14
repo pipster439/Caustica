@@ -27,6 +27,11 @@ public final class DynamicLightAccumulator {
     private final float[] b = new float[MAX_CAPACITY];
     private final int[] flags = new int[MAX_CAPACITY];
     private final double[] distanceSquared = new double[MAX_CAPACITY];
+    private final float[] weights = new float[MAX_CAPACITY];
+    private final double[] aliasScaled = new double[MAX_CAPACITY];
+    private final int[] aliasIndex = new int[MAX_CAPACITY];
+    private final int[] aliasSmall = new int[MAX_CAPACITY];
+    private final int[] aliasLarge = new int[MAX_CAPACITY];
 
     private int count;
     private int limit;
@@ -206,6 +211,83 @@ public final class DynamicLightAccumulator {
         for (int i = 0; i < count; i++) {
             DynamicLightPacker.write(dst, i * DynamicLightPacker.BYTES,
                     x[i], y[i], z[i], radius[i], r[i], g[i], b[i], flags[i]);
+        }
+    }
+
+    /**
+     * Build and write the Vose alias table after the light records. Each light's proposal weight
+     * combines emitted luminance, finite support radius, and camera distance so nearby bright
+     * lights dominate sampling while every included light keeps a strictly positive probability.
+     * Layout matches {@link DynamicLightAliasLayout} and the shader-side lookup.
+     */
+    public void writeAliasTo(ByteBuffer dst, int capacity) {
+        if (capacity <= 0 || capacity < count) {
+            throw new IllegalArgumentException("dynamic-light alias capacity " + capacity
+                    + " cannot hold " + count + " lights");
+        }
+        int required = DynamicLightAliasLayout.totalBytes(capacity);
+        if (dst.capacity() < required) {
+            throw new IllegalArgumentException("dynamic-light buffer is too small: " + dst.capacity());
+        }
+        sortByDistance();
+        double weightSum = 0.0;
+        for (int i = 0; i < count; i++) {
+            float luma = 0.27222872f * r[i] + 0.67408177f * g[i] + 0.05368952f * b[i];
+            double r2 = (double) radius[i] * (double) radius[i];
+            double weight = Math.max(0.0, luma) * r2 / (distanceSquared[i] + r2 + 1.0e-4);
+            if (!(weight > 0.0) || !Double.isFinite(weight)) {
+                weight = 1.0e-12;
+            }
+            float weightF = (float) weight;
+            if (!(weightF > 0.0f)) {
+                weightF = Float.MIN_NORMAL;
+            }
+            weights[i] = weightF;
+            weightSum += weightF;
+        }
+        int header = DynamicLightAliasLayout.headerOffset(capacity);
+        float invWeightSum = weightSum > 0.0 ? (float) (1.0 / weightSum) : 0.0f;
+        dst.putFloat(header + DynamicLightAliasLayout.INV_WEIGHT_SUM_OFFSET, invWeightSum);
+        dst.putInt(header + DynamicLightAliasLayout.INV_WEIGHT_SUM_OFFSET + 4, 0);
+        if (count == 0) {
+            return;
+        }
+        int smallCount = 0;
+        int largeCount = 0;
+        for (int i = 0; i < count; i++) {
+            aliasScaled[i] = weights[i] * (double) count / weightSum;
+            if (aliasScaled[i] < 1.0) {
+                aliasSmall[smallCount++] = i;
+            } else {
+                aliasLarge[largeCount++] = i;
+            }
+        }
+        while (smallCount > 0 && largeCount > 0) {
+            int small = aliasSmall[--smallCount];
+            int large = aliasLarge[--largeCount];
+            aliasIndex[small] = large;
+            aliasScaled[large] = aliasScaled[large] + aliasScaled[small] - 1.0;
+            if (aliasScaled[large] < 1.0) {
+                aliasSmall[smallCount++] = large;
+            } else {
+                aliasLarge[largeCount++] = large;
+            }
+        }
+        while (largeCount > 0) {
+            int large = aliasLarge[--largeCount];
+            aliasIndex[large] = large;
+            aliasScaled[large] = 1.0;
+        }
+        while (smallCount > 0) {
+            int small = aliasSmall[--smallCount];
+            aliasIndex[small] = small;
+            aliasScaled[small] = 1.0;
+        }
+        for (int i = 0; i < count; i++) {
+            float accept = (float) Math.clamp(aliasScaled[i], 0.0, 1.0);
+            DynamicLightAliasPacker.write(dst, DynamicLightAliasLayout.aliasEntryOffset(capacity, i),
+                    aliasIndex[i], accept);
+            dst.putFloat(DynamicLightAliasLayout.weightOffset(capacity, i), weights[i]);
         }
     }
 

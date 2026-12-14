@@ -1,4 +1,4 @@
-package dev.comfyfluffy.caustica.rt.light.dynamic;
+﻿package dev.comfyfluffy.caustica.rt.light.dynamic;
 
 import org.junit.jupiter.api.Test;
 
@@ -130,6 +130,79 @@ final class DynamicLightAccumulatorTest {
 
         accumulator.begin(0, 1.0f, 1.0f, 99.0, 64.0, -50.0, 10.0, 20.0, 30.0);
         assertEquals(0, accumulator.lightLevelAt(100.0, 64.0, -50.0));
+    }
+
+    @Test
+    void aliasTableMatchesNormalizedWeightsAndVoseProbabilities() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        int capacity = 4;
+        accumulator.begin(capacity, 1.0f, 1.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        assertTrue(accumulator.offer(1L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_DROPPED));
+        assertTrue(accumulator.offer(2L, 10.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_DROPPED));
+        assertTrue(accumulator.offer(3L, 50.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_DROPPED));
+        assertEquals(3, accumulator.count());
+
+        ByteBuffer buffer = ByteBuffer.allocate(DynamicLightAliasLayout.totalBytes(capacity))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        accumulator.writeTo(buffer);
+        accumulator.writeAliasTo(buffer, capacity);
+
+        float invWeightSum = buffer.getFloat(
+                DynamicLightAliasLayout.headerOffset(capacity) + DynamicLightAliasLayout.INV_WEIGHT_SUM_OFFSET);
+        float[] weights = new float[3];
+        double weightSum = 0.0;
+        for (int i = 0; i < 3; i++) {
+            weights[i] = buffer.getFloat(DynamicLightAliasLayout.weightOffset(capacity, i));
+            assertTrue(weights[i] > 0.0f);
+            weightSum += weights[i];
+        }
+        assertEquals(1.0 / weightSum, invWeightSum, 1.0e-5);
+
+        // offer() normalises the profile colour so its luminance equals the requested intensity (100 cd).
+        double luma = TEST_PROFILE.intensityCd();
+        double[] distances = {1.0, 10.0, 50.0};
+        for (int i = 0; i < 3; i++) {
+            double expected = luma * 100.0 / (distances[i] * distances[i] + 100.0 + 1.0e-4);
+            assertEquals(expected, weights[i], 1.0e-3 * expected + 1.0e-5);
+        }
+
+        // Reconstruct each light's Vose probability: self accept plus every alias column pointing at it.
+        double[] probabilities = new double[3];
+        for (int column = 0; column < 3; column++) {
+            int entry = DynamicLightAliasLayout.aliasEntryOffset(capacity, column);
+            int aliasIndex = buffer.getInt(entry);
+            float accept = buffer.getFloat(entry + 4);
+            assertTrue(aliasIndex >= 0 && aliasIndex < 3);
+            assertTrue(accept >= 0.0f && accept <= 1.0f);
+            probabilities[column] += accept / 3.0;
+            if (aliasIndex != column) {
+                probabilities[aliasIndex] += (1.0 - accept) / 3.0;
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            assertEquals(weights[i] * invWeightSum, probabilities[i], 1.0e-4);
+        }
+    }
+
+    @Test
+    void aliasTableRejectsUndersizedBuffersAndCapacities() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(2, 1.0f, 1.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        assertTrue(accumulator.offer(1L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+        assertTrue(accumulator.offer(2L, 2.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+
+        ByteBuffer small = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> accumulator.writeAliasTo(small, 2));
+        ByteBuffer capacityTooSmall = ByteBuffer.allocate(DynamicLightAliasLayout.totalBytes(2))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> accumulator.writeAliasTo(capacityTooSmall, 1));
     }
 
     @Test

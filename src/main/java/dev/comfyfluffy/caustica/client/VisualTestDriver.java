@@ -110,6 +110,7 @@ public final class VisualTestDriver {
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
             case "restir-pool" -> buildRestirPool(client);
+            case "dynamic-light-quality" -> buildDynamicLightQuality(client);
             case "snow" -> buildSnow(client);
             case "cloud-motion" -> buildCloudMotion(client);
             case "fog-tail" -> buildFogTail(client);
@@ -1109,6 +1110,52 @@ public final class VisualTestDriver {
         });
     }
 
+    private static void buildDynamicLightQuality(Minecraft client) {
+        command(client, "gamemode spectator");
+        command(client, "gamerule advance_time false");
+        command(client, "time set midnight");
+        command(client, "weather clear");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "kill @e[type=minecraft:blaze]");
+        command(client, "kill @e[type=minecraft:magma_cube]");
+        command(client, "forceload add -16 -16 16 16");
+        // Enclosed dark room with several emissive mobs so the weighted alias proposal and RIS tiers
+        // have multiple dynamic lights of different intensity and range to choose from.
+        command(client, "fill -12 119 -12 12 127 12 stone");
+        command(client, "fill -11 120 -11 11 126 11 air");
+        command(client, "fill -8 120 -8 8 120 8 smooth_quartz");
+        command(client, "summon minecraft:blaze -6 121 -4");
+        command(client, "summon minecraft:blaze 5 121 -5");
+        command(client, "summon minecraft:blaze 0 122 -7");
+        command(client, "summon minecraft:blaze 6 123 3");
+        command(client, "summon minecraft:magma_cube -6 121 2");
+        command(client, "tp @s 0.5 121.0 8.5 180 8");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(0);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 80, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "dynamic-quality-uniform");
+        step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(1));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "dynamic-quality-weighted");
+        step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "dynamic-quality-weighted-ris");
+        step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(1));
+    }
+
     private static void freezeExposure(Minecraft client) {
         if ("accept".equals(SCENARIO)) {
             return;
@@ -1250,12 +1297,13 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.get(),
                 CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.get());
         CausticaMod.LOGGER.info(
-                "visual test {}: risCandidates={} restirEnabled={} restirQuality={} restirTilePool={}",
+                "visual test {}: risCandidates={} restirEnabled={} restirQuality={} restirTilePool={} dynamicLightQuality={}",
                 label,
                 CausticaConfig.Rt.Lights.RIS_CANDIDATES.get(),
                 CausticaConfig.Rt.Lights.RESTIR_ENABLED.get(),
                 CausticaConfig.Rt.Lights.RESTIR_QUALITY.get(),
-                CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.get());
+                CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.get(),
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.get());
     }
 
     private static void finish(Minecraft client) {

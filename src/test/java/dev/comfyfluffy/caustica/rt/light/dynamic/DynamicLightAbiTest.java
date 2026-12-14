@@ -1,5 +1,6 @@
 package dev.comfyfluffy.caustica.rt.light.dynamic;
 
+import dev.comfyfluffy.caustica.CausticaConfig;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushConstantsData;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class DynamicLightAbiTest {
     @Test
@@ -42,5 +44,45 @@ final class DynamicLightAbiTest {
 
         assertEquals(address, buffer.getLong(88));
         assertEquals(928, WorldPushData.BYTE_SIZE);
+    }
+
+    @Test
+    void aliasTableLayoutFollowsTheFixedCapacityLightRecords() {
+        int capacity = RtDynamicLightBuffer.CAPACITY;
+        assertEquals(256, capacity);
+        assertEquals(8, DynamicLightAliasPacker.BYTES);
+        assertEquals(8, DynamicLightAliasLayout.HEADER_BYTES);
+        assertEquals(8192, DynamicLightAliasLayout.headerOffset(capacity));
+        assertEquals(8200, DynamicLightAliasLayout.aliasEntriesOffset(capacity));
+        assertEquals(8200, DynamicLightAliasLayout.aliasEntryOffset(capacity, 0));
+        assertEquals(8208, DynamicLightAliasLayout.aliasEntryOffset(capacity, 1));
+        assertEquals(10248, DynamicLightAliasLayout.weightsOffset(capacity));
+        assertEquals(10248, DynamicLightAliasLayout.weightOffset(capacity, 0));
+        assertEquals(11272, DynamicLightAliasLayout.totalBytes(capacity));
+        assertEquals(11272, RtDynamicLightBuffer.BYTES);
+
+        ByteBuffer entry = ByteBuffer.allocate(DynamicLightAliasPacker.BYTES)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        DynamicLightAliasPacker.write(entry, 0, 5, 0.25f);
+        assertEquals(5, entry.getInt(DynamicLightAliasPacker.ALIAS_INDEX_OFFSET));
+        assertEquals(0.25f, entry.getFloat(DynamicLightAliasPacker.ACCEPT_OFFSET));
+    }
+
+    @Test
+    void stateFlagsPackDynamicLightQualityBits() {
+        RtDynamicLightBuffer buffer = new RtDynamicLightBuffer();
+        CausticaConfig.IntSetting quality = CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY;
+        int previous = quality.value();
+        try {
+            for (int q = DynamicLightFlags.MIN_QUALITY; q <= DynamicLightFlags.MAX_QUALITY; q++) {
+                quality.set(q);
+                int flags = buffer.stateFlags();
+                assertEquals(q, (flags & DynamicLightFlags.STATE_QUALITY_MASK)
+                        >>> DynamicLightFlags.STATE_QUALITY_SHIFT);
+                assertTrue((flags & DynamicLightFlags.STATE_FADE_ACTIVE) == 0);
+            }
+        } finally {
+            quality.set(previous);
+        }
     }
 }

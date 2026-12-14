@@ -125,7 +125,7 @@ public struct WorldPush {
     public float4   rainResponse;     // x albedo darkening, y roughness multiplier, z splash strength, w ripple strength
     public float4   rainOcclusion;    // x/z world-stable XZ anchor, y terrain rebase Y, w sky-visibility strength
     public float4   rainLimits;       // x density scale, y max distance, z splash radius, w previous time (s)
-    public uint4    dynamicLightState; // x count, y capacity, z flags, w generation
+    public uint4    dynamicLightState; // x count, y capacity, z flags (bit0 fade, bits8..9 quality), w generation
     // x fog quality 0..2 (Low/Medium/High), y shelter occlusion strength 0..1, z cave dust density
     // per block (0 disables the sheltered dust layer), w cloud quality 0..2 (Low/Medium/High).
     public float4   weatherFogExtra;
@@ -152,6 +152,14 @@ public struct DynamicLight {
     public float  radius;
     public float3 intensity;
     public uint   flags;
+};
+
+// Eight-byte Vose alias column for the dynamic-light proposal distribution. The table, its
+// header ({float invWeightSum; uint reserved;}), and the per-light weights follow the fixed
+// capacity light records in pc.dynamicLightAddr (see DynamicLightAliasLayout).
+public struct DynamicLightAlias {
+    public uint  aliasIndex;
+    public float accept;
 };
 
 public static const uint WORLD_FLAG_REALISTIC_RAIN = 1u << 11u;

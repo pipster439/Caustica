@@ -92,6 +92,7 @@ public final class CausticaConfig {
             Rt.Terrain.LOD_SLOPE_NORMALS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.HELD_ITEM_LIGHTING,
             Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
+            Rt.Lights.DYNAMIC_LIGHT_QUALITY,
             Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY, Rt.Lights.RESTIR_TILE_POOL,
             Rt.Materials.TAIL_MIPS, Rt.Materials.PARALLAX_ENABLED,
             Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
@@ -1152,6 +1153,13 @@ public final class CausticaConfig {
             /** Light the screen-fixed first-person held item from its emission and nearby dynamic lights. */
             public static final BooleanSetting HELD_ITEM_LIGHTING =
                     bool("caustica.rt.heldItemLighting", "lights.held-item.enabled", true);
+            /**
+             * 0 = Uniform 1-of-N selection, 1 = intensity/range-weighted Vose alias proposal (one
+             * sample), 2 = weighted alias RIS over four candidates with one shadow ray on the winner.
+             */
+            public static final IntSetting DYNAMIC_LIGHT_QUALITY =
+                    intChoice("caustica.rt.dynamicLightQuality", "lights.dynamic.quality", 1,
+                            List.of(0, 1, 2));
             public static final FloatSetting DYNAMIC_LIGHT_BRIGHTNESS =
                     clampedFloat("caustica.rt.dynamicLightBrightness",
                             "lights.dynamic.brightness", 1.0f, 0.0f, 4.0f);

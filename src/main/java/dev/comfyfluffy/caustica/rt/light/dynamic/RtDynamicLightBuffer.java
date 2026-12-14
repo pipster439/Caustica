@@ -21,7 +21,7 @@ import java.util.Objects;
 public final class RtDynamicLightBuffer {
     public static final int RING_SIZE = 4;
     public static final int CAPACITY = DynamicLightAccumulator.MAX_CAPACITY;
-    public static final int BYTES = CAPACITY * DynamicLightPacker.BYTES;
+    public static final int BYTES = DynamicLightAliasLayout.totalBytes(CAPACITY);
 
     private final DynamicLightCollector collector = new DynamicLightCollector();
     private Slot[] ring;
@@ -80,7 +80,8 @@ public final class RtDynamicLightBuffer {
         }
 
         accumulator.writeTo(slot.mapped);
-        slot.buffer.flush(0L, (long) count * DynamicLightPacker.BYTES);
+        accumulator.writeAliasTo(slot.mapped, CAPACITY);
+        slot.buffer.flush(0L, BYTES);
         publishedAddress = slot.buffer.deviceAddress;
     }
 
@@ -109,7 +110,10 @@ public final class RtDynamicLightBuffer {
     }
 
     public int stateFlags() {
-        return fadeActive ? DynamicLightFlags.STATE_FADE_ACTIVE : 0;
+        int flags = fadeActive ? DynamicLightFlags.STATE_FADE_ACTIVE : 0;
+        int quality = Math.clamp(CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.value(),
+                DynamicLightFlags.MIN_QUALITY, DynamicLightFlags.MAX_QUALITY);
+        return flags | (quality << DynamicLightFlags.STATE_QUALITY_SHIFT);
     }
 
     public int generation() {

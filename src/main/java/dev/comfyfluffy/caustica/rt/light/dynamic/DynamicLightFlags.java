@@ -23,6 +23,11 @@ public final class DynamicLightFlags {
 
     /** {@code WorldPush.dynamicLightState.z} bit indicating at least one included light is fading. */
     public static final int STATE_FADE_ACTIVE = 1;
+    /** Bits 8..9 of {@code WorldPush.dynamicLightState.z} carry the dynamic-light sampling quality. */
+    public static final int STATE_QUALITY_SHIFT = 8;
+    public static final int STATE_QUALITY_MASK = 3 << STATE_QUALITY_SHIFT;
+    public static final int MIN_QUALITY = 0;
+    public static final int MAX_QUALITY = 2;
 
     private DynamicLightFlags() {
     }
