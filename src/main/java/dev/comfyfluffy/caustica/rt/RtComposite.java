@@ -1431,8 +1431,7 @@ public final class RtComposite {
             float effectiveRainIntensity = nonEarth ? 0f : weather.rainIntensity();
             float effectiveWetness = nonEarth ? 0f : weather.wetness();
             float effectivePuddleCoverage = nonEarth ? 0f : weather.puddleCoverage();
-            float weatherPartial = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
-            float weatherAnimation = weather.animationSeconds() + weatherPartial / 20.0f;
+            float weatherAnimation = weather.animationSeconds();
             SkyPush sky = skyPush(weatherAnimation);
             new WorldPushData(
                     frameInvViewProj,
@@ -1507,6 +1506,7 @@ public final class RtComposite {
                             CausticaConfig.Rt.Weather.GODRAY_STRENGTH.value(),
                             CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.value()
                                     ? 1f + CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.value() : 0f),
+                    new Float4(weather.windOffsetX(), weather.windOffsetZ(), 0f, 0f),
                     roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);

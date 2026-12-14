@@ -20,6 +20,8 @@
 	"caustica.options.weather.stormLightStrength.tooltip": "How strongly rain and thunder reduce direct sunlight. Zero leaves sunlight unchanged; 100% removes it at full storm intensity.",
 	"caustica.options.weather.stormSkyDarkening": "Storm Sky Darkening",
 	"caustica.options.weather.stormSkyDarkening.tooltip": "How strongly rain and thunder darken the sky and cloud ambient light. Zero leaves the sky unchanged; 100% is the darkest overcast setting.",
+	"caustica.options.weather.precisionWrap": "Double-Precision Weather Wrap",
+	"caustica.options.weather.precisionWrap.tooltip": "Fold wind advection and weather animation time in double precision on the CPU so long world times do not quantize clouds or rain. Disabling reproduces the legacy f32 accumulation for diagnostics.",
 
 	"caustica.options.rain.header": "Rain and Wetness",
 	"caustica.options.rain.realisticRain": "Realistic Rain",

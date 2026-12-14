@@ -297,13 +297,12 @@ float2 weatherWrapWorldXZ(float2 worldXZ) {
 }
 
 /**
- * Wind-advected world-XZ noise domain. Subtracting the displacement translates the pattern toward
- * positive wind; the final wrap is exact because the value-noise lattice repeats over this period.
+ * Wind-advected world-XZ noise domain. Subtracting the CPU-prewrapped displacement translates the
+ * pattern toward positive wind without losing phase to f32 time growth; the final wrap is exact
+ * because the value-noise lattice repeats over this period.
  */
 float2 weatherCloudDomainXZ(float3 rebasedP, WorldPush push) {
-    float2 wind = float2(push.weatherMotion.x, push.weatherMotion.y);
-    float seconds = max(push.weatherMotion.z, 0.0);
-    float2 worldXZ = rebasedP.xz + weatherRebaseOriginXZ(push) - wind * seconds;
+    float2 worldXZ = rebasedP.xz + weatherRebaseOriginXZ(push) - push.weatherAdvection.xy;
     return weatherWrapWorldXZ(worldXZ);
 }
 

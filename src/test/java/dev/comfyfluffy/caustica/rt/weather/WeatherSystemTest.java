@@ -514,6 +514,7 @@ final class WeatherSystemTest {
                 -1.0f, 2.0f,
                 Float.NaN, Float.POSITIVE_INFINITY,
                 Float.NEGATIVE_INFINITY, Float.NaN,
+                8_193.5f, -1.5f,
                 -5.0f, 0.1f, -3, 99,
                 1.0f, Float.NaN, -1.0f, 1.0e6f,
                 2.0f, -1.0f, 2.0f, false,
@@ -529,6 +530,8 @@ final class WeatherSystemTest {
         assertEquals(16.0f, state.cloudThickness());
         assertEquals(0.0f, state.windX());
         assertEquals(0.0f, state.windZ());
+        assertEquals(1.5f, state.windOffsetX());
+        assertEquals(4_094.5f, state.windOffsetZ());
         assertEquals(0.0f, state.animationSeconds());
         assertEquals(0.25f, state.cloudDetailScale());
         assertEquals(8, state.cloudSteps());
@@ -593,6 +596,63 @@ final class WeatherSystemTest {
         }
     }
 
+    @Test
+    void windAdvectionAndTimesWrapInDoublePrecisionForLongWorldTime() {
+        Tuning tuning = tuning().wind(10.0f, 45.0f).build();
+        long ticks = 20_000_000_600L;
+        WeatherState state = compute("vanilla", 0.0f, 0.0f, false, ticks, 0L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, tuning);
+        double seconds = ticks / 20.0;
+        double rawX = (double) state.windX() * seconds;
+        double rawZ = (double) state.windZ() * seconds;
+        float expectedFractionalX = (float) (rawX - Math.floor(rawX / 4096.0) * 4096.0);
+        float expectedFractionalZ = (float) (rawZ - Math.floor(rawZ / 4096.0) * 4096.0);
+        // The legacy path multiplies wind by an f32-truncated timestamp; at this timestamp its ULP is
+        // 8 seconds, so the old offset diverges by tens of blocks from the double-precision wrap.
+        float legacySeconds = (float) seconds;
+        float legacyOffsetX = WeatherSystem.wrapPeriod(
+                (double) state.windX() * (double) legacySeconds, 4096.0);
+
+        assertEquals(expectedFractionalX, state.windOffsetX(), 0.01f);
+        assertEquals(expectedFractionalZ, state.windOffsetZ(), 0.01f);
+        assertTrue(Math.abs(legacyOffsetX - state.windOffsetX()) > 1.0f,
+                "double-precision wrap must avoid the f32 time quantization present in the legacy path");
+        assertTrue(state.windOffsetX() >= 0.0f && state.windOffsetX() < 4096.0f);
+        assertTrue(state.windOffsetZ() >= 0.0f && state.windOffsetZ() < 4096.0f);
+        assertTrue(state.animationSeconds() >= 0.0f
+                && state.animationSeconds() < (float) (2000.0 * Math.PI));
+        assertTrue(state.rainTime() >= 0.0f && state.rainTime() < 16_384.0f);
+
+        WeatherState legacy = compute("vanilla", 0.0f, 0.0f, false, ticks, 0L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, tuning().wind(10.0f, 45.0f).precisionWrap(false).build());
+        assertTrue(Math.abs(legacy.windOffsetX() - state.windOffsetX()) > 1.0f,
+                "disabling precision wrap must reproduce legacy f32 advection quantization");
+        assertEquals((float) seconds, legacy.animationSeconds(), 1.0f);
+    }
+
+    @Test
+    void cloudAnimationWrapKeepsEvolutionContinuous() {
+        Tuning tuning = tuning().wind(10.0f, 45.0f).build();
+        long periodTicks = (long) Math.floor(2000.0 * Math.PI * 20.0);
+        WeatherState before = compute("vanilla", 0.0f, 0.0f, false, periodTicks - 1L, 0L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, tuning);
+        WeatherState after = compute("vanilla", 0.0f, 0.0f, false, periodTicks + 1L, 0L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, tuning);
+
+        assertTrue(before.animationSeconds() > after.animationSeconds(),
+                "animation time must wrap at the configured period");
+        double lowBefore = Math.sin(before.animationSeconds() * 0.013) * 0.55
+                + Math.sin(before.animationSeconds() * 0.031 + 1.7) * 0.25;
+        double lowAfter = Math.sin(after.animationSeconds() * 0.013) * 0.55
+                + Math.sin(after.animationSeconds() * 0.031 + 1.7) * 0.25;
+        assertEquals(lowBefore, lowAfter, 0.01);
+        double highBefore = Math.sin(before.animationSeconds() * 0.009 + 0.7) * 0.45
+                + Math.sin(before.animationSeconds() * 0.023 + 2.1) * 0.20;
+        double highAfter = Math.sin(after.animationSeconds() * 0.009 + 0.7) * 0.45
+                + Math.sin(after.animationSeconds() * 0.023 + 2.1) * 0.20;
+        assertEquals(highBefore, highAfter, 0.01);
+    }
+
     private static WeatherState compute(String mode, float rain, float thunder, boolean snow) {
         return compute(mode, rain, thunder, snow, Tuning.defaults());
     }
@@ -625,6 +685,8 @@ final class WeatherSystemTest {
         assertTrue(state.cloudThickness() >= 16.0f && state.cloudThickness() <= 256.0f);
         assertTrue(Float.isFinite(state.windX()));
         assertTrue(Float.isFinite(state.windZ()));
+        assertTrue(state.windOffsetX() >= 0.0f && state.windOffsetX() < 4096.0f);
+        assertTrue(state.windOffsetZ() >= 0.0f && state.windOffsetZ() < 4096.0f);
         assertTrue(Float.isFinite(state.animationSeconds()) && state.animationSeconds() >= 0.0f);
         assertTrue(state.cloudDetailScale() >= 0.25f && state.cloudDetailScale() <= 4.0f);
         assertTrue(state.cloudSteps() >= 8 && state.cloudSteps() <= 64);
@@ -707,6 +769,7 @@ final class WeatherSystemTest {
         private float wetnessDrySeconds = 90.0f;
         private float puddleCoverage = 0.35f;
         private float puddleRippleStrength = 0.5f;
+        private boolean precisionWrap = true;
 
         private TuningBuilder manual(float rain, float thunder) {
             this.manualRain = rain;
@@ -819,6 +882,11 @@ final class WeatherSystemTest {
             return this;
         }
 
+        private TuningBuilder precisionWrap(boolean enabled) {
+            this.precisionWrap = enabled;
+            return this;
+        }
+
         private Tuning build() {
             return new Tuning(
                     manualRain,
@@ -861,7 +929,8 @@ final class WeatherSystemTest {
                     wetnessBuildSeconds,
                     wetnessDrySeconds,
                     puddleCoverage,
-                    puddleRippleStrength);
+                    puddleRippleStrength,
+                    precisionWrap);
         }
     }
 }

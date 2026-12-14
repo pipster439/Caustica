@@ -74,7 +74,7 @@ public final class CausticaConfig {
             Rt.Entities.ENABLED, Rt.Entities.GLOW_ENABLED, Rt.EntityTextures.MAX_TEXTURES, Rt.DlssRr.ENABLED, Rt.Fg.ENABLED,
             Rt.Reflex.ENABLED, Rt.Exposure.MODE, Rt.Tonemap.GAMMA, Rt.FrameStats.ENABLED,
             Rt.Screenshots.EXR_ENABLED, Rt.Hdr.ENABLED, Rt.Weather.MODE,
-            Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS,
+            Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS, Rt.Weather.PRECISION_WRAP,
             Rt.Weather.SNOW_ENABLED, Rt.Weather.PRECIPITATION_QUALITY,
             Rt.Weather.CAUSTICS_ENABLED, Rt.Weather.CAUSTIC_QUALITY,
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
@@ -909,6 +909,9 @@ public final class CausticaConfig {
                             0.72f, 0.0f, 1.0f);
             public static final BooleanSetting REALISTIC_RAIN =
                     bool("caustica.rt.weather.realisticRain", "weather.realistic-rain", true);
+            /** Fold wind advection and animation time in double precision on the CPU; disabling reproduces legacy f32 accumulation. */
+            public static final BooleanSetting PRECISION_WRAP =
+                    bool("caustica.rt.weather.precisionWrap", "weather.precision-wrap", true);
             public static final BooleanSetting RAIN_WETNESS =
                     bool("caustica.rt.weather.rainWetness", "weather.rain-wetness", true);
             public static final FloatSetting RAIN_DENSITY =

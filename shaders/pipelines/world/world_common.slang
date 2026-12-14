@@ -90,7 +90,7 @@ public struct WorldPush {
     // rebase only changes the shared origin, not the layer geometry.
     public float4   weatherClouds;    // x coverage 0..1, y density 0..1, z base relative camera blocks, w thickness blocks
     public float4   weatherFog;       // x density at base 1/block, y base relative camera blocks, z falloff 1/block, w max distance blocks
-    public float4   weatherMotion;    // x wind x blocks/s, y wind z blocks/s, z animation seconds, w precipitation 0..1 (non-zero for snow)
+    public float4   weatherMotion;    // x wind x blocks/s, y wind z blocks/s, z wrapped animation seconds, w precipitation 0..1 (non-zero for snow)
     public float4   weatherLight;     // x global sun transmittance 0..1, y thunder 0..1, z snow 0..1, w detail scale
     public float4   weatherAnchor;    // x camera world X mod 4096, y world Z mod 4096, z cloud steps, w light steps
     public float4   weatherHighClouds; // x coverage 0..1, y density 0..1, z base relative camera blocks, w thickness blocks
@@ -128,6 +128,9 @@ public struct WorldPush {
     // w caustic control: 0 disables wave-refraction caustics, otherwise 1 + quality (0..2;
     // see weatherCausticQuality).
     public float4   weatherGodRays;
+    // xy wrapped horizontal wind advection offset in blocks (folded modulo the 4096-block periodic
+    // cloud domain in double precision on the CPU); z/w reserved.
+    public float4   weatherAdvection;
     // 256x256 MOTION_BLOCKING_NO_LEAVES column grid in rebased space (same grid as the rain
     // heightmap); 0 means unavailable and the weather march treats every column as open sky.
     public uint64_t roofHeightmapAddr;

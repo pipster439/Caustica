@@ -23,6 +23,16 @@ import org.jspecify.annotations.Nullable;
 public final class WeatherSystem {
     private static final long DYNAMIC_PERIOD_TICKS = 96_000L; // four Minecraft days
     private static final long ANCHOR_PERIOD = 4096L;
+    // Matches WEATHER_WORLD_PERIOD_BLOCKS in weather.slang so wind advection can be folded on the CPU
+    // without changing the periodic noise field.
+    private static final double WIND_PERIOD_BLOCKS = 4096.0;
+    // Low/high cloud evolution uses frequencies 0.013, 0.031, 0.009, and 0.023 rad/s (all n/1000). Wrapping
+    // animation time at 2000*pi makes every term advance by an integer multiple of 2*pi across the wrap,
+    // keeping cloud shape evolution continuous while preserving f32 time precision.
+    private static final double CLOUD_ANIMATION_WRAP_SECONDS = 2000.0 * Math.PI;
+    // Rain ripples and screen-space streaks only need sub-millisecond timing resolution; folding at
+    // 16384 s keeps f32 ULP well below a frame while avoiding unbounded time growth.
+    private static final double RAIN_TIME_WRAP_SECONDS = 16_384.0;
     private static final float TAU = (float) (Math.PI * 2.0);
     private static final float MAX_SAMPLE_DELTA_SECONDS = 0.25f;
 
@@ -59,9 +69,10 @@ public final class WeatherSystem {
         int seaLevel = level.getSeaLevel();
         int dimensionSeed = level.dimension().identifier().hashCode();
         boolean canHaveWeather = level.canHaveWeather();
-        float vanillaRain = canHaveWeather ? clamp01(level.getRainLevel(Math.clamp(partialTick, 0.0f, 1.0f))) : 0.0f;
+        float clampedPartial = Math.clamp(partialTick, 0.0f, 1.0f);
+        float vanillaRain = canHaveWeather ? clamp01(level.getRainLevel(clampedPartial)) : 0.0f;
         float vanillaThunder = canHaveWeather
-                ? clamp01(level.getThunderLevel(Math.clamp(partialTick, 0.0f, 1.0f))) : 0.0f;
+                ? clamp01(level.getThunderLevel(clampedPartial)) : 0.0f;
         boolean snowBiome = canHaveWeather && level.getPrecipitationAt(
                 BlockPos.containing(camX, camY, camZ)) == Biome.Precipitation.SNOW;
 
@@ -75,7 +86,10 @@ public final class WeatherSystem {
         boolean snowing = snowBiome && targets.precipitation() > 0.0f;
         float targetWetness = tuning.rainWetnessEnabled() && !snowing
                 ? targets.precipitation() : 0.0f;
-        float rainTime = (float) (Math.max(worldTicks, 0L) / 20.0);
+        double elapsedSeconds = Math.max(worldTicks, 0L) / 20.0 + clampedPartial / 20.0;
+        float rainTime = tuning.precisionWrap()
+                ? wrapSeconds(elapsedSeconds, RAIN_TIME_WRAP_SECONDS)
+                : (float) elapsedSeconds;
         float previousRainTime = rainTime;
         boolean resetWeather = !hasSample || dimensionChanged || dtSeconds < 0.0f;
         if (resetWeather) {
@@ -117,8 +131,8 @@ public final class WeatherSystem {
         lastDimensionSeed = dimensionSeed;
         lastSampleNanos = now;
 
-        return assemble(smoothedRain, smoothedThunder, snowing, worldTicks, camX, camY, camZ,
-                seaLevel, smoothedWetness, rainTime, previousRainTime, tuning);
+        return assemble(smoothedRain, smoothedThunder, snowing, camX, camY, camZ,
+                seaLevel, smoothedWetness, elapsedSeconds, rainTime, previousRainTime, tuning);
     }
 
     /**
@@ -142,21 +156,24 @@ public final class WeatherSystem {
         float rain = clamp01(targets.precipitation());
         boolean snow = snowBiome && rain > 0.0f;
         float wetness = tuning.rainWetnessEnabled() && !snow ? rain : 0.0f;
-        float rainTime = (float) (Math.max(worldTicks, 0L) / 20.0);
-        return assemble(targets.precipitation(), targets.thunder(), snow, worldTicks,
-                camX, camY, camZ, seaLevel, wetness, rainTime, rainTime, tuning);
+        double elapsedSeconds = Math.max(worldTicks, 0L) / 20.0;
+        float rainTime = tuning.precisionWrap()
+                ? wrapSeconds(elapsedSeconds, RAIN_TIME_WRAP_SECONDS)
+                : (float) elapsedSeconds;
+        return assemble(targets.precipitation(), targets.thunder(), snow,
+                camX, camY, camZ, seaLevel, wetness, elapsedSeconds, rainTime, rainTime, tuning);
     }
 
     private static WeatherState assemble(
             float precipitation,
             float thunder,
             boolean snowing,
-            long worldTicks,
             double camX,
             double camY,
             double camZ,
             int seaLevel,
             float wetness,
+            double elapsedSeconds,
             float rainTime,
             float previousRainTime,
             Tuning tuning) {
@@ -205,7 +222,19 @@ public final class WeatherSystem {
         float windX = (float) Math.sin(windRadians) * tuning.windSpeed();
         float windZ = (float) -Math.cos(windRadians) * tuning.windSpeed();
         float fogMaxDistance = tuning.fogMaxDistance();
-        float animationSeconds = (float) (Math.max(worldTicks, 0L) / 20.0);
+        float animationSeconds;
+        float windOffsetX;
+        float windOffsetZ;
+        if (tuning.precisionWrap()) {
+            animationSeconds = wrapSeconds(elapsedSeconds, CLOUD_ANIMATION_WRAP_SECONDS);
+            windOffsetX = wrapPeriod((double) windX * elapsedSeconds, WIND_PERIOD_BLOCKS);
+            windOffsetZ = wrapPeriod((double) windZ * elapsedSeconds, WIND_PERIOD_BLOCKS);
+        } else {
+            float legacySeconds = (float) elapsedSeconds;
+            animationSeconds = legacySeconds;
+            windOffsetX = wrapPeriod((double) (windX * legacySeconds), WIND_PERIOD_BLOCKS);
+            windOffsetZ = wrapPeriod((double) (windZ * legacySeconds), WIND_PERIOD_BLOCKS);
+        }
 
         return new WeatherState(
                 tuning.cloudsEnabled(),
@@ -216,6 +245,8 @@ public final class WeatherSystem {
                 tuning.cloudThickness(),
                 windX,
                 windZ,
+                windOffsetX,
+                windOffsetZ,
                 animationSeconds,
                 tuning.cloudDetail(),
                 tuning.cloudSteps(),
@@ -337,6 +368,27 @@ public final class WeatherSystem {
         return (float) Math.floorMod((long) Math.floor(coordinate), ANCHOR_PERIOD);
     }
 
+    static float wrapPeriod(double value, double period) {
+        if (!Double.isFinite(value) || !(period > 0.0)) {
+            return 0.0f;
+        }
+        double wrapped = value % period;
+        if (wrapped < 0.0) {
+            wrapped += period;
+        }
+        if (wrapped >= period) {
+            wrapped = 0.0;
+        }
+        return (float) wrapped;
+    }
+
+    static float wrapSeconds(double seconds, double period) {
+        if (!Double.isFinite(seconds)) {
+            return 0.0f;
+        }
+        return wrapPeriod(Math.max(seconds, 0.0), period);
+    }
+
     private static double unitHash(long value) {
         long z = value + 0x9E3779B97F4A7C15L;
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
@@ -405,7 +457,8 @@ public final class WeatherSystem {
             float wetnessBuildSeconds,
             float wetnessDrySeconds,
             float puddleCoverage,
-            float puddleRippleStrength) {
+            float puddleRippleStrength,
+            boolean precisionWrap) {
 
         public Tuning {
             manualRain = clamp01(manualRain);
@@ -488,7 +541,8 @@ public final class WeatherSystem {
                     CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.value(),
                     CausticaConfig.Rt.Weather.WETNESS_DRY_SECONDS.value(),
                     CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.value(),
-                    CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.value());
+                    CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.value(),
+                    CausticaConfig.Rt.Weather.PRECISION_WRAP.value());
         }
 
         public static Tuning defaults() {
@@ -496,7 +550,7 @@ public final class WeatherSystem {
                     24, 4, 10.0f, 45.0f, 0.65f, true, 0.0012f, 0, 0.012f, 512.0f,
                     true, 0.28f, 0.32f, 320, 56.0f, 1.7f, 0.85f, 0.72f,
                     true, true, 1.0f, 18.0f, 1.5f, 0.5f, 0.35f, 64.0f,
-                    0.8f, 0.35f, 3.0f, 90.0f, 0.35f, 0.5f);
+                    0.8f, 0.35f, 3.0f, 90.0f, 0.35f, 0.5f, true);
         }
 
         private static float clamp(float value, float min, float max) {

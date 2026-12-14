@@ -4,9 +4,10 @@ package dev.comfyfluffy.caustica.rt.weather;
  * Immutable per-frame weather values consumed by the ray-tracing shaders.
  *
  * <p>Both cloud decks and the fog layer store heights relative to the camera, so terrain rebasing
- * cannot move their geometry. Wind is in blocks per second, fog density and falloff are per block, and
- * the anchor wraps the camera's world-space XZ position to a small periodic domain for stable noise
- * sampling. Storm transmittance and sky scale are independent of the cloud switches so precipitation
+ * cannot move their geometry. Wind is in blocks per second and its accumulated horizontal offset is
+ * folded modulo the 4096-block periodic cloud domain in double precision, fog density and falloff
+ * are per block, and the anchor wraps the camera's world-space XZ position to a small periodic domain
+ * for stable noise sampling. Storm transmittance and sky scale are independent of the cloud switches so precipitation
  * still attenuates direct sunlight and darkens the sky when volumetric clouds are disabled. Rain
  * response values are resolved here so the ray-tracing push and the rain composite consume one
  * validated snapshot rather than reading live config independently.
@@ -20,6 +21,8 @@ public record WeatherState(
         float cloudThickness,
         float windX,
         float windZ,
+        float windOffsetX,
+        float windOffsetZ,
         float animationSeconds,
         float cloudDetailScale,
         int cloudSteps,
@@ -55,6 +58,8 @@ public record WeatherState(
         cloudThickness = clamp(cloudThickness, 16.0f, 256.0f);
         windX = finite(windX, 0.0f);
         windZ = finite(windZ, 0.0f);
+        windOffsetX = wrapAnchor(windOffsetX);
+        windOffsetZ = wrapAnchor(windOffsetZ);
         animationSeconds = Math.max(finite(animationSeconds, 0.0f), 0.0f);
         cloudDetailScale = clamp(cloudDetailScale, 0.25f, 4.0f);
         cloudSteps = Math.clamp(cloudSteps, 8, 64);
