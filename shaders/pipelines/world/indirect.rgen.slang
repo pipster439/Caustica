@@ -38,6 +38,75 @@ import weather;
 // submerged receiver. The single-scatter hemisphere conversion omits that concentration and the
 // multiple-scattering tail, so the direct term uses a bounded gain to keep the water ambient visible.
 static const float WATER_MOON_AMBIENT_GAIN = 8.0;
+static const float GODRAY_SHADOW_DISTANCE = 256.0;
+
+/**
+ * Shadow-traced single scattering (Tyndall shafts) through fog and cave dust. This lives in the
+ * ray-generation stage because shadow rays require TraceRay; weather.slang stays free of trace so
+ * the weather march can be inlined without duplicating ray-tracing code. The result is BT.709
+ * in-scattered radiance integrated over the same fog interval with its own extinction.
+ */
+[noinline]
+float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyState sky,
+                           CelestialLight light, bool allowShafts) {
+    if (!allowShafts || !weatherAnyFogEnabled(worldPush) || !weatherGodRaysEnabled(worldPush)
+            || dot(light.illuminance, float3(0.2126, 0.7152, 0.0722)) <= 0.0) {
+        return float3(0.0);
+    }
+    float fogLimit = min(max(worldPush.weatherFog.w, 0.0), 192.0);
+    float start = clamp(tMin, 0.0, fogLimit);
+    float end = min(max(tMax, 0.0), fogLimit);
+    if (end <= start) {
+        return float3(0.0);
+    }
+    int quality = clamp(int(worldPush.weatherGodRays.y), 0, 2);
+    int samples = quality == 0 ? 2 : (quality == 1 ? 4 : 8);
+    float span = end - start;
+    float baseY = weatherFogBaseY(worldPush);
+    float densityBase = max(worldPush.weatherFog.x, 0.0);
+    float falloff = max(worldPush.weatherFog.z, 0.0);
+    float densityScale = weatherFogTimeScale(worldPush, sky);
+    float3 shaftGain = light.illuminance * (weatherShaftPhase(dot(rd, light.dir)) * 0.42)
+            * weatherShaftTransmittance(worldPush) * max(worldPush.weatherGodRays.z, 0.0);
+    float3 shaftT = normalize(cross(light.dir, abs(light.dir.y) < 0.99
+            ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
+    float3 shaftB = cross(light.dir, shaftT);
+    float shaftCone = tan(min(light.halfAngle, 0.35)) * 0.6;
+    float frameJitter = weatherHash13(ro * 0.73 + rd * 9.17
+            + float(worldPush.frameIndex & 1023u) * 0.618);
+    float transmittance = 1.0;
+    float3 result = float3(0.0);
+    for (int i = 0; i < samples; i++) {
+        float frac = (float(i) + frameJitter) / float(samples);
+        float t = start + span * frac;
+        float3 p = ro + rd * t;
+        float surfaceSigma;
+        float caveSigma;
+        weatherFogSigmas(p, worldPush, densityBase, baseY, falloff, densityScale,
+                surfaceSigma, caveSigma);
+        float sigma = surfaceSigma + caveSigma;
+        float dt = span / float(samples);
+        if (sigma > 1.0e-7) {
+            float2 rnd = float2(
+                    weatherHash13(p * 0.173 + float(worldPush.frameIndex & 1023u) * 0.618 + rd * 1.31),
+                    weatherHash13(p * 0.119 + float(worldPush.frameIndex & 1023u) * 0.414
+                            + light.dir * 2.17));
+            float radius = sqrt(rnd.x) * shaftCone;
+            float angle = rnd.y * 6.2831853;
+            float3 sampleDir = normalize(light.dir + shaftT * (cos(angle) * radius)
+                    + shaftB * (sin(angle) * radius));
+            float3 vis = visibility(p + sampleDir * 0.05, sampleDir,
+                    GODRAY_SHADOW_DISTANCE).transmittance;
+            float stepT = exp(-min(sigma * dt, 60.0));
+            result += transmittance * shaftGain * vis * (1.0 - stepT);
+            transmittance *= stepT;
+        }
+        if (transmittance < 0.01) {
+            break;
+        }
+    }
+    return min(max(result, float3(0.0)), float3(HALF_MAX));
+}
 
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
 // to colour the NEE sun/moonlight, the miss shader reads it to tint the visible discs and stars.
@@ -104,51 +173,62 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
                       showCelestial, rayConeWidth, rayConeSpread);
 #endif
 
-        if (payload.hitT < 0.0) {
+        bool miss = payload.hitT < 0.0;
+        if (miss && medium.current.water) {
             // A ray still in water should leave through a water interface. A miss instead means the
             // streamed/open volume has no known exit; do not reinterpret that unknown region as air
             // and reveal sky. Fill the unknown depth with the same bounded in-scatter the visible
             // medium uses, so deep water stays blue-green instead of collapsing to black.
-            if (medium.current.water) {
-                L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
-                                                waterDepthAtMidpoint(ro, rd, WATER_MISS_SCATTER_DISTANCE),
-                                                WATER_MISS_SCATTER_DISTANCE);
-                break;
-            }
-
-            // world.rmiss writes sky radiance (gradient + sun/moon disc + stars) into the payload's
-            // surface words as a full float3, so this is absolute scene units with nothing to undo. The
-            // packed show-celestial flag decides whether this path segment may see the bright disc.
-            float3 sky = payloadSky();
-            L += throughput * sky; // escaped to sky
+            L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                                            waterDepthAtMidpoint(ro, rd, WATER_MISS_SCATTER_DISTANCE),
+                                            WATER_MISS_SCATTER_DISTANCE);
             break;
         }
 
-        // A segment inside water gains isotropic in-scattered sky light before its throughput is
-        // attenuated. This is the term that keeps unlit underwater geometry readable; it is bounded by
-        // the ambient radiance and disappears outside a participating medium.
-        if (medium.current.water) {
-            L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
-                    waterDepthAtMidpoint(ro, rd, payload.hitT), payload.hitT);
-        }
-        // Beer–Lambert: attenuate along the segment just travelled by the medium it lay inside. Applies
-        // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
-        // lies within it), shifting the transmitted radiance with distance. Air's extinction is zero, so
-        // the ordinary case costs one comparison.
-        if (any(medium.current.extinction > 0.0)) {
-            throughput *= exp(-medium.current.extinction * payload.hitT);
+        float segmentT = miss ? 10000.0 : payload.hitT;
+        if (!miss) {
+            // A segment inside water gains isotropic in-scattered sky light before its throughput is
+            // attenuated. This is the term that keeps unlit underwater geometry readable; it is bounded by
+            // the ambient radiance and disappears outside a participating medium.
+            if (medium.current.water) {
+                L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                        waterDepthAtMidpoint(ro, rd, payload.hitT), payload.hitT);
+            }
+            // Beer-Lambert: attenuate along the segment just travelled by the medium it lay inside. Applies
+            // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
+            // lies within it), shifting the transmitted radiance with distance. Air's extinction is zero, so
+            // the ordinary case costs one comparison.
+            if (any(medium.current.extinction > 0.0)) {
+                throughput *= exp(-medium.current.extinction * payload.hitT);
+            }
         }
 
-        // Volumetric clouds and height fog occupy the air segment that ended at this hit. Miss rays are
-        // deliberately excluded: sky.rmiss has already composited the same media into its result. The
-        // finite-segment form lets a deck between the camera and terrain occlude the surface instead of
-        // only appearing against the sky.
+        // Volumetric clouds, height fog, and cave dust occupy the air segment that ended at this hit
+        // or escaped to the sky. world.rmiss returns clear-sky radiance only; compositing media here in
+        // raygen lets the single-scattering shaft term trace shadow rays through the scene.
         if (!medium.current.water
                 && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
+            bool allowShafts = bounce == 0 && rayConeSpread < 0.25;
             WeatherMediaSample weather = weatherCompositeSegment(
-                    ro, rd, payload.hitT, worldPush, pathSky, pathCelestialLight, rayConeSpread);
-            L += throughput * bt709ToAcesCg(weather.color);
+                    ro, rd, segmentT, worldPush, pathSky, pathCelestialLight, rayConeSpread,
+                    allowShafts);
+            float3 weatherRadiance = bt709ToAcesCg(weather.color
+                    + weatherGodRayShafts(ro, rd, 0.0, segmentT, pathSky, pathCelestialLight,
+                            allowShafts));
+            if (miss) {
+                float3 sky = payloadSky();
+                L += throughput * (weatherRadiance + weather.transmittance * sky);
+                break;
+            }
+            L += throughput * weatherRadiance;
             throughput *= weather.transmittance;
+        }
+        if (miss) {
+            // world.rmiss writes clear-sky radiance (gradient + sun/moon disc + stars) into the payload's
+            // surface words as a full float3, so this is absolute scene units with nothing to undo. The
+            // packed show-celestial flag decides whether this path segment may see the bright disc.
+            L += throughput * payloadSky();
+            break;
         }
 
         float3 n = payloadNormal(); // oriented toward the incoming ray by the closest-hit
@@ -535,8 +615,10 @@ void main() {
                 if (!submerged && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
                     WeatherMediaSample prefix = weatherCompositeSegment(
                             camOrigin, camDir, prefixDistance, worldPush, pathSky,
-                            pathCelestialLight, segment.rayConeSpread);
-                    prefixRadiance = bt709ToAcesCg(prefix.color);
+                            pathCelestialLight, segment.rayConeSpread, true);
+                    prefixRadiance = bt709ToAcesCg(prefix.color
+                            + weatherGodRayShafts(camOrigin, camDir, 0.0, prefixDistance, pathSky,
+                                    pathCelestialLight, true));
                     prefixTransmittance = prefix.transmittance;
                 }
                 if (submerged) {

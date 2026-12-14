@@ -134,6 +134,16 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
             CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
             CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Weather.FOG_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_OCCLUSION.set(1.0f);
+            CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(0.012f);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.GODRAY_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
             if (!client.gui.hud.isHidden()) {
                 client.gui.hud.toggle();
             }
@@ -152,23 +162,34 @@ public final class VisualTestDriver {
         command(client, "setblock -306 129 -294 minecraft:glowstone");
         command(client, "tp @s -292.5 121.0 -300.5 90 0");
         command(client, "item replace entity @s weapon.offhand with minecraft:glowstone");
-        step(client, 100, () -> {
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
         });
         captureWithDebug(client, "cave-opening");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "cave-opening-shafts-off");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true));
         step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_OCCLUSION.set(0f));
-        step(client, 30, () -> {
+        step(client, 60, () -> {
         });
         captureWithDebug(client, "cave-opening-fog-occlusion-off");
         step(client, 0, () -> {
             CausticaConfig.Rt.Weather.FOG_OCCLUSION.set(1f);
             CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(false);
         });
-        step(client, 30, () -> {
+        step(client, 60, () -> {
         });
         captureWithDebug(client, "cave-opening-cave-dust-off");
-        step(client, 0, () -> CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true));
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true);
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(-9.2f);
+        });
         command(client, "tp @s -303.5 121.0 -300.5 90 0");
-        step(client, 50, () -> {
+        step(client, 100, () -> {
         });
         captureWithDebug(client, "cave-deep");
     }
@@ -190,15 +211,28 @@ public final class VisualTestDriver {
                     x - 3, z - 3, x + 3, z + 3));
         }
         command(client, "tp @s -336.5 118.0 -260.5 -95 -22");
-        step(client, 100, () -> {
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
         });
         captureWithDebug(client, "forest-canopy");
-        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.012f));
-        step(client, 30, () -> {
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.012f);
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(-13.4f);
+        });
+        step(client, 200, () -> {
         });
         captureWithDebug(client, "forest-canopy-dense-fog");
-        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_ENABLED.set(false));
-        step(client, 30, () -> {
+        step(client, 0, () -> CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "forest-canopy-dense-fog-shafts-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(false);
+        });
+        step(client, 200, () -> {
         });
         captureWithDebug(client, "forest-canopy-dense-fog-off");
         step(client, 0, () -> {
@@ -206,7 +240,7 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0012f);
         });
         command(client, "tp @s -340.5 118.0 -258.5 -90 5");
-        step(client, 50, () -> {
+        step(client, 120, () -> {
         });
         captureWithDebug(client, "forest-ground");
     }
@@ -547,6 +581,19 @@ public final class VisualTestDriver {
         });
     }
 
+    private static void freezeExposure(Minecraft client) {
+        if ("accept".equals(SCENARIO)) {
+            return;
+        }
+        RtExposure exposure = RtComposite.INSTANCE.exposure();
+        float ev = exposure.currentAppliedEv();
+        if (Float.isFinite(ev)) {
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(ev);
+            CausticaConfig.Rt.Exposure.MODE.set("manual");
+            CausticaMod.LOGGER.info("visual test froze exposure at {} EV", ev);
+        }
+    }
+
     private static void captureWithDebug(Minecraft client, String name) {
         step(client, 0, () -> {
             client.debugEntries.setOverlayVisible(false);
@@ -626,7 +673,7 @@ public final class VisualTestDriver {
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} cloudsEnabled={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
@@ -638,6 +685,9 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.FOG_OCCLUSION.get(),
                 CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.get(),
                 CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.get(),
+                CausticaConfig.Rt.Weather.GODRAYS_ENABLED.get(),
+                CausticaConfig.Rt.Weather.GODRAY_QUALITY.get(),
+                CausticaConfig.Rt.Weather.GODRAY_STRENGTH.get(),
                 CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get());
     }
 

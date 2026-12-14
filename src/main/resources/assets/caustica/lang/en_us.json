@@ -133,6 +133,13 @@
 	"caustica.options.fog.caveDust.tooltip": "Separate volumetric dust haze inside caves, mines, and roofed structures. Lit by nearby dynamic lights and daylight beams.",
 	"caustica.options.fog.caveDustDensity": "Cave Dust Density",
 	"caustica.options.fog.caveDustDensity.tooltip": "Extinction per block of the sheltered cave/indoor dust layer. Zero disables the layer.",
+	"caustica.options.godrays.header": "Light Shafts",
+	"caustica.options.godrays.enabled": "Volumetric Sun Shafts",
+	"caustica.options.godrays.enabled.tooltip": "Shadow-traced single scattering (Tyndall effect) inside fog and cave dust, so sunbeams pass through leaves, cave openings, and tinted glass.",
+	"caustica.options.godrays.quality": "Sun Shaft Quality",
+	"caustica.options.godrays.quality.tooltip": "Number of shadow-ray samples along each fog segment: Low 2, Medium 4, High 8.",
+	"caustica.options.godrays.strength": "Sun Shaft Strength",
+	"caustica.options.godrays.strength.tooltip": "Brightness multiplier for shadowed sun/moon single scattering in fog and cave dust.",
 
 	"caustica.options.unit.blocks": "%s blocks",
 	"caustica.options.unit.blocksPerSecond": "%s blocks/s",

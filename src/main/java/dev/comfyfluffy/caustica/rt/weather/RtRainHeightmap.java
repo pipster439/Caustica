@@ -9,18 +9,20 @@ import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VK10;
 
 /**
- * CPU-published column height map for the post-DLSS rain pass.
+ * CPU-published column height maps for the post-DLSS rain pass and the ray-traced weather march.
  *
- * <p>The 256x256 grid is centered on the camera's block coordinate snapped to
+ * <p>The 256x256 grids are centered on the camera's block coordinate snapped to
  * {@value #SNAP_BLOCKS}-block cells. The shader derives the same snap from
- * {@code WorldPush.camOffset}, so the grid origin never needs a separate ABI field. A column stores
- * the first open Y returned by {@link Heightmap.Types#MOTION_BLOCKING}; rain below that Y is
- * occluded by roofs, leaves, and terrain. Unloaded columns are marked empty and fail open rather
- * than hiding rain in unexplored terrain.
+ * {@code WorldPush.camOffset}, so the grid origin never needs a separate ABI field. The rain grid
+ * stores the first open Y returned by {@link Heightmap.Types#MOTION_BLOCKING}; rain below that Y is
+ * occluded by roofs, leaves, and terrain. The roof grid uses
+ * {@link Heightmap.Types#MOTION_BLOCKING_NO_LEAVES}, so tree canopies stay open while caves and
+ * indoor ceilings suppress surface fog and enable cave dust. Unloaded columns are marked empty and
+ * fail open rather than hiding rain or fog in unexplored terrain.
  *
- * <p>Four host-visible buffers are cycled so a camera-cell change or block edit never drains the
- * device. The rain pass reads the buffer address from its push constants, so publishing a new grid
- * does not mutate a descriptor set still referenced by an in-flight frame.
+ * <p>Four host-visible buffer pairs are cycled so a camera-cell change or block edit never drains
+ * the device. Each consumer reads its buffer address from push constants or {@code WorldPush}, so
+ * publishing a new grid does not mutate a descriptor set still referenced by an in-flight frame.
  */
 public final class RtRainHeightmap {
     public static final RtRainHeightmap INSTANCE = new RtRainHeightmap();
@@ -35,7 +37,9 @@ public final class RtRainHeightmap {
 
     private static final class Slot {
         RtBuffer buffer;
+        boolean rainValid;
         RtBuffer roofBuffer;
+        boolean roofValid;
         final RtGpuExecutor.TrackedGraphicsUse use = new RtGpuExecutor.TrackedGraphicsUse();
     }
 
@@ -72,9 +76,10 @@ public final class RtRainHeightmap {
      * @return the buffer the current frame must bind, or {@code null} when no level is available
      */
     public Heightmaps ensure(RtContext ctx, ClientLevel level, double cameraX, double cameraZ,
-                             int rebaseX, int rebaseZ, RtGpuExecutor.GraphicsUseWaiter waiter,
+                             int rebaseX, int rebaseZ, boolean needRain, boolean needRoof,
+                             RtGpuExecutor.GraphicsUseWaiter waiter,
                              RtGpuExecutor.GraphicsUse graphicsUse) {
-        if (level == null) {
+        if (level == null || (!needRain && !needRoof)) {
             return null;
         }
         String nextDimension = level.dimension().identifier().toString();
@@ -91,8 +96,12 @@ public final class RtRainHeightmap {
         long gameTime = level.getGameTime();
         boolean periodicRefresh = lastRefreshTick == Long.MIN_VALUE
                 || gameTime - lastRefreshTick >= REFRESH_TICKS;
-        if (!dirty && !movedCell && !periodicRefresh) {
-            return currentBuffers(graphicsUse);
+        Slot previous = currentSlot >= 0 ? slots[currentSlot] : null;
+        boolean stale = dirty || movedCell || periodicRefresh
+                || (needRain && (previous == null || !previous.rainValid || previous.buffer == null))
+                || (needRoof && (previous == null || !previous.roofValid || previous.roofBuffer == null));
+        if (!stale) {
+            return currentBuffers(graphicsUse, needRain, needRoof);
         }
 
         int slotIndex = (cursor + 1) % RING;
@@ -103,12 +112,12 @@ public final class RtRainHeightmap {
             slots[slotIndex] = slot;
         }
         waiter.await(slot.use);
-        if (slot.buffer == null) {
+        if (needRain && slot.buffer == null) {
             slot.buffer = ctx.createBuffer((long) SIZE * SIZE * Integer.BYTES,
                     VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true,
                     "rain heightmap 256x256 slot " + slotIndex);
         }
-        if (slot.roofBuffer == null) {
+        if (needRoof && slot.roofBuffer == null) {
             slot.roofBuffer = ctx.createBuffer((long) SIZE * SIZE * Integer.BYTES,
                     VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true,
                     "roof heightmap 256x256 slot " + slotIndex);
@@ -126,45 +135,62 @@ public final class RtRainHeightmap {
                         level.hasChunk(minChunkX + chunkX, minChunkZ + chunkZ);
             }
         }
-        for (int z = 0; z < SIZE; z++) {
-            int worldZ = minZ + z;
-            int chunkRow = Math.floorDiv(worldZ, 16) - minChunkZ;
-            for (int x = 0; x < SIZE; x++) {
-                int worldX = minX + x;
-                int chunkColumn = Math.floorDiv(worldX, 16) - minChunkX;
-                heights[z * SIZE + x] = chunkLoaded[chunkRow * CHUNK_COLUMNS + chunkColumn]
-                        ? level.getHeight(Heightmap.Types.MOTION_BLOCKING, worldX, worldZ)
-                        : NO_HEIGHT;
-                roofHeights[z * SIZE + x] = chunkLoaded[chunkRow * CHUNK_COLUMNS + chunkColumn]
-                        ? level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, worldX, worldZ)
-                        : NO_HEIGHT;
+        if (needRain) {
+            for (int z = 0; z < SIZE; z++) {
+                int worldZ = minZ + z;
+                int chunkRow = Math.floorDiv(worldZ, 16) - minChunkZ;
+                for (int x = 0; x < SIZE; x++) {
+                    int worldX = minX + x;
+                    int chunkColumn = Math.floorDiv(worldX, 16) - minChunkX;
+                    heights[z * SIZE + x] = chunkLoaded[chunkRow * CHUNK_COLUMNS + chunkColumn]
+                            ? level.getHeight(Heightmap.Types.MOTION_BLOCKING, worldX, worldZ)
+                            : NO_HEIGHT;
+                }
             }
+            MemoryUtil.memIntBuffer(slot.buffer.mapped, heights.length).put(heights);
+            slot.buffer.flush();
         }
-        MemoryUtil.memIntBuffer(slot.buffer.mapped, heights.length).put(heights);
-        slot.buffer.flush();
-        MemoryUtil.memIntBuffer(slot.roofBuffer.mapped, roofHeights.length).put(roofHeights);
-        slot.roofBuffer.flush();
+        if (needRoof) {
+            for (int z = 0; z < SIZE; z++) {
+                int worldZ = minZ + z;
+                int chunkRow = Math.floorDiv(worldZ, 16) - minChunkZ;
+                for (int x = 0; x < SIZE; x++) {
+                    int worldX = minX + x;
+                    int chunkColumn = Math.floorDiv(worldX, 16) - minChunkX;
+                    roofHeights[z * SIZE + x] = chunkLoaded[chunkRow * CHUNK_COLUMNS + chunkColumn]
+                            ? level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, worldX, worldZ)
+                            : NO_HEIGHT;
+                }
+            }
+            MemoryUtil.memIntBuffer(slot.roofBuffer.mapped, roofHeights.length).put(roofHeights);
+            slot.roofBuffer.flush();
+        }
+        slot.rainValid = needRain;
+        slot.roofValid = needRoof;
         slot.use.mark(graphicsUse);
         currentSlot = slotIndex;
         centerWorldX = nextCenterX;
         centerWorldZ = nextCenterZ;
         lastRefreshTick = gameTime;
         dirty = false;
-        return new Heightmaps(slot.buffer, slot.roofBuffer);
+        return new Heightmaps(needRain ? slot.buffer : null, needRoof ? slot.roofBuffer : null);
     }
 
-    private Heightmaps currentBuffers(RtGpuExecutor.GraphicsUse graphicsUse) {
+    private Heightmaps currentBuffers(RtGpuExecutor.GraphicsUse graphicsUse,
+                                      boolean needRain, boolean needRoof) {
         if (currentSlot < 0) {
             return null;
         }
         Slot slot = slots[currentSlot];
-        if (slot == null || slot.buffer == null || slot.roofBuffer == null) {
+        if (slot == null
+                || (needRain && (!slot.rainValid || slot.buffer == null))
+                || (needRoof && (!slot.roofValid || slot.roofBuffer == null))) {
             return null;
         }
         // The fast path still hands this buffer to a new graphics frame. Marking the slot is what
         // prevents a later publication from overwriting it while that frame is in flight.
         slot.use.mark(graphicsUse);
-        return new Heightmaps(slot.buffer, slot.roofBuffer);
+        return new Heightmaps(needRain ? slot.buffer : null, needRoof ? slot.roofBuffer : null);
     }
 
     public void destroy() {
@@ -176,6 +202,10 @@ public final class RtRainHeightmap {
             if (slot != null && slot.roofBuffer != null) {
                 slot.roofBuffer.destroy();
                 slot.roofBuffer = null;
+            }
+            if (slot != null) {
+                slot.rainValid = false;
+                slot.roofValid = false;
             }
         }
         currentSlot = -1;

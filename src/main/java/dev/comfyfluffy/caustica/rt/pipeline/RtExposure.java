@@ -334,6 +334,17 @@ public final class RtExposure {
      * that entry, and the game's own render cadence is throttle enough. Returns {@code null} when
      * there is nothing meaningful to show yet (state buffer not created).
      */
+    /**
+     * Exposure EV currently applied by the controller: the latest completed auto-exposure estimate, or
+     * the configured manual EV. Returns NaN while auto exposure has not produced a completed readback.
+     */
+    public float currentAppliedEv() {
+        if (mode() == Mode.AUTO) {
+            return completedState != null ? completedState.evApplied() : Float.NaN;
+        }
+        return manualEv();
+    }
+
     public String debugSummaryLine() {
         if (state == null) {
             return null;

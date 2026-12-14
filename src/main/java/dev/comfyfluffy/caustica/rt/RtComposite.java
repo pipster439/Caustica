@@ -1070,7 +1070,7 @@ public final class RtComposite {
                 && rainPipeline != null && rainPipeline.outputImage() != null;
         boolean caveDustActive = CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value()
                 && CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() > 0f;
-        boolean fogActive = weather.fogEnabled() || caveDustActive;
+        boolean fogActive = weather.fogDensity() > 0f || caveDustActive;
         RtBuffer rainHeightBuffer = null;
         RtBuffer roofHeightBuffer = null;
         if (rainComposite || fogActive) {
@@ -1078,7 +1078,8 @@ public final class RtComposite {
             // rain push constants and WorldPush, so publishing a new grid cannot mutate an in-flight
             // descriptor set or frame.
             RtRainHeightmap.Heightmaps heightmaps = rainHeightmap.ensure(ctx, level, camX, camZ,
-                    terrain.blockX, terrain.blockZ, graphicsUseWaiter, graphicsUse);
+                    terrain.blockX, terrain.blockZ, rainComposite, fogActive,
+                    graphicsUseWaiter, graphicsUse);
             if (heightmaps != null) {
                 rainHeightBuffer = heightmaps.rain();
                 roofHeightBuffer = heightmaps.roof();
@@ -1326,6 +1327,11 @@ public final class RtComposite {
                     new Float4(CausticaConfig.Rt.Weather.FOG_QUALITY.value(),
                             CausticaConfig.Rt.Weather.FOG_OCCLUSION.value(),
                             caveDustActive ? CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() : 0f,
+                            0f),
+                    new Float4(
+                            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.value() ? 1f : 0f,
+                            CausticaConfig.Rt.Weather.GODRAY_QUALITY.value(),
+                            CausticaConfig.Rt.Weather.GODRAY_STRENGTH.value(),
                             0f),
                     roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress
             ).write(push);

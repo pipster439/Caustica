@@ -118,6 +118,8 @@ public struct WorldPush {
     // x fog quality 0..2 (Low/Medium/High), y shelter occlusion strength 0..1, z cave dust density
     // per block (0 disables the sheltered dust layer), w reserved.
     public float4   weatherFogExtra;
+    // x god-ray enable 0/1, y quality 0..2 (Low/Medium/High), z strength multiplier, w reserved.
+    public float4   weatherGodRays;
     // 256x256 MOTION_BLOCKING_NO_LEAVES column grid in rebased space (same grid as the rain
     // heightmap); 0 means unavailable and the weather march treats every column as open sky.
     public uint64_t roofHeightmapAddr;
@@ -138,6 +140,32 @@ public static const uint WORLD_FLAG_RAIN_WETNESS = 1u << 12u;
 public static const uint WORLD_FLAG_DYNAMIC_LIGHTS = 1u << 13u;
 public static const uint WORLD_FLAG_TERRAIN_LOD = 1u << 14u;
 public static const uint WORLD_FLAG_DYNAMIC_LIGHT_FADE = 1u << 15u;
+public static const uint WORLD_FLAG_SNOW = 1u << 10u;
+
+public float weatherSnowAmount(WorldPush push) {
+    if ((push.flags & WORLD_FLAG_SNOW) == 0u) {
+        return 0.0;
+    }
+    return saturate(push.weatherLight.z);
+}
+
+public float weatherStormAmount(WorldPush push) {
+    return saturate(max(push.weatherMotion.w, push.weatherLight.y * 0.9));
+}
+
+public float weatherStormSunScale(WorldPush push) {
+    return saturate(push.weatherStorm.x);
+}
+
+public float weatherStormSkyScale(WorldPush push) {
+    return saturate(push.weatherStorm.y);
+}
+
+public float3 weatherStormTint(WorldPush push, float3 color) {
+    float storm = weatherStormAmount(push);
+    float3 overcast = float3(0.72, 0.78, 0.88);
+    return color * lerp(float3(1.0), overcast, storm * 0.55);
+}
 
 // 32-byte hot area-light record. Linear ACEScg radiance uses packed R11G11B10; the
 // grid-relative owner section uses three unsigned 10-bit coordinates; the geometric normal is

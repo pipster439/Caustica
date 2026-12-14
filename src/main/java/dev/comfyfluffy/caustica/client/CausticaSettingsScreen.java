@@ -172,6 +172,15 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
         list.addBig(floatOption("caustica.options.fog.caveDustDensity",
                 CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY,
                 0, 1000, 10000.0f, "%.4f", null));
+
+        list.addHeader(Component.translatable("caustica.options.godrays.header"));
+        list.addBig(boolOption("caustica.options.godrays.enabled",
+                CausticaConfig.Rt.Weather.GODRAYS_ENABLED));
+        list.addBig(qualityOption("caustica.options.godrays.quality",
+                CausticaConfig.Rt.Weather.GODRAY_QUALITY));
+        list.addBig(floatOption("caustica.options.godrays.strength",
+                CausticaConfig.Rt.Weather.GODRAY_STRENGTH, 0, 200, 100.0f, "%.2f",
+                "caustica.options.unit.scale"));
     }
 
     @Override

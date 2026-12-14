@@ -94,7 +94,7 @@ public struct WeatherMediaSample {
     public float transmittance;   // fraction of the background that survives the segment
 };
 
-float weatherHash13(float3 p) {
+public float weatherHash13(float3 p) {
     float3 p3 = frac(p * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return frac((p3.x + p3.y) * p3.z);
@@ -263,25 +263,6 @@ public bool weatherAnyFogEnabled(WorldPush push) {
     return weatherFogEnabled(push) || push.weatherFogExtra.z > 0.0;
 }
 
-float weatherSnowAmount(WorldPush push) {
-    if ((push.flags & WEATHER_FLAG_SNOW) == 0u) {
-        return 0.0;
-    }
-    return saturate(push.weatherLight.z);
-}
-
-public float weatherStormAmount(WorldPush push) {
-    return saturate(max(push.weatherMotion.w, push.weatherLight.y * 0.9));
-}
-
-public float weatherStormSunScale(WorldPush push) {
-    return saturate(push.weatherStorm.x);
-}
-
-public float weatherStormSkyScale(WorldPush push) {
-    return saturate(push.weatherStorm.y);
-}
-
 /**
  * The terrain rebase origin modulo 4096, reconstructed from the camera anchor and the camera's offset
  * from that origin. `camOffset` is camera-minus-rebase-origin, so its floor is exactly the integer
@@ -321,7 +302,7 @@ float weatherHighCloudBaseY(WorldPush push) {
     return base;
 }
 
-float weatherFogBaseY(WorldPush push) {
+public float weatherFogBaseY(WorldPush push) {
     return push.camOffset.y + push.weatherFog.y;
 }
 
@@ -362,11 +343,11 @@ public float weatherColumnOpen(float3 rebasedPos, WorldPush push) {
         return 1.0;
     }
     float worldY = rebasedPos.y + push.rainOcclusion.y;
-    return smoothstep(topY - 2.0, topY - 0.25, worldY);
+    return smoothstep(topY - 1.0, topY, worldY);
 }
 
 /** Time-of-day and weather density multiplier applied to the surface fog layer. */
-float weatherFogTimeScale(WorldPush push, SkyState state) {
+public float weatherFogTimeScale(WorldPush push, SkyState state) {
     float sunH = abs(state.sunDir.y);
     float twilight = 1.0 - smoothstep(0.0, 0.38, sunH);
     float night = 1.0 - smoothstep(-0.25, 0.05, state.sunDir.y);
@@ -374,25 +355,24 @@ float weatherFogTimeScale(WorldPush push, SkyState state) {
     return 1.0 + 0.35 * twilight + 0.20 * night + 0.20 * snow;
 }
 
-float weatherSurfaceFogSigma(float3 p, WorldPush push, float densityBase, float baseY,
-                             float falloff, float densityScale) {
-    if (!weatherFogEnabled(push)) {
-        return 0.0;
-    }
-    float height = max(p.y - baseY, 0.0);
-    float baseDensity = densityBase * exp(-min(falloff * height, 60.0)) * densityScale;
-    float open = weatherColumnOpen(p, push);
-    float occlusion = saturate(push.weatherFogExtra.y);
-    return baseDensity * lerp(1.0, open, occlusion);
-}
-
-float weatherCaveDustSigma(float3 p, WorldPush push) {
+public void weatherFogSigmas(float3 p, WorldPush push, float densityBase, float baseY, float falloff,
+                             float densityScale, out float surfaceSigma, out float caveSigma) {
+    surfaceSigma = 0.0;
+    caveSigma = 0.0;
     float caveDensity = max(push.weatherFogExtra.z, 0.0);
-    if (caveDensity <= 0.0) {
-        return 0.0;
+    bool surfaceOn = weatherFogEnabled(push);
+    if (!surfaceOn && caveDensity <= 0.0) {
+        return;
     }
     float open = weatherColumnOpen(p, push);
-    return caveDensity * (1.0 - open);
+    if (surfaceOn) {
+        float height = max(p.y - baseY, 0.0);
+        float baseDensity = densityBase * exp(-min(falloff * height, 60.0)) * densityScale;
+        surfaceSigma = baseDensity * lerp(1.0, open, saturate(push.weatherFogExtra.y));
+    }
+    if (caveDensity > 0.0) {
+        caveSigma = caveDensity * (1.0 - open);
+    }
 }
 
 /** Sky-view atmosphere without the visible celestial sprites. Used as the cloud/fog ambient source. */
@@ -437,12 +417,6 @@ float weatherBlueNoiseJitter(uint2 pixel, uint frameIndex, uint salt) {
     float temporal = frac(float(frameIndex & 1023u) * 0.61803398875
             + float(salt) * 0.271828);
     return frac(blue + temporal);
-}
-
-float3 weatherStormTint(WorldPush push, float3 color) {
-    float storm = weatherStormAmount(push);
-    float3 overcast = float3(0.72, 0.78, 0.88);
-    return color * lerp(float3(1.0), overcast, storm * 0.55);
 }
 
 void weatherCloudDomainWarp(float2 domain, int period, int salt, out float2 warped) {
@@ -680,10 +654,7 @@ float weatherDeckLightTransmittance(float3 p, float3 lightDir, WorldPush push,
     uint2 pixel = DispatchRaysIndex().xy;
     float jitter = weatherBlueNoiseJitter(pixel, push.frameIndex, high ? 0xA7u : 0x5Bu);
     float opticalDepth = 0.0;
-    for (int i = 0; i < WEATHER_CLOUD_LIGHT_MAX_STEPS; i++) {
-        if (i >= steps) {
-            break;
-        }
+    for (int i = 0; i < steps; i++) {
         float t = t0 + (float(i) + jitter) * dt;
         opticalDepth += weatherCloudDensity(p + lightDir * t, push, high, false) * dt;
     }
@@ -851,27 +822,25 @@ public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push,
     float fogFalloff = max(push.weatherFog.z, 0.0);
     float fogBaseY = weatherFogBaseY(push);
     float fogDensityScale = weatherFogTimeScale(push, state);
-    float3 fogSource = fogOn ? weatherFogSource(push, state, light, rd) : float3(0.0);
-    float3 caveSource = fogOn
+    bool surfaceOn = weatherFogEnabled(push);
+    bool caveOn = push.weatherFogExtra.z > 0.0;
+    float3 fogSource = surfaceOn ? weatherFogSource(push, state, light, rd) : float3(0.0);
+    float3 caveSource = (fogOn && caveOn)
             ? weatherCaveDustSource(push, state, rd, ro + rd * ((t0 + t1) * 0.5))
             : float3(0.0);
     float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
     float transmittance = 1.0;
     float3 color = float3(0.0);
 
-    for (int i = 0; i < WEATHER_CLOUD_MAX_STEPS; i++) {
-        if (i >= steps) {
-            break;
-        }
+    for (int i = 0; i < steps; i++) {
         float t = t0 + (float(i) + jitter) * dt;
         float3 p = ro + rd * t;
         float density = weatherCloudDensity(p, push, high, true);
         float fogDensity = 0.0;
         float caveDensity = 0.0;
         if (fogOn && t <= fogLimit) {
-            fogDensity = weatherSurfaceFogSigma(p, push, fogDensityBase, fogBaseY, fogFalloff,
-                    fogDensityScale);
-            caveDensity = weatherCaveDustSigma(p, push);
+            weatherFogSigmas(p, push, fogDensityBase, fogBaseY, fogFalloff, fogDensityScale,
+                    fogDensity, caveDensity);
         }
         if (density <= 1.0e-4 && fogDensity <= 1.0e-6 && caveDensity <= 1.0e-6) {
             continue;
@@ -913,22 +882,28 @@ public WeatherCloudSample weatherMarchClouds(float3 ro, float3 rd, WorldPush pus
     return weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, 10000.0, false);
 }
 
-float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, float3 rd) {
+float3 weatherFogAmbientSource(WorldPush push, SkyState state, float3 rd) {
     float3 ambient = weatherSkyAmbient(rd, state);
     float storm = weatherStormAmount(push);
     ambient *= weatherStormSkyScale(push);
     ambient *= lerp(1.0, 0.60, storm);
-    float phase = weatherPhase(dot(rd, light.dir), 0.45);
-    float3 sun = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
-            * weatherStormSunScale(push);
     float snow = weatherSnowAmount(push);
-    float3 color = ambient * (0.42 + 0.48 * weatherStormSunScale(push)) + sun * 0.22;
+    float3 color = ambient * (0.42 + 0.48 * weatherStormSunScale(push));
     color *= lerp(1.0, 0.72, storm * 0.55);
     color = weatherStormTint(push, color);
     color *= lerp(float3(1.0), float3(0.94, 0.98, 1.06), snow * 0.65);
     float sunH = abs(state.sunDir.y);
     float twilightWarmth = (1.0 - smoothstep(0.0, 0.30, sunH)) * saturate(state.sunDir.y + 0.25);
     color *= lerp(float3(1.0), float3(1.16, 0.94, 0.78), twilightWarmth * 0.55);
+    return min(max(color, float3(0.0)), float3(HALF_MAX));
+}
+
+float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, float3 rd) {
+    float3 color = weatherFogAmbientSource(push, state, rd);
+    float phase = weatherPhase(dot(rd, light.dir), 0.45);
+    float3 sun = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
+            * weatherStormSunScale(push);
+    color += sun * 0.22;
     return min(max(color, float3(0.0)), float3(HALF_MAX));
 }
 
@@ -964,13 +939,33 @@ float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 m
     return min(max(ambient + localBt709, float3(0.0)), float3(HALF_MAX));
 }
 
+public bool weatherGodRaysEnabled(WorldPush push) {
+    return push.weatherGodRays.x > 0.5
+            && push.weatherGodRays.z > 1.0e-4
+            && push.weatherGodRays.y >= 0.0;
+}
+
+public float weatherShaftPhase(float cosTheta) {
+    return 0.82 * weatherPhase(cosTheta, 0.68) + 0.18 * weatherPhase(cosTheta, -0.25);
+}
+
+public float weatherShaftTransmittance(WorldPush push) {
+    float transmittance = weatherStormSunScale(push);
+    if (weatherCloudsEnabled(push)) {
+        transmittance *= lerp(1.0, weatherBroadCloudTransmittance(push), 0.65);
+    }
+    return saturate(transmittance);
+}
+
 /**
  * Height-falloff aerosol march over [tMin, tMax], clipped to the configured maximum distance. Midpoint
  * sampling and scalar transmittance keep the result finite, energy-conserving, and cheap enough for the
- * per-bounce segment integration in indirect.rgen.
+ * per-bounce segment integration in indirect.rgen. When {@code allowGodRays} is true and the feature is
+ * enabled, single scattering toward the dominant celestial light is shadow-traced in raygen so solid
+ * terrain, leaf cutouts, cave mouths, and tinted glass shape visible light shafts.
  */
 public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
-                                        SkyState state, CelestialLight light) {
+                                        SkyState state, CelestialLight light, bool allowGodRays) {
     WeatherFogSample result;
     result.color = float3(0.0);
     result.transmittance = 1.0;
@@ -992,24 +987,41 @@ public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float 
     float densityBase = max(push.weatherFog.x, 0.0);
     float falloff = max(push.weatherFog.z, 0.0);
     float densityScale = weatherFogTimeScale(push, state);
-    float3 fogSource = weatherFogSource(push, state, light, rd);
-    float3 caveSource = weatherCaveDustSource(push, state, rd,
-            ro + rd * ((start + end) * 0.5));
+    bool surfaceOn = weatherFogEnabled(push);
+    bool caveOn = push.weatherFogExtra.z > 0.0;
+    bool shafts = allowGodRays && weatherGodRaysEnabled(push)
+            && dot(light.illuminance, float3(0.2126, 0.7152, 0.0722)) > 0.0;
     float jitter = quality > 0
             ? weatherHash13(ro * 0.37 + rd * 13.1 + float(push.frameIndex & 1023u) * 0.618)
             : 0.5;
+    float3 fogSource = float3(0.0);
+    if (surfaceOn) {
+        if (shafts) {
+            // The shadowed shaft march supplies single scattering; a fraction of the directional sun
+            // term remains as isotropic multiple-scatter fill so canopy shadows keep readable ambient
+            // instead of collapsing to the sky-only floor.
+            float phase = weatherPhase(dot(rd, light.dir), 0.45);
+            float3 sunFill = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
+                    * weatherStormSunScale(push) * 0.075;
+            fogSource = min(weatherFogAmbientSource(push, state, rd) + sunFill, float3(HALF_MAX));
+        } else {
+            fogSource = weatherFogSource(push, state, light, rd);
+        }
+    }
+    float3 caveSource = caveOn
+            ? weatherCaveDustSource(push, state, rd, ro + rd * ((start + end) * 0.5))
+            : float3(0.0);
+
     float transmittance = 1.0;
     float3 color = float3(0.0);
 
-    for (int i = 0; i < 12; i++) {
-        if (i >= steps) {
-            break;
-        }
+    for (int i = 0; i < steps; i++) {
         float t = start + (float(i) + jitter) * dt;
         float3 p = ro + rd * t;
-        float surfaceSigma = weatherSurfaceFogSigma(p, push, densityBase, baseY, falloff,
-                densityScale);
-        float caveSigma = weatherCaveDustSigma(p, push);
+        float surfaceSigma;
+        float caveSigma;
+        weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
+                surfaceSigma, caveSigma);
         float sigma = surfaceSigma + caveSigma;
         if (sigma <= 1.0e-7) {
             continue;
@@ -1031,11 +1043,11 @@ public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float 
 
 WeatherMediaSample weatherApplyFog(WeatherMediaSample media, float3 ro, float3 rd,
                                    float t0, float t1, WorldPush push, SkyState state,
-                                   CelestialLight light) {
+                                   CelestialLight light, bool allowGodRays) {
     if (t1 <= t0) {
         return media;
     }
-    WeatherFogSample fog = weatherMarchFog(ro, rd, t0, t1, push, state, light);
+    WeatherFogSample fog = weatherMarchFog(ro, rd, t0, t1, push, state, light, allowGodRays);
     media.color = fog.color + fog.transmittance * media.color;
     media.transmittance *= fog.transmittance;
     return media;
@@ -1055,37 +1067,42 @@ WeatherMediaSample weatherApplyDeck(WeatherMediaSample media, WeatherCloudSample
  */
 WeatherMediaSample weatherCompositeMedia(WeatherMediaSample media, float3 ro, float3 rd, float tMax,
                                          WorldPush push, SkyState state, CelestialLight light,
-                                         float rayConeSpread) {
+                                         float rayConeSpread, bool allowGodRays) {
     tMax = max(tMax, 0.0);
     float fogLimit = min(max(push.weatherFog.w, 0.0), tMax);
     WeatherCloudSample low = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, false);
     WeatherCloudSample high = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, true);
 
     if (!low.intersects && !high.intersects) {
-        return weatherApplyFog(media, ro, rd, 0.0, fogLimit, push, state, light);
+        return weatherApplyFog(media, ro, rd, 0.0, fogLimit, push, state, light, allowGodRays);
     }
 
     if (low.intersects && high.intersects) {
         if (low.entryDistance <= high.entryDistance) {
-            media = weatherApplyFog(media, ro, rd, high.exitDistance, fogLimit, push, state, light);
+            media = weatherApplyFog(media, ro, rd, high.exitDistance, fogLimit, push, state, light,
+                    allowGodRays);
             media = weatherApplyDeck(media, high);
             media = weatherApplyFog(media, ro, rd, low.exitDistance, high.entryDistance,
-                    push, state, light);
+                    push, state, light, allowGodRays);
             media = weatherApplyDeck(media, low);
-            return weatherApplyFog(media, ro, rd, 0.0, low.entryDistance, push, state, light);
+            return weatherApplyFog(media, ro, rd, 0.0, low.entryDistance, push, state, light,
+                    allowGodRays);
         }
-        media = weatherApplyFog(media, ro, rd, low.exitDistance, fogLimit, push, state, light);
+        media = weatherApplyFog(media, ro, rd, low.exitDistance, fogLimit, push, state, light,
+                allowGodRays);
         media = weatherApplyDeck(media, low);
         media = weatherApplyFog(media, ro, rd, high.exitDistance, low.entryDistance,
-                push, state, light);
+                push, state, light, allowGodRays);
         media = weatherApplyDeck(media, high);
-        return weatherApplyFog(media, ro, rd, 0.0, high.entryDistance, push, state, light);
+        return weatherApplyFog(media, ro, rd, 0.0, high.entryDistance, push, state, light,
+                allowGodRays);
     }
 
     WeatherCloudSample deck = low.intersects ? low : high;
-    media = weatherApplyFog(media, ro, rd, deck.exitDistance, fogLimit, push, state, light);
+    media = weatherApplyFog(media, ro, rd, deck.exitDistance, fogLimit, push, state, light,
+            allowGodRays);
     media = weatherApplyDeck(media, deck);
-    return weatherApplyFog(media, ro, rd, 0.0, deck.entryDistance, push, state, light);
+    return weatherApplyFog(media, ro, rd, 0.0, deck.entryDistance, push, state, light, allowGodRays);
 }
 
 /**
@@ -1094,11 +1111,11 @@ WeatherMediaSample weatherCompositeMedia(WeatherMediaSample media, float3 ro, fl
  */
 public WeatherMediaSample weatherCompositeSegment(float3 ro, float3 rd, float tMax, WorldPush push,
                                                   SkyState state, CelestialLight light,
-                                                  float rayConeSpread) {
+                                                  float rayConeSpread, bool allowGodRays) {
     WeatherMediaSample media;
     media.color = float3(0.0);
     media.transmittance = 1.0;
-    return weatherCompositeMedia(media, ro, rd, tMax, push, state, light, rayConeSpread);
+    return weatherCompositeMedia(media, ro, rd, tMax, push, state, light, rayConeSpread, allowGodRays);
 }
 
 /**
@@ -1108,10 +1125,12 @@ public WeatherMediaSample weatherCompositeSegment(float3 ro, float3 rd, float tM
  * backward keeps opacity energy-conserving even when the camera sits between or inside the decks.
  */
 public float3 weatherCompositeSky(float3 background, float3 ro, float3 rd, WorldPush push,
-                                  SkyState state, CelestialLight light, float rayConeSpread) {
+                                  SkyState state, CelestialLight light, float rayConeSpread,
+                                  bool allowGodRays) {
     WeatherMediaSample media;
     media.color = background;
     media.transmittance = 1.0;
-    media = weatherCompositeMedia(media, ro, rd, 10000.0, push, state, light, rayConeSpread);
+    media = weatherCompositeMedia(media, ro, rd, 10000.0, push, state, light, rayConeSpread,
+            allowGodRays);
     return media.color;
 }

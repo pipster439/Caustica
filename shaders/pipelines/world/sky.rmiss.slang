@@ -14,7 +14,6 @@
 import world_common;
 import sky;
 import bindings;
-import weather;
 
 // The vanilla celestials atlas is not sampled: both bodies are procedural discs. The disc radiance is
 // derived from the look package's total illuminance and the solid angle of the same spherical cap NEE
@@ -176,14 +175,9 @@ void main(inout Payload payload) {
         // together instead of the disc switching off at a mathematical line.
     }
 
-    // Volumetric weather is layered camera-to-background: front fog, the near deck, fog between the
-    // decks, the far deck, then fog behind both decks. weatherCompositeSky orders the two decks by
-    // their actual entry distance, so it also behaves correctly when the camera is between the decks.
-    if (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush)) {
-        CelestialLight weatherLight = dominantCelestialLight(state, transmittanceLut);
-        float rayConeSpread = unpackHalf2(payload.rayCone).y;
-        color = weatherCompositeSky(color, origin, dir, worldPush, state, weatherLight, rayConeSpread);
-    }
+    // Clouds, height fog, cave dust, and shadowed light shafts are composited by the ray-generation
+    // stage (indirect.rgen) over this clear-sky radiance: only raygen can trace the sun/moon shadow
+    // rays needed for shafts, and this keeps the miss shader free of weather state.
 
     // The sky goes out in absolute scene units at full fp32 — packSky writes the payload's three surface
     // words as raw floats rather than halves, which is why the small sun disc's high cd/m² needs neither a

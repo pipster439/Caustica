@@ -77,6 +77,7 @@ public final class CausticaConfig {
             Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS,
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_OCCLUSION,
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
+            Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
@@ -962,6 +963,15 @@ public final class CausticaConfig {
             public static final FloatSetting CAVE_DUST_DENSITY =
                     clampedFloat("caustica.rt.weather.caveDust.density", "fog.cave-dust.density",
                             0.012f, 0.0f, 0.1f);
+            public static final BooleanSetting GODRAYS_ENABLED =
+                    bool("caustica.rt.weather.godRays.enabled", "fog.god-rays.enabled", true);
+            /** 0 = Low (2 shadow samples), 1 = Medium (4), 2 = High (8). */
+            public static final IntSetting GODRAY_QUALITY =
+                    intChoice("caustica.rt.weather.godRays.quality", "fog.god-rays.quality", 1,
+                            List.of(0, 1, 2));
+            public static final FloatSetting GODRAY_STRENGTH =
+                    clampedFloat("caustica.rt.weather.godRays.strength", "fog.god-rays.strength",
+                            1.0f, 0.0f, 2.0f);
 
             private Weather() {
             }
