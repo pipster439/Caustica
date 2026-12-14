@@ -53,6 +53,7 @@ public final class RtVideoOptions {
             realisticRain(),
             rainWetness(),
             dynamicLights(),
+            heldItemLighting(),
             dynamicLightBrightness(),
             terrainLod(),
             dlssQuality(),
@@ -154,6 +155,10 @@ public final class RtVideoOptions {
 
     private static OptionInstance<Boolean> dynamicLights() {
         return bool("caustica.options.rt.dynamicLights", CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS);
+    }
+
+    private static OptionInstance<Boolean> heldItemLighting() {
+        return bool("caustica.options.rt.heldItemLighting", CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING);
     }
 
     private static OptionInstance<Integer> dynamicLightBrightness() {

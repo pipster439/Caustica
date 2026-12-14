@@ -95,6 +95,8 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
         list.addHeader(Component.translatable("caustica.options.lighting.header"));
         list.addBig(boolOption("caustica.options.lighting.dynamicLights",
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS));
+        list.addBig(boolOption("caustica.options.lighting.heldItemLighting",
+                CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING));
         list.addBig(floatOption("caustica.options.lighting.dynamicLightBrightness",
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS, 0, 400, 100.0f, "%.2f",
                 "caustica.options.unit.scale"));

@@ -84,6 +84,9 @@ public abstract class GameRendererMixin {
 			at = @At(value = "INVOKE",
 					target = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;getPackedLightCoords(Lnet/minecraft/world/entity/Entity;F)I"))
 	private int caustica$rtHandLight(int original) {
+		if (!dev.comfyfluffy.caustica.CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.value()) {
+			return original;
+		}
 		Minecraft mc = Minecraft.getInstance();
 		LocalPlayer player = mc.player;
 		if (player == null) {

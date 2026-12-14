@@ -56,6 +56,8 @@
 	"caustica.options.lighting.header": "Dynamic Lights",
 	"caustica.options.lighting.dynamicLights": "Ray-Traced Dynamic Lights",
 	"caustica.options.lighting.dynamicLights.tooltip": "Collect held, dropped, burning, and emissive entity light sources and trace their direct shadows.",
+	"caustica.options.lighting.heldItemLighting": "Held Item Lighting",
+	"caustica.options.lighting.heldItemLighting.tooltip": "Light the first-person held item from its own emission and nearby dynamic lights instead of only static block light.",
 	"caustica.options.lighting.dynamicLightBrightness": "Dynamic Light Brightness",
 	"caustica.options.lighting.dynamicLightBrightness.tooltip": "Brightness multiplier for collected dynamic lights.",
 	"caustica.options.lighting.dynamicLightMaxCount": "Dynamic Light Limit",
@@ -232,6 +234,8 @@
 
 	"caustica.options.rt.dynamicLights": "Dynamic Lights",
 	"caustica.options.rt.dynamicLights.tooltip": "Collect nearby held, dropped, burning, and emissive entity lights for ray-traced direct lighting.",
+	"caustica.options.rt.heldItemLighting": "Held Item Lighting",
+	"caustica.options.rt.heldItemLighting.tooltip": "Light the first-person held item from its own emission and nearby dynamic lights instead of only static block light.",
 
 	"caustica.options.rt.dynamicLightBrightness": "Dynamic Light Brightness",
 	"caustica.options.rt.dynamicLightBrightness.tooltip": "Brightness multiplier for dynamic entity and item lights.",

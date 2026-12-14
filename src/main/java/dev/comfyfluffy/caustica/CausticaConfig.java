@@ -84,7 +84,8 @@ public final class CausticaConfig {
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Terrain.LOD_QUALITY,
-            Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
+            Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.HELD_ITEM_LIGHTING,
+            Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
@@ -1050,6 +1051,9 @@ public final class CausticaConfig {
                     intChoice("caustica.rt.restir.quality", "lights.restir.quality", 1, List.of(0, 1, 2));
             public static final BooleanSetting DYNAMIC_LIGHTS =
                     bool("caustica.rt.dynamicLights", "lights.dynamic.enabled", true);
+            /** Light the screen-fixed first-person held item from its emission and nearby dynamic lights. */
+            public static final BooleanSetting HELD_ITEM_LIGHTING =
+                    bool("caustica.rt.heldItemLighting", "lights.held-item.enabled", true);
             public static final FloatSetting DYNAMIC_LIGHT_BRIGHTNESS =
                     clampedFloat("caustica.rt.dynamicLightBrightness",
                             "lights.dynamic.brightness", 1.0f, 0.0f, 4.0f);
