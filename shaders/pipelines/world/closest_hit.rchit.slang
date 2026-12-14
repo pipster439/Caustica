@@ -74,27 +74,41 @@ float rayConeUnitUvLod(uint rayCone, float2 textureSizePx) {
     return clamp(log2(footprint), 0.0, RAY_CONE_MAX_LOD);
 }
 
-// LabPBR _n decode (shared): rotate the tangent-space normal into world space via a TBN built from the
-// hit triangle's vertex positions (VK_KHR_ray_tracing_position_fetch) + UVs. `n` must already be
-// oriented toward the viewer (`vdir`). Clamps the result above the horizon so grazing perturbations
-// don't invert it through the surface (the black-spot fix). Returns AO (blue) via `ao`; falls back to
-// `n` on a degenerate UV triangle. Instance transforms are translation-only, so object edges equal
-// world edges.
-float3 perturbNormal(float3 n, float3 p0, float3 p1, float3 p2, float2 t0, float2 t1, float2 t2, float3 vdir, float4 ntex, out float ao) {
+// LabPBR _n decode (shared): rotate the tangent-space normal into world space via a TBN built from
+// the hit triangle's unflipped geometric face normal and UV derivatives (VK_KHR_ray_tracing_position_fetch).
+// The page stores canonical tangent X along +U and tangent Y along +V (top-down image rows); the
+// perturbed normal is oriented toward the viewer only after perturbation so back faces keep the same
+// TBN parity as front faces. Clamps the result above the horizon so grazing perturbations don't invert
+// it through the surface. Returns AO (blue) via `ao`; falls back to `viewerNormal` on a degenerate UV
+// or face frame.
+float3 perturbNormal(float3 windingNormal, float3 viewerNormal, float3 p0, float3 p1, float3 p2,
+        float2 t0, float2 t1, float2 t2, float3 vdir, float4 ntex, out float ao) {
     ao = 1.0;
     float2 g1 = t1 - t0;
     float2 g2 = t2 - t0;
     float det = g1.x * g2.y - g1.y * g2.x;
-    if (abs(det) <= 1.0e-12) {
-        return n;
+    if (abs(det) <= 1.0e-12 || dot(windingNormal, windingNormal) <= 1.0e-20) {
+        return viewerNormal;
     }
     float r = 1.0 / det;
-    float3 traw = ((p1 - p0) * g2.y - (p2 - p0) * g1.y) * r;
-    float3 T = normalize(traw - n * dot(n, traw));       // Gram-Schmidt against the viewer-oriented normal
-    float3 B = cross(n, T) * (det < 0.0 ? -1.0 : 1.0);   // handedness from the UV winding
-    float2 nxy = ntex.xy * 2.0 - 1.0;                    // R,G = tangent-space X,Y
+    float3 dPdu = ((p1 - p0) * g2.y - (p2 - p0) * g1.y) * r;
+    float3 dPdv = ((p2 - p0) * g1.x - (p1 - p0) * g2.x) * r;
+    float3 wn = normalize(windingNormal);
+    float3 traw = dPdu - wn * dot(wn, dPdu);
+    if (dot(traw, traw) <= 1.0e-20) {
+        return viewerNormal;
+    }
+    float3 T = normalize(traw);
+    float3 B = normalize(cross(wn, T));
+    if (dot(B, dPdv) < 0.0) {
+        B = -B;
+    }
+    float2 nxy = ntex.xy * 2.0 - 1.0;                    // R,G = canonical tangent X (+U), Y (+V)
     float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));      // reconstruct Z
-    float3 nm = normalize(nxy.x * T + nxy.y * B + nz * n);
+    float3 nm = normalize(nxy.x * T + nxy.y * B + nz * wn);
+    if (dot(wn, vdir) < 0.0) {
+        nm = -nm;                                         // orient toward the viewer after perturbation
+    }
     float NoV = dot(nm, vdir);
     if (NoV < 0.02) {
         nm = normalize(nm + vdir * (0.02 - NoV));        // keep above the horizon (no flip)
@@ -124,10 +138,16 @@ float4 samplePageNormalAo(uint page, float2 uv, float lod) {
     return materialNormalAoTex[NonUniformResourceIndex(page)].SampleLevel(uv, lod);
 }
 
+float2 materialPageUv(MaterialHeader header, float2 atlasUv) {
+    float2 localUv = clamp((atlasUv - header.albedoUv.xy) * header.albedoUv.zw,
+            float2(0.0, 0.0), float2(1.0, 1.0));
+    return header.materialUv.xy + localUv * header.materialUv.zw;
+}
+
 // The sole terrain/entity material evaluation path. LabPBR categorical bytes have already been
 // decoded on the CPU; every sample below is a continuously filterable physical channel with semantic mips.
-Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, float lod, float3 albedo,
-        float3 geometricNormal, float3 p0, float3 p1, float3 p2,
+Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, float3 albedo,
+        float3 geometricNormal, float3 windingNormal, float3 p0, float3 p1, float3 p2,
         float2 uv0, float2 uv1, float2 uv2, float3 vdir,
         float fallbackRoughness, float fallbackMetalness, float fallbackEmission, bool allowSss) {
     Surface surface;
@@ -139,18 +159,30 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, float lod, float
     surface.sss = 0.0;
     surface.ao = 1.0;
 
-    float2 localUv = clamp((atlasUv - header.albedoUv.xy) * header.albedoUv.zw,
-            float2(0.0, 0.0), float2(1.0, 1.0));
-    float2 pageUv = header.materialUv.xy + localUv * header.materialUv.zw;
+    float2 pageUv = materialPageUv(header, atlasUv);
     float maxMaterialLod = float((header.features >> MATERIAL_MAX_LOD_SHIFT) & MATERIAL_MAX_LOD_MASK);
-    float materialLod = min(lod, maxMaterialLod);
     uint page = header.texturePage;
+    uint pageFeatures = header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_NORMAL
+            | MATERIAL_FEATURE_HEURISTIC_EMISSION);
+    float materialLod = 0.0;
+    if (pageFeatures != 0u) {
+        float2 pageTexelSize = texSizePx(materialSurface0Tex[NonUniformResourceIndex(page)]);
+        float2 puv0 = materialPageUv(header, uv0);
+        float2 puv1 = materialPageUv(header, uv1);
+        float2 puv2 = materialPageUv(header, uv2);
+        float pageLod = rayConeTextureLod(rayCone, pageTexelSize, p0, p1, p2, puv0, puv1, puv2);
+        materialLod = min(pageLod, maxMaterialLod);
+    }
     if ((header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_HEURISTIC_EMISSION)) != 0u) {
         float4 surface0 = samplePageSurface0(page, pageUv, materialLod);
         if ((header.features & MATERIAL_FEATURE_SPEC) != 0u) {
             float4 surface1 = samplePageSurface1(page, pageUv, materialLod); // LabPBR F0
-            surface.roughness = surface0.r;
-            surface.metalness = surface0.g;
+            if ((header.features & MATERIAL_FEATURE_OVERRIDE_ROUGHNESS) == 0u) {
+                surface.roughness = surface0.r;
+            }
+            if ((header.features & MATERIAL_FEATURE_OVERRIDE_METALNESS) == 0u) {
+                surface.metalness = surface0.g;
+            }
             surface.emission = surface0.b;
             surface.sss = allowSss ? surface0.a : 0.0;
             // Canonical LabPBR F0 is authored in the asset's BT.709 RGB basis. Fresnel is evaluated in
@@ -171,7 +203,7 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, float lod, float
     surface.emission *= strength;
     if ((header.features & MATERIAL_FEATURE_NORMAL) != 0u) {
         float4 normalAo = samplePageNormalAo(page, pageUv, materialLod);
-        surface.normal = perturbNormal(geometricNormal, p0, p1, p2, uv0, uv1, uv2,
+        surface.normal = perturbNormal(windingNormal, geometricNormal, p0, p1, p2, uv0, uv1, uv2,
                 vdir, normalAo, surface.ao);
     }
     return surface;
@@ -276,10 +308,11 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         // normal (and the TBN source positions below) are object-space — rotate them into world space.
         // Identity/translation instances make this a no-op.
         float3x3 entityO2w = (float3x3)ObjectToWorld3x4();
-        // Orient the geometric normal toward the viewer first (so the _n TBN is built in the right
-        // hemisphere — same fix as terrain).
+        // Keep the unflipped face normal for the normal-map TBN and orient the shading normal
+        // toward the viewer separately.
         float3 vdir = -WorldRayDirection();
-        float3 n = normalize(mul(entityO2w, pr.normal.xyz));
+        float3 windingNormal = normalize(mul(entityO2w, pr.normal.xyz));
+        float3 n = windingNormal;
         bool entering = dot(WorldRayDirection(), n) < 0.0;
         if (dot(n, vdir) < 0.0) {
             n = -n;
@@ -307,8 +340,8 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 opticalColor709 = material == MATERIAL_DIELECTRIC
                 ? lerp(float3(1.0), baseAlbedo709, entityTexel.a) : baseAlbedo709;
         float3 albedo = bt709ToAcesCg(opticalColor709);
-        Surface surface = evaluateMaterial(header, euvCoord, entityLod, albedo, n,
-                ep0, ep1, ep2, euv[e0], euv[e1], euv[e2], vdir,
+        Surface surface = evaluateMaterial(header, euvCoord, rayCone, albedo, n,
+                windingNormal, ep0, ep1, ep2, euv[e0], euv[e1], euv[e2], vdir,
                 header.params.x, header.params.y, pr.normal.w, material == MATERIAL_OPAQUE);
         n = surface.normal;
 
@@ -429,7 +462,8 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     uint pid = PrimitiveIndex() + sec.triBase[GeometryIndex()];
     TerrainPrim pr = ConstPtr<TerrainPrim>(sec.primAddr)[pid];
     MaterialHeader materialHeader = ConstPtr<MaterialHeader>(pc.materialTableAddr)[pr.materialId];
-    float3 n = normalize(pr.normal.xyz);
+    float3 windingNormal = normalize(pr.normal.xyz);
+    float3 n = windingNormal;
     float3 tint = pr.tint.rgb;
 
     // Water prims are single-sided, wound outward from the fluid volume (RtFluidMesher), so the
@@ -454,10 +488,8 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     float3 tp2 = HitTriangleVertexPosition(2);
     float blockLod = rayConeTextureLod(rayCone, texSizePx(blockAlbedoAtlas), tp0, tp1, tp2, uv0, uv1, uv2);
 
-    // Orient the GEOMETRIC normal toward the viewer FIRST (double-sided geometry), so the normal-map TBN
-    // is built in the correct hemisphere. Doing this before the map — rather than flipping the perturbed
-    // normal afterward — is what avoids the grazing-angle black spots: a post-flip could invert a tipped
-    // mapped normal through the surface and light the back face.
+    // The unflipped face normal drives the normal-map TBN; the viewer-oriented geometric normal
+    // supplies the base shading hemisphere, rain response, and block-breaking decal projection.
     float3 vdir = -WorldRayDirection(); // toward the viewer
     if (dot(n, vdir) < 0.0) {
         n = -n;
@@ -473,15 +505,16 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 tint709 = srgbToLinear(tint);
         float3 opticalColor709 = lerp(float3(1.0), gtex709 * tint709, gtex.a);
         float3 glassAlbedo = bt709ToAcesCg(opticalColor709);
-        Surface glassSurface = evaluateMaterial(materialHeader, uv, blockLod, glassAlbedo, n,
-                tp0, tp1, tp2, uv0, uv1, uv2, vdir,
+        Surface glassSurface = evaluateMaterial(materialHeader, uv, rayCone, glassAlbedo, n,
+                windingNormal, tp0, tp1, tp2, uv0, uv1, uv2, vdir,
                 materialHeader.params.x, materialHeader.params.y, 0.0, false);
         n = glassSurface.normal;
         // Translucent blocks (glass, ice, …) are breakable too — apply the same overlay here, reusing
-        // gtex (already sampled above) rather than re-fetching blockAlbedoAtlas.
+        // gtex (already sampled above) rather than re-fetching blockAlbedoAtlas. Decal projection uses
+        // the unperturbed geometric normal so normal-map detail cannot skew the selected face axes.
         packAlbedo(payload, bt709ToAcesCg(applyBreaking(
                 opticalColor709 * glassSurface.ao, rayCone, WorldRayOrigin(),
-                WorldRayDirection(), RayTCurrent(), n)));
+                WorldRayDirection(), RayTCurrent(), geometricNormal)));
         packNormal(payload, n);
         payload.hitT = RayTCurrent();
         payload.motionPrev = half3(0.0h, 0.0h, 0.0h);
@@ -509,17 +542,18 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     float ew = pr.normal.w;
     bool nonSolid = ew >= 1.5;
     float emission = nonSolid ? ew - 2.0 : ew; // heuristic emission source (block light level)
-    Surface surface = evaluateMaterial(materialHeader, uv, blockLod, unpackAlbedo(payload), n,
-            tp0, tp1, tp2, uv0, uv1, uv2, vdir,
+    Surface surface = evaluateMaterial(materialHeader, uv, rayCone, unpackAlbedo(payload), n,
+            windingNormal, tp0, tp1, tp2, uv0, uv1, uv2, vdir,
             materialHeader.params.x, materialHeader.params.y, emission, nonSolid);
     n = surface.normal;
     float3 finalAlbedo = unpackAlbedo(payload) * surface.ao;
-    // Block-breaking overlay: opaque/cutout terrain (water skips — fluids aren't breakable). Evaluate
-    // it after normal mapping so decal projection uses the final shading orientation.
+    // Block-breaking overlay: opaque/cutout terrain (water skips — fluids aren't breakable). Decal
+    // axis selection and block lookup use the unperturbed geometric normal, not the perturbed shading
+    // normal, so normal-map bumps cannot shift the selected face axes or neighboring block.
     if (material != MATERIAL_WATER) {
         finalAlbedo = bt709ToAcesCg(applyBreaking(
                 albedo709 * surface.ao, rayCone, WorldRayOrigin(),
-                WorldRayDirection(), RayTCurrent(), n));
+                WorldRayDirection(), RayTCurrent(), geometricNormal));
     }
     float3 finalNormal = n;
     float finalRoughness = surface.roughness;

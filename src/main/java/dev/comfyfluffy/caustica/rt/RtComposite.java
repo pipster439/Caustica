@@ -45,6 +45,7 @@ import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkImageMemoryBarrier2;
 import org.lwjgl.vulkan.VkMemoryBarrier;
 import org.lwjgl.vulkan.VkMemoryBarrier2;
+import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
 import org.lwjgl.vulkan.VkSamplerCreateInfo;
 
 import dev.comfyfluffy.caustica.rt.accel.RtAccel;
@@ -302,6 +303,7 @@ public final class RtComposite {
     private boolean skyAngleHistoryValid;
     private boolean waterWaveTimeValid;
     private long atlasSampler;
+    private long materialPageSampler;
     private boolean failed;
     private boolean loggedActive;
 
@@ -792,6 +794,7 @@ public final class RtComposite {
      */
     private void bindWorldTextures(RtContext ctx) {
         long sampler = atlasSampler(ctx);
+        long materialSampler = materialPageSampler(ctx);
         long atlasView = blockAlbedoAtlasView();
         boundBlockAlbedoAtlasHandle = atlasView; // remember what we bound so a reload can detect the new atlas
         worldPipeline.setBlockAlbedoAtlas(atlasView, sampler);
@@ -803,7 +806,7 @@ public final class RtComposite {
         RtBlockMaterials.INSTANCE.prepareAll(ctx, bindlessTextureCapacity, emissionSemantics, materialOverrides);
         RtEntityTextures.INSTANCE.reset(bindlessTextureCapacity);
         worldPipeline.setEntityAlbedoTexture(0, atlasView, sampler);
-        RtBlockMaterials.INSTANCE.bindPages(worldPipeline, sampler);
+        RtBlockMaterials.INSTANCE.bindPages(worldPipeline, materialSampler);
         RtMaterialRegistry.INSTANCE.rebuild(ctx, RtBlockMaterials.INSTANCE, materialOverrides);
         materialBindingsReady = true;
         // The world descriptor layout reserves a celestials-atlas slot. The miss shader draws
@@ -1813,6 +1816,41 @@ public final class RtComposite {
             }
             atlasSampler = 0L;
         }
+        if (materialPageSampler != 0L) {
+            RtContext ctx = RtContext.currentOrNull();
+            if (ctx != null) {
+                VK10.vkDestroySampler(ctx.vk(), materialPageSampler, null);
+            }
+            materialPageSampler = 0L;
+        }
+    }
+
+    private long materialPageSampler(RtContext ctx) {
+        if (materialPageSampler == 0L) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc(stack);
+                VK10.vkGetPhysicalDeviceProperties(ctx.vk().getPhysicalDevice(), properties);
+                float anisotropy = Math.min(16.0f, properties.limits().maxSamplerAnisotropy());
+                if (!Float.isFinite(anisotropy) || anisotropy < 1.0f) anisotropy = 1.0f;
+                VkSamplerCreateInfo sci = VkSamplerCreateInfo.calloc(stack).sType$Default()
+                        .magFilter(VK10.VK_FILTER_LINEAR).minFilter(VK10.VK_FILTER_LINEAR)
+                        .mipmapMode(VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR)
+                        .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                        .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                        .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                        .anisotropyEnable(anisotropy > 1.0f)
+                        .maxAnisotropy(anisotropy)
+                        .minLod(0f).maxLod(16f);
+                LongBuffer p = stack.mallocLong(1);
+                if (VK10.vkCreateSampler(ctx.vk(), sci, null, p) != VK10.VK_SUCCESS) {
+                    throw new IllegalStateException("vkCreateSampler(material page) failed");
+                }
+                materialPageSampler = p.get(0);
+                RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_SAMPLER, materialPageSampler,
+                        "material page sampler");
+            }
+        }
+        return materialPageSampler;
     }
 
     private long atlasSampler(RtContext ctx) {

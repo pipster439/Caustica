@@ -46,6 +46,10 @@ public final class RtMaterialRegistry {
     public static final int FEATURE_NORMAL = 2;
     public static final int FEATURE_HEURISTIC_EMISSION = 4;
     public static final int FEATURE_STOCHASTIC_ALPHA = 16;
+    // Explicit JSON base overrides: these bits make a rule's roughness/metalness authoritative over
+    // the LabPBR page channels while leaving the remaining page channels intact.
+    public static final int FEATURE_OVERRIDE_ROUGHNESS = 32;
+    public static final int FEATURE_OVERRIDE_METALNESS = 64;
     // HDR radiance of a full (level-15-equivalent) emitter, modulated by albedo. Baked into every
     // emissive RtMaterialDesc.emissionStrength at compile time (compileDesc/compileEntityDesc), times
     // any resource-pack absolute emission.strength_cd_m2 override; see header() and RtMaterialOverrides.

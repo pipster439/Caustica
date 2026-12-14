@@ -154,7 +154,10 @@ public final class RtMaterialOverrides {
             float nextEmissionStrength = emissionStrengthCdM2 != null
                     && base.emissionSource() != RtMaterialDesc.EmissionSource.NONE
                     ? emissionStrengthCdM2 : base.emissionStrength();
-            return new RtMaterialDesc(nextModel, RtMaterialDesc.Source.OVERRIDE, base.features(),
+            int nextFeatures = base.features()
+                    | (roughness != null ? RtMaterialRegistry.FEATURE_OVERRIDE_ROUGHNESS : 0)
+                    | (metalness != null ? RtMaterialRegistry.FEATURE_OVERRIDE_METALNESS : 0);
+            return new RtMaterialDesc(nextModel, RtMaterialDesc.Source.OVERRIDE, nextFeatures,
                     nextRoughness, nextMetalness, nextIor, nextTransmission,
                     base.emissionSource(), nextEmissionStrength, base.emissionSummary());
         }

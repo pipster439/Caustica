@@ -128,6 +128,101 @@ final class RtMaterialTextureData {
         return Math.round(clamp01(value) * 255.0f);
     }
 
+    /**
+     * Resamples interleaved float channels to a new resolution using a separable area/box filter.
+     * Destination texel footprints are integrated against source texels and renormalized at the
+     * borders; when the destination is larger than the source the one-texel box degenerates to a
+     * clamped linear reconstruction. Returning {@code src} for an identical resolution preserves
+     * the common same-size path without a copy.
+     */
+    static float[] resample(float[] src, int srcWidth, int srcHeight,
+                            int dstWidth, int dstHeight, int channels) {
+        if (srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0 || channels <= 0) {
+            throw new IllegalArgumentException("Invalid resample dimensions");
+        }
+        if (src.length != srcWidth * srcHeight * channels) {
+            throw new IllegalArgumentException("Resample input length mismatch");
+        }
+        if (srcWidth == dstWidth && srcHeight == dstHeight) {
+            return src;
+        }
+        AxisTap[] xTaps = axisTaps(srcWidth, dstWidth);
+        AxisTap[] yTaps = axisTaps(srcHeight, dstHeight);
+        float[] horizontal = new float[dstWidth * srcHeight * channels];
+        for (int y = 0; y < srcHeight; y++) {
+            for (int dx = 0; dx < dstWidth; dx++) {
+                AxisTap tap = xTaps[dx];
+                int dstBase = (y * dstWidth + dx) * channels;
+                for (int c = 0; c < channels; c++) {
+                    float sum = 0.0f;
+                    for (int k = 0; k < tap.weights.length; k++) {
+                        int srcIndex = ((y * srcWidth + tap.start + k) * channels) + c;
+                        sum += src[srcIndex] * tap.weights[k];
+                    }
+                    horizontal[dstBase + c] = sum;
+                }
+            }
+        }
+        float[] result = new float[dstWidth * dstHeight * channels];
+        for (int dy = 0; dy < dstHeight; dy++) {
+            AxisTap tap = yTaps[dy];
+            for (int x = 0; x < dstWidth; x++) {
+                int dstBase = (dy * dstWidth + x) * channels;
+                for (int c = 0; c < channels; c++) {
+                    float sum = 0.0f;
+                    for (int k = 0; k < tap.weights.length; k++) {
+                        int srcIndex = (((tap.start + k) * dstWidth + x) * channels) + c;
+                        sum += horizontal[srcIndex] * tap.weights[k];
+                    }
+                    result[dstBase + c] = sum;
+                }
+            }
+        }
+        return result;
+    }
+
+    private record AxisTap(int start, float[] weights) {
+    }
+
+    private static AxisTap[] axisTaps(int srcSize, int dstSize) {
+        AxisTap[] taps = new AxisTap[dstSize];
+        double scale = (double) srcSize / (double) dstSize;
+        double halfSupport = 0.5 * Math.max(1.0, scale);
+        for (int dst = 0; dst < dstSize; dst++) {
+            double center = (dst + 0.5) * scale;
+            double lo = center - halfSupport;
+            double hi = center + halfSupport;
+            int start = Math.max(0, (int) Math.floor(lo));
+            int end = Math.min(srcSize, (int) Math.ceil(hi));
+            if (start >= end) {
+                int nearest = Math.max(0, Math.min(srcSize - 1, (int) Math.floor(center)));
+                taps[dst] = new AxisTap(nearest, new float[]{1.0f});
+                continue;
+            }
+            float[] weights = new float[end - start];
+            double sum = 0.0;
+            for (int i = start; i < end; i++) {
+                double overlap = Math.min(hi, i + 1.0) - Math.max(lo, (double) i);
+                if (overlap <= 0.0) {
+                    overlap = 0.0;
+                }
+                weights[i - start] = (float) overlap;
+                sum += overlap;
+            }
+            if (sum <= 1.0e-12) {
+                int nearest = Math.max(0, Math.min(srcSize - 1, (int) Math.floor(center)));
+                taps[dst] = new AxisTap(nearest, new float[]{1.0f});
+                continue;
+            }
+            float inverse = (float) (1.0 / sum);
+            for (int i = 0; i < weights.length; i++) {
+                weights[i] *= inverse;
+            }
+            taps[dst] = new AxisTap(start, weights);
+        }
+        return taps;
+    }
+
     private static float clamp01(float value) {
         return Math.max(0.0f, Math.min(1.0f, value));
     }

@@ -73,8 +73,10 @@ public final class RtBlockMaterials {
         final int features;
         final Identifier specLocation;
         final Identifier normalLocation;
-        final int width;
-        final int height;
+        final int albedoWidth;
+        final int albedoHeight;
+        int width;
+        int height;
         int page;
         int x;
         int y;
@@ -89,12 +91,36 @@ public final class RtBlockMaterials {
             this.features = features;
             this.specLocation = specLocation;
             this.normalLocation = normalLocation;
+            this.albedoWidth = width;
+            this.albedoHeight = height;
             this.width = width;
             this.height = height;
         }
 
         boolean blockSprite() {
             return sprite != null;
+        }
+
+        /** Expand the cell to the largest source map so higher-resolution LabPBR detail is decoded. */
+        void resolveDimensions() {
+            int resolvedWidth = albedoWidth;
+            int resolvedHeight = albedoHeight;
+            if ((features & RtMaterialRegistry.FEATURE_SPEC) != 0 && specLocation != null) {
+                int[] specSize = probeImageSize(specLocation, blockSprite());
+                if (specSize != null) {
+                    resolvedWidth = Math.max(resolvedWidth, specSize[0]);
+                    resolvedHeight = Math.max(resolvedHeight, specSize[1]);
+                }
+            }
+            if ((features & RtMaterialRegistry.FEATURE_NORMAL) != 0 && normalLocation != null) {
+                int[] normalSize = probeImageSize(normalLocation, blockSprite());
+                if (normalSize != null) {
+                    resolvedWidth = Math.max(resolvedWidth, normalSize[0]);
+                    resolvedHeight = Math.max(resolvedHeight, normalSize[1]);
+                }
+            }
+            width = resolvedWidth;
+            height = resolvedHeight;
         }
     }
 
@@ -144,7 +170,6 @@ public final class RtBlockMaterials {
         int specCount = 0;
         int normalCount = 0;
         int heuristicCount = 0;
-        int largest = 1 + 2 * GUTTER;
         for (TextureAtlasSprite sprite : sprites) {
             if (sprite == null) continue;
             Identifier name = sprite.contents().name();
@@ -170,7 +195,6 @@ public final class RtBlockMaterials {
             if (features != 0) {
                 int width = sprite.contents().width();
                 int height = sprite.contents().height();
-                largest = Math.max(largest, Math.max(width, height) + 2 * GUTTER);
                 authored.add(new Candidate(sprite, name, null, features, spec, normal, width, height));
             }
         }
@@ -185,13 +209,17 @@ public final class RtBlockMaterials {
                 int height = image.getHeight();
                 Identifier spec = siblingTexture(albedo, "_s");
                 Identifier normal = siblingTexture(albedo, "_n");
-                largest = Math.max(largest, Math.max(width, height) + 2 * GUTTER);
                 authored.add(new Candidate(null, name, albedo, features, spec, normal, width, height));
                 if ((features & RtMaterialRegistry.FEATURE_SPEC) != 0) specCount++;
                 if ((features & RtMaterialRegistry.FEATURE_NORMAL) != 0) normalCount++;
             } catch (Throwable t) {
                 warnOnce("RT entity material albedo load failed for " + albedo, t);
             }
+        }
+        authored.parallelStream().forEach(Candidate::resolveDimensions);
+        int largest = 1 + 2 * GUTTER;
+        for (Candidate candidate : authored) {
+            largest = Math.max(largest, Math.max(candidate.width, candidate.height) + 2 * GUTTER);
         }
 
         int pageSize = authored.isEmpty() ? 32 : Math.max(DEFAULT_PAGE_SIZE, nextPowerOfTwo(largest));
@@ -325,8 +353,25 @@ public final class RtBlockMaterials {
                 inverseExtent(sprite.getV1() - sprite.getV0()), RtMaterialDesc.EmissionSummary.NONE, null);
     }
 
-    private record Decoded(List<RtMaterialTextureData.Level> levels,
-                           RtMaterialDesc.EmissionSummary emissionSummary, RtEmissionGrid emissionGrid) {
+    record Decoded(List<RtMaterialTextureData.Level> levels,
+                   RtMaterialDesc.EmissionSummary emissionSummary, RtEmissionGrid emissionGrid) {
+    }
+
+    @FunctionalInterface
+    interface PixelSource {
+        int argb(int x, int y);
+    }
+
+    record Raster(int width, int height, PixelSource pixels) {
+        Raster {
+            if (width <= 0 || height <= 0 || pixels == null) {
+                throw new IllegalArgumentException("Invalid raster source");
+            }
+        }
+
+        int pixel(int x, int y) {
+            return pixels.argb(x, y);
+        }
     }
 
     /** Reduce a per-texel emission mask to the light collector's summary grid (premultiplied by albedo). */
@@ -351,89 +396,230 @@ public final class RtBlockMaterials {
                 ? load(candidate.normalLocation) : null;
         NativeImage resourceAlbedo = candidate.blockSprite() ? null : load(candidate.albedoLocation);
         try {
-            int width = candidate.width;
-            int height = candidate.height;
-            float[] surface0 = new float[width * height * 4];
-            float[] normalAo = new float[surface0.length];
-            float[] surface1 = new float[surface0.length];
-            float[] linearAlbedo = new float[surface0.length];
-            float[] authoredEmission = spec != null ? new float[width * height] : null;
-            NativeImage albedo = candidate.blockSprite()
+            NativeImage albedoImage = candidate.blockSprite()
                     ? ((SpriteContentsAccessor) candidate.sprite.contents()).caustica$originalImage()
                     : resourceAlbedo;
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    int i = (y * width + x) * 4;
-                    int albedoPixel = albedo != null ? albedo.getPixel(x, y) : -1;
-                    float ar = RtMaterialTextureData.srgbToLinear(ARGB.red(albedoPixel));
-                    float ag = RtMaterialTextureData.srgbToLinear(ARGB.green(albedoPixel));
-                    float ab = RtMaterialTextureData.srgbToLinear(ARGB.blue(albedoPixel));
-                    float aa = ARGB.alpha(albedoPixel) / 255.0f;
-                    linearAlbedo[i] = ar;
-                    linearAlbedo[i + 1] = ag;
-                    linearAlbedo[i + 2] = ab;
-                    linearAlbedo[i + 3] = aa;
-                    if (spec != null) {
-                        int pixel = sample(spec, x, y, width, height, candidate.blockSprite());
-                        RtLabPbr.Specular decoded = RtLabPbr.decodeSpec(
-                                ARGB.red(pixel) / 255.0f, ARGB.green(pixel) / 255.0f,
-                                ARGB.blue(pixel) / 255.0f, ARGB.alpha(pixel) / 255.0f, ar, ag, ab);
-                        surface0[i] = decoded.roughness();
-                        surface0[i + 1] = decoded.metalness();
-                        surface0[i + 2] = decoded.emission();
-                        authoredEmission[y * width + x] = decoded.emission() * aa;
-                        surface0[i + 3] = decoded.sss();
-                        surface1[i] = decoded.f0r();
-                        surface1[i + 1] = decoded.f0g();
-                        surface1[i + 2] = decoded.f0b();
-                    } else {
-                        surface0[i] = 1.0f;
-                        surface1[i] = surface1[i + 1] = surface1[i + 2] = 0.04f;
-                    }
-                    if (normal != null) {
-                        int pixel = sample(normal, x, y, width, height, candidate.blockSprite());
-                        float nx = ARGB.red(pixel) / 127.5f - 1.0f;
-                        float ny = ARGB.green(pixel) / 127.5f - 1.0f;
-                        float lengthSq = nx * nx + ny * ny;
-                        if (lengthSq > 1.0f) {
-                            float invLength = 1.0f / (float) Math.sqrt(lengthSq);
-                            nx *= invLength;
-                            ny *= invLength;
-                        }
-                        normalAo[i] = nx * 0.5f + 0.5f;
-                        normalAo[i + 1] = ny * 0.5f + 0.5f;
-                        normalAo[i + 2] = ARGB.blue(pixel) / 255.0f;
-                        normalAo[i + 3] = ARGB.alpha(pixel) / 255.0f;
-                    } else {
-                        normalAo[i] = normalAo[i + 1] = 0.5f;
-                        normalAo[i + 2] = 1.0f;
-                    }
-                }
-            }
-            RtMaterialDesc.EmissionSummary emissionSummary = RtMaterialDesc.EmissionSummary.NONE;
-            RtEmissionGrid grid = null;
-            if (spec != null) {
-                emissionSummary = RtEmissionHeuristic.summarize(linearAlbedo, authoredEmission);
-                grid = emissionGrid(linearAlbedo, authoredEmission, width, height);
-            }
-            boolean heuristic = (candidate.features & RtMaterialRegistry.FEATURE_HEURISTIC_EMISSION) != 0;
-            if (heuristic) {
-                RtEmissionHeuristic.Result emission = RtEmissionHeuristic.compile(linearAlbedo);
-                float[] mask = emission.mask();
-                for (int pixel = 0; pixel < mask.length; pixel++) {
-                    surface0[pixel * 4 + 2] = mask[pixel];
-                }
-                emissionSummary = emission.summary();
-                grid = emissionGrid(linearAlbedo, mask, width, height);
-            }
-            int maxLod = maxLodFor(width, height);
-            return new Decoded(RtMaterialTextureData.mipChain(new RtMaterialTextureData.Level(width, height,
-                    surface0, normalAo, surface1), maxLod), emissionSummary, grid);
+            Raster albedo = albedoImage != null
+                    ? new Raster(candidate.albedoWidth, candidate.albedoHeight, albedoImage::getPixel)
+                    : new Raster(candidate.albedoWidth, candidate.albedoHeight, (x, y) -> 0xFFFFFFFF);
+            Raster specRaster = spec != null ? rasterOf(spec, candidate.blockSprite()) : null;
+            Raster normalRaster = normal != null ? rasterOf(normal, candidate.blockSprite()) : null;
+            return decode(albedo, specRaster, normalRaster, candidate.features,
+                    candidate.width, candidate.height);
         } finally {
             if (spec != null) spec.close();
             if (normal != null) normal.close();
             if (resourceAlbedo != null) resourceAlbedo.close();
         }
+    }
+
+    /** Effective image dimensions matching the top-left single-frame convention for block sprites. */
+    private static Raster rasterOf(NativeImage image, boolean firstFrameOnly) {
+        int width = image.getWidth();
+        int height = firstFrameOnly ? Math.min(image.getHeight(), width) : image.getHeight();
+        return new Raster(width, height, image::getPixel);
+    }
+
+    static int[] targetDimensions(Raster albedo, Raster spec, Raster normal, int features) {
+        int width = 1;
+        int height = 1;
+        if (albedo != null) {
+            width = Math.max(width, albedo.width());
+            height = Math.max(height, albedo.height());
+        }
+        if ((features & RtMaterialRegistry.FEATURE_SPEC) != 0 && spec != null) {
+            width = Math.max(width, spec.width());
+            height = Math.max(height, spec.height());
+        }
+        if ((features & RtMaterialRegistry.FEATURE_NORMAL) != 0 && normal != null) {
+            width = Math.max(width, normal.width());
+            height = Math.max(height, normal.height());
+        }
+        return new int[]{width, height};
+    }
+
+    static Decoded decode(Raster albedo, Raster spec, Raster normal, int features) {
+        int[] target = targetDimensions(albedo, spec, normal, features);
+        return decode(albedo, spec, normal, features, target[0], target[1]);
+    }
+
+    /**
+     * Pure CPU decode shared by reload and tests. Every source map is decoded in its native
+     * semantic space and resampled with box/area filtering to the resolution shared by the three
+     * canonical page channels.
+     */
+    static Decoded decode(Raster albedo, Raster spec, Raster normal, int features,
+                          int width, int height) {
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("Invalid material decode resolution");
+        }
+        boolean hasSpec = (features & RtMaterialRegistry.FEATURE_SPEC) != 0 && spec != null;
+        boolean hasNormal = (features & RtMaterialRegistry.FEATURE_NORMAL) != 0 && normal != null;
+
+        float[] albedoSource = null;
+        int albedoSourceWidth = 0;
+        int albedoSourceHeight = 0;
+        float[] linearAlbedo;
+        if (albedo != null) {
+            albedoSourceWidth = albedo.width();
+            albedoSourceHeight = albedo.height();
+            albedoSource = linearAlbedoSource(albedo);
+            linearAlbedo = albedoSourceWidth == width && albedoSourceHeight == height
+                    ? albedoSource
+                    : RtMaterialTextureData.resample(albedoSource, albedoSourceWidth, albedoSourceHeight,
+                            width, height, 4);
+        } else {
+            linearAlbedo = whiteLinearAlbedo(width, height);
+        }
+
+        float[] surface0;
+        float[] surface1;
+        float[] authoredEmission = null;
+        if (hasSpec) {
+            int specWidth = spec.width();
+            int specHeight = spec.height();
+            float[] specAlbedo;
+            if (specWidth == width && specHeight == height) {
+                specAlbedo = linearAlbedo;
+            } else if (albedo == null) {
+                specAlbedo = whiteLinearAlbedo(specWidth, specHeight);
+            } else {
+                specAlbedo = RtMaterialTextureData.resample(albedoSource, albedoSourceWidth,
+                        albedoSourceHeight, specWidth, specHeight, 4);
+            }
+            float[] specSurface0 = new float[specWidth * specHeight * 4];
+            float[] specSurface1 = new float[specWidth * specHeight * 4];
+            float[] specEmission = new float[specWidth * specHeight];
+            for (int y = 0; y < specHeight; y++) {
+                for (int x = 0; x < specWidth; x++) {
+                    int pixel = spec.pixel(x, y);
+                    int i = (y * specWidth + x) * 4;
+                    float ar = specAlbedo[i];
+                    float ag = specAlbedo[i + 1];
+                    float ab = specAlbedo[i + 2];
+                    float aa = specAlbedo[i + 3];
+                    RtLabPbr.Specular decoded = RtLabPbr.decodeSpec(
+                            ARGB.red(pixel) / 255.0f, ARGB.green(pixel) / 255.0f,
+                            ARGB.blue(pixel) / 255.0f, ARGB.alpha(pixel) / 255.0f, ar, ag, ab);
+                    specSurface0[i] = decoded.roughness();
+                    specSurface0[i + 1] = decoded.metalness();
+                    specSurface0[i + 2] = decoded.emission();
+                    specSurface0[i + 3] = decoded.sss();
+                    specEmission[y * specWidth + x] = decoded.emission() * aa;
+                    specSurface1[i] = decoded.f0r();
+                    specSurface1[i + 1] = decoded.f0g();
+                    specSurface1[i + 2] = decoded.f0b();
+                }
+            }
+            if (specWidth == width && specHeight == height) {
+                surface0 = specSurface0;
+                surface1 = specSurface1;
+                authoredEmission = specEmission;
+            } else {
+                surface0 = RtMaterialTextureData.resample(specSurface0, specWidth, specHeight,
+                        width, height, 4);
+                surface1 = RtMaterialTextureData.resample(specSurface1, specWidth, specHeight,
+                        width, height, 4);
+                authoredEmission = RtMaterialTextureData.resample(specEmission, specWidth, specHeight,
+                        width, height, 1);
+            }
+        } else {
+            surface0 = new float[width * height * 4];
+            surface1 = new float[width * height * 4];
+            for (int pixel = 0; pixel < width * height; pixel++) {
+                int i = pixel * 4;
+                surface0[i] = 1.0f;
+                surface1[i] = surface1[i + 1] = surface1[i + 2] = 0.04f;
+            }
+        }
+
+        float[] normalAo;
+        if (hasNormal) {
+            int normalWidth = normal.width();
+            int normalHeight = normal.height();
+            float[] source = new float[normalWidth * normalHeight * 4];
+            for (int y = 0; y < normalHeight; y++) {
+                for (int x = 0; x < normalWidth; x++) {
+                    decodeNormalInto(normal.pixel(x, y), source, (y * normalWidth + x) * 4);
+                }
+            }
+            normalAo = normalWidth == width && normalHeight == height
+                    ? source
+                    : RtMaterialTextureData.resample(source, normalWidth, normalHeight,
+                            width, height, 4);
+        } else {
+            normalAo = new float[width * height * 4];
+            for (int pixel = 0; pixel < width * height; pixel++) {
+                int i = pixel * 4;
+                normalAo[i] = normalAo[i + 1] = 0.5f;
+                normalAo[i + 2] = 1.0f;
+            }
+        }
+
+        RtMaterialDesc.EmissionSummary emissionSummary = RtMaterialDesc.EmissionSummary.NONE;
+        RtEmissionGrid grid = null;
+        if (hasSpec) {
+            emissionSummary = RtEmissionHeuristic.summarize(linearAlbedo, authoredEmission);
+            grid = emissionGrid(linearAlbedo, authoredEmission, width, height);
+        }
+        boolean heuristic = (features & RtMaterialRegistry.FEATURE_HEURISTIC_EMISSION) != 0;
+        if (heuristic) {
+            RtEmissionHeuristic.Result emission = RtEmissionHeuristic.compile(linearAlbedo);
+            float[] mask = emission.mask();
+            for (int pixel = 0; pixel < mask.length; pixel++) {
+                surface0[pixel * 4 + 2] = mask[pixel];
+            }
+            emissionSummary = emission.summary();
+            grid = emissionGrid(linearAlbedo, mask, width, height);
+        }
+        int maxLod = maxLodFor(width, height);
+        return new Decoded(RtMaterialTextureData.mipChain(new RtMaterialTextureData.Level(width, height,
+                surface0, normalAo, surface1), maxLod), emissionSummary, grid);
+    }
+
+    private static float[] linearAlbedoSource(Raster raster) {
+        float[] linear = new float[raster.width() * raster.height() * 4];
+        for (int y = 0; y < raster.height(); y++) {
+            for (int x = 0; x < raster.width(); x++) {
+                int argb = raster.pixel(x, y);
+                int i = (y * raster.width() + x) * 4;
+                linear[i] = RtMaterialTextureData.srgbToLinear(ARGB.red(argb));
+                linear[i + 1] = RtMaterialTextureData.srgbToLinear(ARGB.green(argb));
+                linear[i + 2] = RtMaterialTextureData.srgbToLinear(ARGB.blue(argb));
+                linear[i + 3] = ARGB.alpha(argb) / 255.0f;
+            }
+        }
+        return linear;
+    }
+
+    private static float[] whiteLinearAlbedo(int width, int height) {
+        float[] white = new float[width * height * 4];
+        java.util.Arrays.fill(white, 1.0f);
+        return white;
+    }
+
+    static float[] decodeNormal(int argb) {
+        float[] encoded = new float[4];
+        decodeNormalInto(argb, encoded, 0);
+        return encoded;
+    }
+
+    private static void decodeNormalInto(int argb, float[] dest, int offset) {
+        float nx = ARGB.red(argb) / 127.5f - 1.0f;
+        float ny = ARGB.green(argb) / 127.5f - 1.0f;
+        float lengthSq = nx * nx + ny * ny;
+        if (lengthSq > 1.0f) {
+            float invLength = 1.0f / (float) Math.sqrt(lengthSq);
+            nx *= invLength;
+            ny *= invLength;
+        }
+        // LabPBR/OpenGL green is +Y up in image space; canonical page bitangent B follows +V
+        // (top-down image rows), so flip the tangent Y before encoding.
+        ny = -ny;
+        dest[offset] = nx * 0.5f + 0.5f;
+        dest[offset + 1] = ny * 0.5f + 0.5f;
+        dest[offset + 2] = ARGB.blue(argb) / 255.0f;
+        dest[offset + 3] = ARGB.alpha(argb) / 255.0f;
     }
 
     private static final class PagePixels {
@@ -586,11 +772,43 @@ public final class RtBlockMaterials {
         }
     }
 
-    private static int sample(NativeImage image, int x, int y, int width, int height, boolean firstFrameOnly) {
-        int sampledHeight = firstFrameOnly ? Math.min(image.getHeight(), image.getWidth()) : image.getHeight();
-        int sx = Math.min(image.getWidth() - 1, x * image.getWidth() / width);
-        int sy = Math.min(sampledHeight - 1, y * sampledHeight / height);
-        return image.getPixel(sx, sy);
+    /**
+     * Resolve a material source image's effective dimensions before page packing. PNG headers are
+     * read directly so the layout pass does not decode every texture twice; unusual encodings fall
+     * back to a full {@link NativeImage}.
+     */
+    private static int[] probeImageSize(Identifier location, boolean firstFrameOnly) {
+        if (location == null) return null;
+        Optional<Resource> resource = Minecraft.getInstance().getResourceManager().getResource(location);
+        if (resource.isEmpty()) return null;
+        try (InputStream input = resource.get().open()) {
+            byte[] header = input.readNBytes(24);
+            if (header.length == 24
+                    && (header[0] & 0xFF) == 0x89 && header[1] == 'P' && header[2] == 'N' && header[3] == 'G'
+                    && header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A
+                    && header[12] == 'I' && header[13] == 'H' && header[14] == 'D' && header[15] == 'R') {
+                int width = readIntBigEndian(header, 16);
+                int height = readIntBigEndian(header, 20);
+                if (width > 0 && height > 0) {
+                    return new int[]{width, firstFrameOnly ? Math.min(height, width) : height};
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall back to the shared decoder below.
+        }
+        try (NativeImage image = load(location)) {
+            if (image == null || image.getWidth() <= 0 || image.getHeight() <= 0) return null;
+            int width = image.getWidth();
+            int height = image.getHeight();
+            return new int[]{width, firstFrameOnly ? Math.min(height, width) : height};
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int readIntBigEndian(byte[] bytes, int offset) {
+        return ((bytes[offset] & 0xFF) << 24) | ((bytes[offset + 1] & 0xFF) << 16)
+                | ((bytes[offset + 2] & 0xFF) << 8) | (bytes[offset + 3] & 0xFF);
     }
 
     static float inverseExtent(float extent) {

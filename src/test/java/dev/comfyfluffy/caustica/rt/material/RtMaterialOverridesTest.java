@@ -35,6 +35,26 @@ final class RtMaterialOverridesTest {
         assertEquals(base.emissionSummary(), applied.emissionSummary());
         assertEquals(0.06f, applied.roughness());
         assertEquals(1.0f, applied.transmission());
+        assertEquals(RtMaterialRegistry.FEATURE_SPEC
+                        | RtMaterialRegistry.FEATURE_OVERRIDE_ROUGHNESS
+                        | RtMaterialRegistry.FEATURE_OVERRIDE_METALNESS,
+                applied.features());
+    }
+
+    @Test
+    void partialBaseOverrideMarksOnlyExplicitChannels() {
+        RtMaterialDesc base = new RtMaterialDesc(RtMaterialRegistry.MODEL_OPAQUE,
+                RtMaterialDesc.Source.LAB_PBR, RtMaterialRegistry.FEATURE_SPEC,
+                0.8f, 0.25f, 1.0f, 0.0f, RtMaterialDesc.EmissionSource.LAB_PBR,
+                5.0f, new RtMaterialDesc.EmissionSummary(0.2f, 0.1f, 0.05f, 0.1f, 0.5f));
+        var rule = RtMaterialOverrides.parse(JsonParser.parseString("""
+                {"format":2,"match":{"sprite":"minecraft:block/stone"},"base":{"roughness":0.3}}
+                """).getAsJsonObject(), Identifier.parse("test:materials/stone.json"));
+        RtMaterialDesc applied = rule.apply(base);
+        assertEquals(0.3f, applied.roughness());
+        assertEquals(0.25f, applied.metalness());
+        assertEquals(RtMaterialRegistry.FEATURE_SPEC | RtMaterialRegistry.FEATURE_OVERRIDE_ROUGHNESS,
+                applied.features());
     }
 
     @Test

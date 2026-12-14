@@ -2,6 +2,7 @@ package dev.comfyfluffy.caustica.rt.material;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -47,6 +48,25 @@ final class RtMaterialTextureDataTest {
         assertEquals(2, reduced.width());
         assertEquals(1, reduced.height());
         assertEquals(0.25f, reduced.surface0()[6], EPS);
+    }
+
+    @Test
+    void resamplesUpWithClampedAreaBoxWeights() {
+        float[] upsampled = RtMaterialTextureData.resample(
+                new float[]{0.0f, 1.0f}, 2, 1, 4, 1, 1);
+        assertArrayEquals(new float[]{0.0f, 0.25f, 0.75f, 1.0f}, upsampled, EPS);
+    }
+
+    @Test
+    void resamplesDownWithAreaAveragePerChannel() {
+        float[] source = {
+                0.0f, 10.0f,
+                2.0f, 20.0f,
+                4.0f, 30.0f,
+                6.0f, 40.0f
+        };
+        float[] downsampled = RtMaterialTextureData.resample(source, 4, 1, 2, 1, 2);
+        assertArrayEquals(new float[]{1.0f, 15.0f, 5.0f, 35.0f}, downsampled, EPS);
     }
 
     private static RtMaterialTextureData.Level level(float[] surface0, float[] normalAo, float[] surface1) {
