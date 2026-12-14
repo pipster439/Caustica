@@ -144,6 +144,10 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(1);
             CausticaConfig.Rt.Weather.GODRAY_STRENGTH.set(1.0f);
             CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Sky.SUN_SIZE.set(2.5f);
+            CausticaConfig.Rt.Sky.SUN_QUALITY.set(1);
+            CausticaConfig.Rt.Sky.SUN_CORONA.set(0.65f);
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
             if (!client.gui.hud.isHidden()) {
                 client.gui.hud.toggle();
             }
@@ -186,7 +190,7 @@ public final class VisualTestDriver {
         captureWithDebug(client, "cave-opening-cave-dust-off");
         step(client, 0, () -> {
             CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true);
-            CausticaConfig.Rt.Exposure.MANUAL_EV.set(-9.2f);
+            setFrozenManualEv(-9.2f);
         });
         command(client, "tp @s -303.5 121.0 -300.5 90 0");
         step(client, 100, () -> {
@@ -219,7 +223,7 @@ public final class VisualTestDriver {
         captureWithDebug(client, "forest-canopy");
         step(client, 0, () -> {
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.012f);
-            CausticaConfig.Rt.Exposure.MANUAL_EV.set(-13.4f);
+            setFrozenManualEv(-13.4f);
         });
         step(client, 200, () -> {
         });
@@ -250,20 +254,52 @@ public final class VisualTestDriver {
         command(client, "forceload add 180 180 220 220");
         command(client, "fill 180 150 180 220 170 220 air");
         command(client, "fill 180 145 180 220 149 220 stone");
-        command(client, "tp @s 200.5 150.0 200.5 -90 6");
-        step(client, 100, () -> {
+        command(client, "tp @s 200.5 150.0 200.5 -90 -4");
+        step(client, 160, () -> {
         });
         captureWithDebug(client, "sunrise");
         command(client, "time set 11500");
-        command(client, "tp @s 200.5 150.0 200.5 90 6");
-        step(client, 100, () -> {
+        command(client, "tp @s 200.5 150.0 200.5 90 -4");
+        step(client, 160, () -> {
         });
         captureWithDebug(client, "sunset");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false));
         command(client, "time set 6000");
-        command(client, "tp @s 200.5 150.0 200.5 180 35");
-        step(client, 80, () -> {
+        command(client, "tp @s 200.5 150.0 200.5 0 -55");
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Sky.SUN_SIZE.set(0.4f);
+            CausticaConfig.Rt.Sky.SUN_QUALITY.set(0);
+            CausticaConfig.Rt.Sky.SUN_CORONA.set(0.0f);
+        });
+        step(client, 45, () -> {
+        });
+        captureWithDebug(client, "sun-noon-legacy");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Sky.SUN_SIZE.set(2.5f);
+            CausticaConfig.Rt.Sky.SUN_QUALITY.set(1);
+            CausticaConfig.Rt.Sky.SUN_CORONA.set(0.65f);
+        });
+        step(client, 45, () -> {
         });
         captureWithDebug(client, "sun-noon");
+        step(client, 0, () -> CausticaConfig.Rt.Sky.SUN_SIZE.set(5.0f));
+        step(client, 45, () -> {
+        });
+        captureWithDebug(client, "sun-noon-large");
+        step(client, 0, () -> CausticaConfig.Rt.Sky.SUN_CORONA.set(0.0f));
+        step(client, 45, () -> {
+        });
+        captureWithDebug(client, "sun-noon-large-corona-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Sky.SUN_SIZE.set(2.5f);
+            CausticaConfig.Rt.Sky.SUN_CORONA.set(0.65f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+        });
     }
 
     private static void buildAcceptRain(Minecraft client) {
@@ -594,6 +630,13 @@ public final class VisualTestDriver {
         }
     }
 
+    /** Adjusts the frozen manual EV without leaking a manual-ev bias into the auto-exposure full run. */
+    private static void setFrozenManualEv(float ev) {
+        if (!"accept".equals(SCENARIO)) {
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(ev);
+        }
+    }
+
     private static void captureWithDebug(Minecraft client, String name) {
         step(client, 0, () -> {
             client.debugEntries.setOverlayVisible(false);
@@ -673,7 +716,7 @@ public final class VisualTestDriver {
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} sunSize={} sunQuality={} sunCorona={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
@@ -688,7 +731,10 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.GODRAYS_ENABLED.get(),
                 CausticaConfig.Rt.Weather.GODRAY_QUALITY.get(),
                 CausticaConfig.Rt.Weather.GODRAY_STRENGTH.get(),
-                CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get());
+                CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get(),
+                CausticaConfig.Rt.Sky.SUN_SIZE.get(),
+                CausticaConfig.Rt.Sky.SUN_QUALITY.get(),
+                CausticaConfig.Rt.Sky.SUN_CORONA.get());
     }
 
     private static void finish(Minecraft client) {

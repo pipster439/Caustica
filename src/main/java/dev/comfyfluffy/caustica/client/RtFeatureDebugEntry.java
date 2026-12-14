@@ -31,7 +31,7 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
         }
         Minecraft minecraft = Minecraft.getInstance();
         displayer.addLine(String.format(java.util.Locale.ROOT,
-                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f clouds=%s fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx]",
+                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f clouds=%s fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f]",
                 minecraft.getFps(),
                 minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight(),
                 CausticaConfig.Rt.Weather.MODE.get(),
@@ -44,7 +44,10 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.get(),
                 CausticaConfig.Rt.Weather.GODRAYS_ENABLED.get() ? "on" : "off",
                 CausticaConfig.Rt.Weather.GODRAY_QUALITY.get(),
-                CausticaConfig.Rt.Weather.GODRAY_STRENGTH.get()));
+                CausticaConfig.Rt.Weather.GODRAY_STRENGTH.get(),
+                CausticaConfig.Rt.Sky.SUN_SIZE.get(),
+                CausticaConfig.Rt.Sky.SUN_QUALITY.get(),
+                CausticaConfig.Rt.Sky.SUN_CORONA.get()));
         RtExposure exposure = composite.exposure();
         if (exposure.ready()) {
             String line = exposure.debugSummaryLine();

@@ -158,6 +158,30 @@ void main(inout Payload payload) {
             color += discRadiance(state.sunIlluminance, state.sunAngularRadius)
                     * limb * coverage * sunExtinction * stormSunScale;
         }
+        // Additive solar corona outside the disc. Its peak radiance is independent of disc radius, so
+        // enlarging the sun widens the glow instead of multiplying energy; quality adds wider lobes.
+        if (state.sunCorona > 0.0 && state.sunAngularRadius > 1.0e-6) {
+            float cosSun = dot(dir, state.sunDir);
+            if (cosSun > 0.0) {
+                float theta = acos(clamp(cosSun, -1.0, 1.0));
+                float x = theta / max(state.sunAngularRadius, 1.0e-4);
+                if (x < 7.0) {
+                    float edge = max(x - 0.95, 0.0);
+                    float halo = exp(-edge * 7.0) * 0.70;
+                    if (state.sunQuality >= 0.5) {
+                        halo += exp(-edge * 2.1) * 0.20;
+                    }
+                    if (state.sunQuality >= 1.5) {
+                        halo += exp(-edge * 0.60) * 0.09;
+                    }
+                    halo *= smoothstep(0.92, 1.03, x);
+                    float3 sunExt = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
+                            state.sunDir, state.sunAngularRadius);
+                    color += float3(state.sunIlluminance * state.sunCorona * 0.075 * halo)
+                            * sunExt * stormSunScale;
+                }
+            }
+        }
         if (state.moonAngularRadius > 1.0e-6
                 && celestialDiscLocal(dir, state.moonDir, state.moonAngularRadius, local, normal)) {
             float coverage = celestialDiscCoverage(local, state.moonAngularRadius, coneSpread);

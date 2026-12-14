@@ -1620,6 +1620,8 @@ public final class RtComposite {
         RtLookPackage.Sky sky = LOOK.sky();
         RtLookPackage.Lighting lighting = LOOK.lighting();
         float noonTilt = sky.sunNoonSouthTiltDegrees() * toRadians;
+        float sunRadius = Math.min(sky.sunAngularRadiusDegrees() * CausticaConfig.Rt.Sky.SUN_SIZE.value(),
+                20.0f) * toRadians;
         // A teleport/time-set/dimension switch changes the angles by much more than one rendered
         // frame. Treating that as ordinary angular motion would feed a full-screen MV to RR and smear
         // the old sky across the new one; zero motion for that frame is the correct fallback.
@@ -1640,11 +1642,13 @@ public final class RtComposite {
                 new Float4(lighting.sunIlluminanceLux(), lighting.moonIlluminanceLux(),
                         lighting.nightAirglowLuminanceCdM2(), lighting.starLuminanceCdM2()),
                 new Float4(noonTilt,
-                        sky.sunAngularRadiusDegrees() * toRadians,
+                        sunRadius,
                         sky.moonAngularRadiusDegrees() * toRadians,
                         lighting.moonPhaseFixedFraction()),
                 new Float4(0f, 0f, viewerAltitudeKm, moonPhase),
-                new Float4(sky.groundAlbedo(), sky.horizonSoftenDegrees() * toRadians, 0f, 0f),
+                new Float4(sky.groundAlbedo(), sky.horizonSoftenDegrees() * toRadians,
+                        CausticaConfig.Rt.Sky.SUN_QUALITY.value(),
+                        CausticaConfig.Rt.Sky.SUN_CORONA.value()),
                 new Float4(previousSun, previousMoon, previousStar, 0f),
                 new Float4(0f, 0f, 1f, 1f),
                 new Float4(0f, 0f, 1f, 1f));

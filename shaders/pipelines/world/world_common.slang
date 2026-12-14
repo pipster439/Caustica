@@ -73,7 +73,7 @@ public struct WorldPush {
     public float4   skyLook1;
     // x/y reserved, z viewer altitude (km), w moon phase index (0 full .. 4 new).
     public float4   skyLook2;
-    public float4   skyLook3;         // x ground albedo, y horizon soften, zw reserved
+    public float4   skyLook3;         // x ground albedo, y horizon soften, z sun corona quality 0..2, w sun corona strength
     // xyz = previous frame's sun/moon/star angles (rad), w reserved. Rendering uses the current
     // angles above; the guide pass uses this history to reproject the moving celestial sphere.
     public float4   skyPrev;

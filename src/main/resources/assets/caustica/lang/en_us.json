@@ -140,6 +140,13 @@
 	"caustica.options.godrays.quality.tooltip": "Number of shadow-ray samples along each fog segment: Low 2, Medium 4, High 8.",
 	"caustica.options.godrays.strength": "Sun Shaft Strength",
 	"caustica.options.godrays.strength.tooltip": "Brightness multiplier for shadowed sun/moon single scattering in fog and cave dust.",
+	"caustica.options.sky.header": "Sky",
+	"caustica.options.sky.sunSize": "Sun Size",
+	"caustica.options.sky.sunSize.tooltip": "Angular size multiplier for the sun disc. Total solar irradiance is conserved, so a larger sun spreads the same light over a wider disc instead of blowing out the frame.",
+	"caustica.options.sky.sunQuality": "Sun Corona Quality",
+	"caustica.options.sky.sunQuality.tooltip": "Additive solar corona layers: Low uses the inner glow, Medium adds the mid halo, High adds the wide halo.",
+	"caustica.options.sky.sunCorona": "Sun Corona Strength",
+	"caustica.options.sky.sunCorona.tooltip": "Brightness of the additive corona around the sun disc; zero disables it.",
 
 	"caustica.options.unit.blocks": "%s blocks",
 	"caustica.options.unit.blocksPerSecond": "%s blocks/s",

@@ -181,6 +181,14 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
         list.addBig(floatOption("caustica.options.godrays.strength",
                 CausticaConfig.Rt.Weather.GODRAY_STRENGTH, 0, 200, 100.0f, "%.2f",
                 "caustica.options.unit.scale"));
+
+        list.addHeader(Component.translatable("caustica.options.sky.header"));
+        list.addBig(floatOption("caustica.options.sky.sunSize", CausticaConfig.Rt.Sky.SUN_SIZE,
+                25, 800, 100.0f, "%.2f", "caustica.options.unit.scale"));
+        list.addBig(qualityOption("caustica.options.sky.sunQuality",
+                CausticaConfig.Rt.Sky.SUN_QUALITY));
+        list.addBig(floatOption("caustica.options.sky.sunCorona", CausticaConfig.Rt.Sky.SUN_CORONA,
+                0, 250, 100.0f, "%.2f", "caustica.options.unit.scale"));
     }
 
     @Override

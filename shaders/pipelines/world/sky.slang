@@ -548,6 +548,8 @@ public struct SkyState {
     public float  moonPhaseAngle;      // radians, 0 full .. π new
     public float  moonEarthshine;      // unlit-side radiance fraction
     public float  moonPhaseFactor;     // mean visible radiance / full-moon radiance
+    public float  sunQuality;          // 0 Low, 1 Medium, 2 High corona lobes
+    public float  sunCorona;           // additive corona strength
 };
 
 public SkyState skyState(WorldPush push) {
@@ -573,6 +575,8 @@ public SkyState skyState(WorldPush push) {
     s.airglowLuminance = push.skyLook0.z;
     s.groundAlbedo = push.skyLook3.x;
     s.horizonSoften = push.skyLook3.y;
+    s.sunQuality = push.skyLook3.z;
+    s.sunCorona = push.skyLook3.w;
     return s;
 }
 

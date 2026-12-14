@@ -362,8 +362,9 @@ public final class RtExposure {
         AutoConfig cfg = autoConfig();
         String clamp = evTarget <= cfg.minEv() + 0.01f ? " (min clamp)"
                 : evTarget >= cfg.maxEv() - 0.01f ? " (max clamp)" : "";
-        return String.format(java.util.Locale.ROOT, "Exposure: EV100 %s, applied %s EV%s",
-                fmt(evScene), fmt(evApplied), clamp);
+        return String.format(java.util.Locale.ROOT,
+                "Exposure: EV100 %s, target %s EV, applied %s EV%s",
+                fmt(evScene), fmt(evTarget), fmt(evApplied), clamp);
     }
 
     private float frameTimeSeconds() {

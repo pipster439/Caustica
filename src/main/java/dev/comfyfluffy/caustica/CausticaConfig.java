@@ -78,6 +78,7 @@ public final class CausticaConfig {
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_OCCLUSION,
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
+            Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
@@ -838,6 +839,24 @@ public final class CausticaConfig {
                     clampedInt("caustica.rt.terrainLodMaxInflight", "terrain.lod.max-inflight", 8, 0, 64);
 
             private Terrain() {
+            }
+        }
+
+        /**
+         * Solar disc scale and additive corona. Total solar irradiance is conserved, so enlarging the
+         * disc widens its solid angle and lowers per-pixel radiance instead of overexposing the frame.
+         */
+        public static final class Sky {
+            /** Multiplier on the look package's solar angular radius (0.25x..8x). */
+            public static final FloatSetting SUN_SIZE =
+                    clampedFloat("caustica.rt.sky.sunSize", "sky.sun-size", 2.5f, 0.25f, 8.0f);
+            /** 0 = Low (inner glow), 1 = Medium (inner + mid halo), 2 = High (inner + mid + wide halo). */
+            public static final IntSetting SUN_QUALITY =
+                    intChoice("caustica.rt.sky.sunQuality", "sky.sun-quality", 1, List.of(0, 1, 2));
+            public static final FloatSetting SUN_CORONA =
+                    clampedFloat("caustica.rt.sky.sunCorona", "sky.sun-corona", 0.65f, 0.0f, 2.5f);
+
+            private Sky() {
             }
         }
 
