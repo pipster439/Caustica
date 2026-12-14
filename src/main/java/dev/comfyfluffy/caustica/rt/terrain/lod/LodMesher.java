@@ -3,13 +3,17 @@ package dev.comfyfluffy.caustica.rt.terrain.lod;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 
+import java.util.Arrays;
+
 /**
  * Pure-CPU greedy mesher for one far-terrain tile.
  *
  * <p>Cells are sampled from immutable chunk summaries. Top surfaces are rectangle-merged when their
- * height and material agree; vertical faces are emitted only toward lower neighbours or missing/near
- * ownership. Tile edges, missing summaries, and near-owned boundaries extend their side faces to the
- * world minimum Y so adjacent tiles cannot expose a vertical slit at their shared edge.
+ * height and material agree. Water columns that sit above a solid floor emit both the water surface
+ * and a separate solid seabed layer. Vertical faces are emitted only for real height discontinuities,
+ * genuine data holes, and outer tile boundaries where no adjacent tile exists. Adjacent tiles share a
+ * boundary context so exactly one side emits a cliff face and opposing coplanar walls are never
+ * duplicated. Near-owned boundaries emit no LOD walls because full-detail terrain owns that space.
  */
 public final class LodMesher {
     private static final float EPSILON = 1.0e-4f;
@@ -18,8 +22,46 @@ public final class LodMesher {
     private static final byte ABSENT = 0;
     private static final byte PRESENT = 1;
     private static final byte NEAR_OWNED = 2;
+    private static final int DEFAULT_SEABED_ALBEDO = 0x7F7F7F;
+    private static final int DEFAULT_SEABED_ROUGHNESS_Q = 217;
+    private static final int HALO_GRID = 6;
+    private static final int HALO_CELLS = HALO_GRID * HALO_GRID;
 
     private LodMesher() {
+    }
+
+    /**
+     * Neighbour-tile information for tile borders. The halo is a row-major 6x6 grid of chunk summaries:
+     * the inner 4x4 cells are the tile itself and the one-chunk ring holds adjacent tile data sampled by
+     * border walls. A stride of zero means no adjacent tile exists in that direction, so the border is
+     * treated as an outer boundary skirt.
+     */
+    public record BoundaryContext(LodChunkSummary[] halo, int stridePosX, int strideNegX,
+                                  int stridePosZ, int strideNegZ) {
+        public static final BoundaryContext NONE = new BoundaryContext(null, 0, 0, 0, 0);
+
+        public BoundaryContext {
+            if (halo != null && halo.length != HALO_CELLS) {
+                throw new IllegalArgumentException("Expected " + HALO_CELLS + " halo summaries, got "
+                        + halo.length);
+            }
+        }
+
+        int stride(int direction) {
+            return switch (direction) {
+                case 0 -> stridePosX;
+                case 1 -> strideNegX;
+                case 2 -> stridePosZ;
+                default -> strideNegZ;
+            };
+        }
+
+        LodChunkSummary summary(int haloX, int haloZ) {
+            if (halo == null || haloX < 0 || haloX >= HALO_GRID || haloZ < 0 || haloZ >= HALO_GRID) {
+                return null;
+            }
+            return halo[haloZ * HALO_GRID + haloX];
+        }
     }
 
     /**
@@ -31,7 +73,8 @@ public final class LodMesher {
      */
     public static LodTileMesh build(LodTileKey tile, int stride, LodChunkSummary[] summaries,
                                     LodTileLayout.NearOwnership ownership) {
-        return build(tile, stride, summaries, ownership, 0, 0, Integer.MAX_VALUE, 0);
+        return build(tile, stride, summaries, ownership, 0, 0, Integer.MAX_VALUE, 0,
+                BoundaryContext.NONE);
     }
 
     /**
@@ -39,7 +82,8 @@ public final class LodMesher {
      */
     public static LodTileMesh build(LodTileKey tile, int stride, LodChunkSummary[] summaries,
                                     LodTileLayout.NearOwnership ownership, int worldMinY) {
-        return build(tile, stride, summaries, ownership, 0, 0, Integer.MAX_VALUE, worldMinY);
+        return build(tile, stride, summaries, ownership, 0, 0, Integer.MAX_VALUE, worldMinY,
+                BoundaryContext.NONE);
     }
 
     /**
@@ -51,7 +95,8 @@ public final class LodMesher {
     public static LodTileMesh build(LodTileKey tile, int stride, LodChunkSummary[] summaries,
                                     LodTileLayout.NearOwnership ownership,
                                     int playerChunkX, int playerChunkZ, int maxChunkDistance) {
-        return build(tile, stride, summaries, ownership, playerChunkX, playerChunkZ, maxChunkDistance, 0);
+        return build(tile, stride, summaries, ownership, playerChunkX, playerChunkZ, maxChunkDistance,
+                0, BoundaryContext.NONE);
     }
 
     /**
@@ -62,21 +107,42 @@ public final class LodMesher {
                                     LodTileLayout.NearOwnership ownership,
                                     int playerChunkX, int playerChunkZ, int maxChunkDistance,
                                     int worldMinY) {
+        return build(tile, stride, summaries, ownership, playerChunkX, playerChunkZ, maxChunkDistance,
+                worldMinY, BoundaryContext.NONE);
+    }
+
+    /**
+     * Build one tile with adjacent-tile boundary information used to emit shared cliffs only once.
+     */
+    public static LodTileMesh build(LodTileKey tile, int stride, LodChunkSummary[] summaries,
+                                    LodTileLayout.NearOwnership ownership,
+                                    int playerChunkX, int playerChunkZ, int maxChunkDistance,
+                                    int worldMinY, BoundaryContext boundary) {
         if (summaries.length != LodTileLayout.TILE_CHUNKS * LodTileLayout.TILE_CHUNKS) {
             throw new IllegalArgumentException("Expected " + (LodTileLayout.TILE_CHUNKS * LodTileLayout.TILE_CHUNKS)
                     + " tile summaries, got " + summaries.length);
         }
+        BoundaryContext context = boundary == null ? BoundaryContext.NONE : boundary;
         int cells = LodTileLayout.sampleCells(stride);
         int originX = tile.x() * LodTileLayout.TILE_BLOCKS;
         int originZ = tile.z() * LodTileLayout.TILE_BLOCKS;
         int tileChunkX = tile.x() * LodTileLayout.TILE_CHUNKS;
         int tileChunkZ = tile.z() * LodTileLayout.TILE_CHUNKS;
 
-        byte[] states = new byte[cells * cells];
-        float[] heights = new float[cells * cells];
-        int[] albedos = new int[cells * cells];
-        int[] roughness = new int[cells * cells];
-        int[] flags = new int[cells * cells];
+        int cellCount = cells * cells;
+        byte[] states = new byte[cellCount];
+        float[] heights = new float[cellCount];
+        Arrays.fill(heights, Float.NaN);
+        int[] albedos = new int[cellCount];
+        int[] roughness = new int[cellCount];
+        int[] flags = new int[cellCount];
+        boolean[] waterTops = new boolean[cellCount];
+        float[] floorHeights = new float[cellCount];
+        Arrays.fill(floorHeights, Float.NaN);
+        byte[] floorStates = new byte[cellCount];
+        int[] floorAlbedos = new int[cellCount];
+        int[] floorRoughness = new int[cellCount];
+        int[] floorFlags = new int[cellCount];
         float minHeight = Float.POSITIVE_INFINITY;
 
         for (int gz = 0; gz < cells; gz++) {
@@ -112,11 +178,9 @@ public final class LodMesher {
                 int column = LodChunkSummary.columnIndex(sampleX, sampleZ);
                 int surfaceQ = summary.surfaceYQ(column);
                 int waterQ = summary.waterYQ(column);
-                int topQ = surfaceQ;
-                if (waterQ != LodChunkSummary.NO_WATER
-                        && (topQ == LodChunkSummary.NO_SURFACE || waterQ > topQ)) {
-                    topQ = waterQ;
-                }
+                boolean waterTop = waterQ != LodChunkSummary.NO_WATER
+                        && (surfaceQ == LodChunkSummary.NO_SURFACE || waterQ > surfaceQ);
+                int topQ = waterTop ? waterQ : surfaceQ;
                 if (topQ == LodChunkSummary.NO_SURFACE) {
                     continue;
                 }
@@ -124,20 +188,42 @@ public final class LodMesher {
                 float height = topQ / 16.0f;
                 heights[cell] = height;
                 minHeight = Math.min(minHeight, height);
+                waterTops[cell] = waterTop;
+                int columnFlags = summary.flags(column) & FLAGS_MASK;
+                if (waterTop) {
+                    columnFlags |= LodChunkSummary.FLAG_WATER;
+                }
                 albedos[cell] = summary.albedo(column);
                 roughness[cell] = summary.roughnessQ(column);
-                flags[cell] = (summary.flags(column) & FLAGS_MASK)
-                        | (summary.metalnessQ(column) << METALNESS_SHIFT);
+                flags[cell] = columnFlags | (summary.metalnessQ(column) << METALNESS_SHIFT);
+                if (waterTop && surfaceQ != LodChunkSummary.NO_SURFACE) {
+                    floorStates[cell] = PRESENT;
+                    floorHeights[cell] = surfaceQ / 16.0f;
+                    if (summary.hasSeabedMaterial(column)) {
+                        floorAlbedos[cell] = summary.seabedAlbedo(column);
+                        floorRoughness[cell] = summary.seabedRoughnessQ(column);
+                    } else {
+                        floorAlbedos[cell] = DEFAULT_SEABED_ALBEDO;
+                        floorRoughness[cell] = DEFAULT_SEABED_ROUGHNESS_Q;
+                    }
+                }
             }
         }
-        if (states.length == 0 || minHeight == Float.POSITIVE_INFINITY) {
+        if (cellCount == 0 || minHeight == Float.POSITIVE_INFINITY) {
             return LodTileMesh.EMPTY;
         }
         int baseY = worldMinY;
         MeshBuilder mesh = new MeshBuilder();
-        boolean[] used = new boolean[cells * cells];
+        boolean[] used = new boolean[cellCount];
         emitTopSurfaces(mesh, cells, stride, baseY, states, heights, albedos, roughness, flags, used);
-        emitSides(mesh, cells, stride, baseY, states, heights, albedos, roughness, flags);
+        Arrays.fill(used, false);
+        emitTopSurfaces(mesh, cells, stride, baseY, floorStates, floorHeights, floorAlbedos,
+                floorRoughness, floorFlags, used);
+        emitMainSides(mesh, tile, cells, stride, baseY, states, heights, albedos, roughness, flags,
+                waterTops, floorHeights, context, ownership, playerChunkX, playerChunkZ, maxChunkDistance);
+        emitFloorSides(mesh, tile, cells, stride, baseY, states, heights, waterTops, floorStates,
+                floorHeights, floorAlbedos, floorRoughness, context, ownership,
+                playerChunkX, playerChunkZ, maxChunkDistance);
         return mesh.build(originX, baseY, originZ);
     }
 
@@ -220,9 +306,16 @@ public final class LodMesher {
                 && flags[cell] == flags[firstCell];
     }
 
-    private static void emitSides(MeshBuilder mesh, int cells, int stride, int baseY,
-                                  byte[] states, float[] heights, int[] albedos,
-                                  int[] roughness, int[] flags) {
+    private static void emitMainSides(MeshBuilder mesh, LodTileKey tile, int cells, int stride,
+                                      int baseY, byte[] states, float[] heights, int[] albedos,
+                                      int[] roughness, int[] flags, boolean[] waterTops,
+                                      float[] floorHeights, BoundaryContext boundary,
+                                      LodTileLayout.NearOwnership ownership,
+                                      int playerChunkX, int playerChunkZ, int maxChunkDistance) {
+        int originX = tile.x() * LodTileLayout.TILE_BLOCKS;
+        int originZ = tile.z() * LodTileLayout.TILE_BLOCKS;
+        int tileChunkX = tile.x() * LodTileLayout.TILE_CHUNKS;
+        int tileChunkZ = tile.z() * LodTileLayout.TILE_CHUNKS;
         for (int gz = 0; gz < cells; gz++) {
             for (int gx = 0; gx < cells; gx++) {
                 int cell = gz * cells + gx;
@@ -234,52 +327,339 @@ public final class LodMesher {
                 float x1 = (gx + 1) * (float) stride;
                 float z0 = gz * (float) stride;
                 float z1 = (gz + 1) * (float) stride;
+                boolean ownWater = waterTops[cell];
+                float ownWaterBottom = baseY;
+                if (ownWater) {
+                    float floor = floorHeights[cell];
+                    ownWaterBottom = Float.isNaN(floor) ? baseY : Math.max(baseY, floor);
+                }
                 for (int direction = 0; direction < 4; direction++) {
                     int nx = gx + (direction == 0 ? 1 : direction == 1 ? -1 : 0);
                     int nz = gz + (direction == 2 ? 1 : direction == 3 ? -1 : 0);
                     boolean outside = nx < 0 || nx >= cells || nz < 0 || nz >= cells;
-                    float bottom;
                     if (outside) {
-                        bottom = baseY;
+                        emitBoundarySides(mesh, direction, top, ownWater, ownWaterBottom, baseY,
+                                x0, x1, z0, z1, gx, gz, stride,
+                                albedos[cell], roughness[cell], flags[cell],
+                                tile, originX, originZ, tileChunkX, tileChunkZ,
+                                boundary, ownership, playerChunkX, playerChunkZ, maxChunkDistance);
                     } else {
                         int neighbor = nz * cells + nx;
-                        if (states[neighbor] == PRESENT) {
-                            if (heights[neighbor] >= top - EPSILON) {
+                        byte neighborState = states[neighbor];
+                        if (neighborState == NEAR_OWNED) {
+                            continue;
+                        }
+                        float bottom;
+                        if (neighborState == PRESENT) {
+                            if (ownWater) {
+                                float neighborTop = heights[neighbor];
+                                if (neighborTop >= top - EPSILON) {
+                                    continue;
+                                }
+                                bottom = Math.max(ownWaterBottom, neighborTop);
+                            } else {
+                                float neighborSolid = solidHeight(neighbor, heights, waterTops, floorHeights);
+                                if (Float.isNaN(neighborSolid) || neighborSolid >= top - EPSILON) {
+                                    if (Float.isNaN(neighborSolid)) {
+                                        bottom = baseY;
+                                    } else {
+                                        continue;
+                                    }
+                                } else {
+                                    bottom = Math.max(baseY, neighborSolid);
+                                }
+                            }
+                        } else {
+                            bottom = ownWater ? ownWaterBottom : baseY;
+                        }
+                        if (top - bottom < EPSILON) {
+                            continue;
+                        }
+                        int alongStart = (direction < 2) ? gz * stride : gx * stride;
+                        emitSideSegment(mesh, direction, top, bottom, baseY, x0, x1, z0, z1,
+                                alongStart, alongStart + stride,
+                                albedos[cell], roughness[cell], flags[cell]);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void emitBoundarySides(MeshBuilder mesh, int direction, float top,
+                                          boolean ownWater, float ownWaterBottom, int baseY,
+                                          float x0, float x1, float z0, float z1,
+                                          int gx, int gz, int stride,
+                                          int albedo, int roughnessQ, int flags,
+                                          LodTileKey tile, int originX, int originZ,
+                                          int tileChunkX, int tileChunkZ,
+                                          BoundaryContext boundary,
+                                          LodTileLayout.NearOwnership ownership,
+                                          int playerChunkX, int playerChunkZ, int maxChunkDistance) {
+        int neighborStride = boundary.stride(direction);
+        int alongStart = (direction < 2) ? gz * stride : gx * stride;
+        int alongEnd = alongStart + stride;
+        if (neighborStride <= 0 || boundary.halo() == null) {
+            float bottom = ownWater ? ownWaterBottom : baseY;
+            if (top - bottom >= EPSILON) {
+                emitSideSegment(mesh, direction, top, bottom, baseY, x0, x1, z0, z1,
+                        alongStart, alongEnd, albedo, roughnessQ, flags);
+            }
+            return;
+        }
+        int segment = alongStart;
+        while (segment < alongEnd) {
+            int neighborCellStart = (segment / neighborStride) * neighborStride;
+            int segmentEnd = Math.min(alongEnd, neighborCellStart + neighborStride);
+            NeighborSample sample = sampleBoundary(direction, neighborStride, neighborCellStart,
+                    tile, originX, originZ, tileChunkX, tileChunkZ, boundary, ownership,
+                    playerChunkX, playerChunkZ, maxChunkDistance);
+            if (sample.kind == NEAR_OWNED) {
+                segment = segmentEnd;
+                continue;
+            }
+            float bottom;
+            if (sample.kind == ABSENT) {
+                bottom = ownWater ? ownWaterBottom : baseY;
+            } else if (ownWater) {
+                if (sample.mainTop >= top - EPSILON) {
+                    segment = segmentEnd;
+                    continue;
+                }
+                bottom = Math.max(ownWaterBottom, sample.mainTop);
+            } else {
+                float neighborSolid = sample.solidTop;
+                if (Float.isNaN(neighborSolid)) {
+                    bottom = baseY;
+                } else if (neighborSolid >= top - EPSILON) {
+                    segment = segmentEnd;
+                    continue;
+                } else {
+                    bottom = Math.max(baseY, neighborSolid);
+                }
+            }
+            if (top - bottom >= EPSILON) {
+                emitSideSegment(mesh, direction, top, bottom, baseY, x0, x1, z0, z1,
+                        segment, segmentEnd, albedo, roughnessQ, flags);
+            }
+            segment = segmentEnd;
+        }
+    }
+
+    private static void emitFloorSides(MeshBuilder mesh, LodTileKey tile, int cells, int stride,
+                                       int baseY, byte[] states, float[] heights, boolean[] waterTops,
+                                       byte[] floorStates, float[] floorHeights, int[] floorAlbedos,
+                                       int[] floorRoughness, BoundaryContext boundary,
+                                       LodTileLayout.NearOwnership ownership,
+                                       int playerChunkX, int playerChunkZ, int maxChunkDistance) {
+        int originX = tile.x() * LodTileLayout.TILE_BLOCKS;
+        int originZ = tile.z() * LodTileLayout.TILE_BLOCKS;
+        int tileChunkX = tile.x() * LodTileLayout.TILE_CHUNKS;
+        int tileChunkZ = tile.z() * LodTileLayout.TILE_CHUNKS;
+        for (int gz = 0; gz < cells; gz++) {
+            for (int gx = 0; gx < cells; gx++) {
+                int cell = gz * cells + gx;
+                if (floorStates[cell] != PRESENT) {
+                    continue;
+                }
+                float top = floorHeights[cell];
+                float x0 = gx * (float) stride;
+                float x1 = (gx + 1) * (float) stride;
+                float z0 = gz * (float) stride;
+                float z1 = (gz + 1) * (float) stride;
+                for (int direction = 0; direction < 4; direction++) {
+                    int nx = gx + (direction == 0 ? 1 : direction == 1 ? -1 : 0);
+                    int nz = gz + (direction == 2 ? 1 : direction == 3 ? -1 : 0);
+                    boolean outside = nx < 0 || nx >= cells || nz < 0 || nz >= cells;
+                    int alongStart = (direction < 2) ? gz * stride : gx * stride;
+                    int alongEnd = alongStart + stride;
+                    if (outside) {
+                        int neighborStride = boundary.stride(direction);
+                        if (neighborStride <= 0 || boundary.halo() == null) {
+                            if (top - baseY >= EPSILON) {
+                                emitSideSegment(mesh, direction, top, baseY, baseY, x0, x1, z0, z1,
+                                        alongStart, alongEnd, floorAlbedos[cell],
+                                        floorRoughness[cell], 0);
+                            }
+                            continue;
+                        }
+                        int segment = alongStart;
+                        while (segment < alongEnd) {
+                            int neighborCellStart = (segment / neighborStride) * neighborStride;
+                            int segmentEnd = Math.min(alongEnd, neighborCellStart + neighborStride);
+                            NeighborSample sample = sampleBoundary(direction, neighborStride,
+                                    neighborCellStart, tile, originX, originZ, tileChunkX, tileChunkZ,
+                                    boundary, ownership, playerChunkX, playerChunkZ, maxChunkDistance);
+                            if (sample.kind == NEAR_OWNED) {
+                                segment = segmentEnd;
                                 continue;
                             }
-                            bottom = Math.max(baseY, heights[neighbor]);
+                            float bottom;
+                            if (sample.kind == ABSENT) {
+                                bottom = baseY;
+                            } else if (sample.waterTop) {
+                                bottom = sample.floorKnown ? Math.max(baseY, sample.floorHeight) : baseY;
+                            } else {
+                                bottom = Math.max(baseY, sample.mainTop);
+                            }
+                            if (top - bottom >= EPSILON) {
+                                emitSideSegment(mesh, direction, top, bottom, baseY, x0, x1, z0, z1,
+                                        segment, segmentEnd, floorAlbedos[cell],
+                                        floorRoughness[cell], 0);
+                            }
+                            segment = segmentEnd;
+                        }
+                    } else {
+                        int neighbor = nz * cells + nx;
+                        float bottom;
+                        if (floorStates[neighbor] == PRESENT) {
+                            float neighborFloor = floorHeights[neighbor];
+                            if (neighborFloor >= top - EPSILON) {
+                                continue;
+                            }
+                            bottom = Math.max(baseY, neighborFloor);
+                        } else if (states[neighbor] == PRESENT) {
+                            if (waterTops[neighbor]) {
+                                bottom = baseY;
+                            } else {
+                                float neighborLand = heights[neighbor];
+                                if (neighborLand >= top - EPSILON) {
+                                    continue;
+                                }
+                                bottom = Math.max(baseY, neighborLand);
+                            }
+                        } else if (states[neighbor] == NEAR_OWNED) {
+                            continue;
                         } else {
                             bottom = baseY;
                         }
-                    }
-                    if (top - bottom < EPSILON) {
-                        continue;
-                    }
-                    float yTop = top - baseY;
-                    float yBottom = bottom - baseY;
-                    switch (direction) {
-                        case 0 -> {
-                            float x = x1;
-                            mesh.quad(x, yTop, z1, x, yBottom, z1, x, yBottom, z0, x, yTop, z0,
-                                    1.0f, 0.0f, 0.0f, albedos[cell], roughness[cell], flags[cell]);
+                        if (top - bottom < EPSILON) {
+                            continue;
                         }
-                        case 1 -> {
-                            float x = x0;
-                            mesh.quad(x, yTop, z0, x, yBottom, z0, x, yBottom, z1, x, yTop, z1,
-                                    -1.0f, 0.0f, 0.0f, albedos[cell], roughness[cell], flags[cell]);
-                        }
-                        case 2 -> {
-                            float z = z1;
-                            mesh.quad(x0, yTop, z, x0, yBottom, z, x1, yBottom, z, x1, yTop, z,
-                                    0.0f, 0.0f, 1.0f, albedos[cell], roughness[cell], flags[cell]);
-                        }
-                        default -> {
-                            float z = z0;
-                            mesh.quad(x1, yTop, z, x1, yBottom, z, x0, yBottom, z, x0, yTop, z,
-                                    0.0f, 0.0f, -1.0f, albedos[cell], roughness[cell], flags[cell]);
-                        }
+                        emitSideSegment(mesh, direction, top, bottom, baseY, x0, x1, z0, z1,
+                                alongStart, alongEnd, floorAlbedos[cell], floorRoughness[cell], 0);
                     }
                 }
+            }
+        }
+    }
+
+    private static float solidHeight(int cell, float[] heights, boolean[] waterTops,
+                                     float[] floorHeights) {
+        if (!waterTops[cell]) {
+            return heights[cell];
+        }
+        float floor = floorHeights[cell];
+        return Float.isNaN(floor) ? Float.NaN : floor;
+    }
+
+    private static NeighborSample sampleBoundary(int direction, int neighborStride,
+                                                 int neighborCellStart,
+                                                 LodTileKey tile, int originX, int originZ,
+                                                 int tileChunkX, int tileChunkZ,
+                                                 BoundaryContext boundary,
+                                                 LodTileLayout.NearOwnership ownership,
+                                                 int playerChunkX, int playerChunkZ,
+                                                 int maxChunkDistance) {
+        int sampleX;
+        int sampleZ;
+        int minX;
+        int maxX;
+        int minZ;
+        int maxZ;
+        int half = neighborStride / 2;
+        if (direction == 0) {
+            int plane = originX + LodTileLayout.TILE_BLOCKS;
+            sampleX = plane + half;
+            sampleZ = originZ + neighborCellStart + half;
+            minX = plane;
+            maxX = plane + neighborStride - 1;
+            minZ = originZ + neighborCellStart;
+            maxZ = minZ + neighborStride - 1;
+        } else if (direction == 1) {
+            int plane = originX;
+            sampleX = plane - half;
+            sampleZ = originZ + neighborCellStart + half;
+            minX = plane - neighborStride;
+            maxX = plane - 1;
+            minZ = originZ + neighborCellStart;
+            maxZ = minZ + neighborStride - 1;
+        } else if (direction == 2) {
+            int plane = originZ + LodTileLayout.TILE_BLOCKS;
+            sampleZ = plane + half;
+            sampleX = originX + neighborCellStart + half;
+            minX = originX + neighborCellStart;
+            maxX = minX + neighborStride - 1;
+            minZ = plane;
+            maxZ = plane + neighborStride - 1;
+        } else {
+            int plane = originZ;
+            sampleZ = plane - half;
+            sampleX = originX + neighborCellStart + half;
+            minX = originX + neighborCellStart;
+            maxX = minX + neighborStride - 1;
+            minZ = plane - neighborStride;
+            maxZ = plane - 1;
+        }
+        if (maxChunkDistance < Integer.MAX_VALUE
+                && LodTileLayout.farthestChebyshev(playerChunkX, playerChunkZ,
+                minX >> 4, maxX >> 4, minZ >> 4, maxZ >> 4) > maxChunkDistance) {
+            return NeighborSample.ABSENT_SAMPLE;
+        }
+        if (ownership != null && overlapsNearOwnedChunk(minX, maxX, minZ, maxZ, ownership)) {
+            return NeighborSample.NEAR_SAMPLE;
+        }
+        int haloX = (sampleX >> 4) - tileChunkX + 1;
+        int haloZ = (sampleZ >> 4) - tileChunkZ + 1;
+        LodChunkSummary summary = boundary.summary(haloX, haloZ);
+        if (summary == null) {
+            return NeighborSample.ABSENT_SAMPLE;
+        }
+        int column = LodChunkSummary.columnIndex(sampleX, sampleZ);
+        int surfaceQ = summary.surfaceYQ(column);
+        int waterQ = summary.waterYQ(column);
+        boolean waterTop = waterQ != LodChunkSummary.NO_WATER
+                && (surfaceQ == LodChunkSummary.NO_SURFACE || waterQ > surfaceQ);
+        int topQ = waterTop ? waterQ : surfaceQ;
+        if (topQ == LodChunkSummary.NO_SURFACE) {
+            return NeighborSample.ABSENT_SAMPLE;
+        }
+        float mainTop = topQ / 16.0f;
+        if (waterTop) {
+            if (surfaceQ != LodChunkSummary.NO_SURFACE) {
+                float floor = surfaceQ / 16.0f;
+                return new NeighborSample(PRESENT, mainTop, floor, true, floor, true);
+            }
+            return new NeighborSample(PRESENT, mainTop, Float.NaN, true, Float.NaN, false);
+        }
+        return new NeighborSample(PRESENT, mainTop, mainTop, false, Float.NaN, false);
+    }
+
+    private static void emitSideSegment(MeshBuilder mesh, int direction, float top, float bottom,
+                                        int baseY, float x0, float x1, float z0, float z1,
+                                        int segmentStart, int segmentEnd,
+                                        int albedo, int roughnessQ, int flags) {
+        float yTop = top - baseY;
+        float yBottom = bottom - baseY;
+        switch (direction) {
+            case 0 -> {
+                float x = x1;
+                mesh.quad(x, yTop, segmentEnd, x, yBottom, segmentEnd, x, yBottom, segmentStart,
+                        x, yTop, segmentStart, 1.0f, 0.0f, 0.0f, albedo, roughnessQ, flags);
+            }
+            case 1 -> {
+                float x = x0;
+                mesh.quad(x, yTop, segmentStart, x, yBottom, segmentStart, x, yBottom, segmentEnd,
+                        x, yTop, segmentEnd, -1.0f, 0.0f, 0.0f, albedo, roughnessQ, flags);
+            }
+            case 2 -> {
+                float z = z1;
+                mesh.quad(segmentStart, yTop, z, segmentStart, yBottom, z, segmentEnd, yBottom, z,
+                        segmentEnd, yTop, z, 0.0f, 0.0f, 1.0f, albedo, roughnessQ, flags);
+            }
+            default -> {
+                float z = z0;
+                mesh.quad(segmentEnd, yTop, z, segmentEnd, yBottom, z, segmentStart, yBottom, z,
+                        segmentStart, yTop, z, 0.0f, 0.0f, -1.0f, albedo, roughnessQ, flags);
             }
         }
     }
@@ -293,6 +673,14 @@ public final class LodMesher {
         public boolean isEmpty() {
             return triangleCount == 0;
         }
+    }
+
+    private record NeighborSample(int kind, float mainTop, float solidTop, boolean waterTop,
+                                  float floorHeight, boolean floorKnown) {
+        private static final NeighborSample ABSENT_SAMPLE =
+                new NeighborSample(ABSENT, 0.0f, 0.0f, false, Float.NaN, false);
+        private static final NeighborSample NEAR_SAMPLE =
+                new NeighborSample(NEAR_OWNED, 0.0f, 0.0f, false, Float.NaN, false);
     }
 
     private static final class MeshBuilder {

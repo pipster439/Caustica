@@ -15,17 +15,14 @@ import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.storage.LevelResource;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,6 +63,8 @@ public final class LodTerrain {
     static final int MAX_DESIRED_TILES = 32768;
     private static final int MAX_DISK_LOADS_PER_PASS = 32;
     private static final int MAX_SUMMARY_EXTRACTIONS_PER_PASS = 12;
+    /** Partial tiles wait this many dispatch passes between rebuilds so summary waves coalesce. */
+    private static final long PARTIAL_REBUILD_INTERVAL_PASSES = 20L;
     private static final long NO_TOKEN = Long.MIN_VALUE;
 
     private final LodSectionTable table = new LodSectionTable();
@@ -84,6 +83,9 @@ public final class LodTerrain {
     private final LongOpenHashSet diskMisses = new LongOpenHashSet();
     private final LongOpenHashSet pendingInvalidations = new LongOpenHashSet();
     private final LongOpenHashSet scheduledInvalidations = new LongOpenHashSet();
+    private final LongOpenHashSet pendingSummaryRebuilds = new LongOpenHashSet();
+    private final Long2LongOpenHashMap lastPartialDispatchPass = new Long2LongOpenHashMap();
+    private final Long2IntOpenHashMap lastPartialAvailable = new Long2IntOpenHashMap();
     private final Long2ObjectLinkedOpenHashMap<LodChunkSummary> pendingDiskWrites =
             new Long2ObjectLinkedOpenHashMap<>();
     private final LongOpenHashSet diskWritesInFlight = new LongOpenHashSet();
@@ -100,7 +102,7 @@ public final class LodTerrain {
     private final Long2IntOpenHashMap activeTileTasks = new Long2IntOpenHashMap();
     private int activeTasks;
     private volatile long epoch = 1L;
-    private volatile long summaryEpoch = 1L;
+    private long dispatchPass;
     private long buildToken;
     private long diskLoadToken;
     private volatile Settings settings = Settings.DISABLED;
@@ -128,6 +130,7 @@ public final class LodTerrain {
     public LodTerrain() {
         inFlight.defaultReturnValue(NO_TOKEN);
         diskLoadTokens.defaultReturnValue(-1L);
+        lastPartialDispatchPass.defaultReturnValue(-1L);
     }
 
     /**
@@ -143,7 +146,8 @@ public final class LodTerrain {
                 CausticaConfig.Rt.Terrain.LOD_ENABLED.value(),
                 CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.value(),
                 CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.value(),
-                CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.value());
+                CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.value(),
+                CausticaConfig.Rt.Terrain.LOD_QUALITY.value());
         String nextDimension = level.dimension().identifier().toString();
         String nextNamespace = cacheNamespace(mc, nextDimension);
         boolean cacheIdentityChanged = !namespace.isEmpty()
@@ -201,7 +205,6 @@ public final class LodTerrain {
                     dirtyChunks.add(LodChunkSummary.key(cx, cz));
                 }
             }
-            summaryEpoch++;
         }
     }
 
@@ -257,7 +260,6 @@ public final class LodTerrain {
         dimension = "";
         namespace = "";
         epoch++;
-        summaryEpoch++;
         synchronized (dirtyLock) {
             dirtyChunks.clear();
         }
@@ -285,6 +287,9 @@ public final class LodTerrain {
         diskMisses.clear();
         pendingInvalidations.clear();
         scheduledInvalidations.clear();
+        pendingSummaryRebuilds.clear();
+        lastPartialDispatchPass.clear();
+        lastPartialAvailable.clear();
         pendingDiskWrites.clear();
         desiredTiles = List.of();
         desiredKeys.clear();
@@ -352,10 +357,11 @@ public final class LodTerrain {
         }
 
         LongOpenHashSet staleTiles = new LongOpenHashSet();
+        int quality = settings.quality();
         for (LodSectionTable.LodTileGeom geom : resident.values()) {
             LodTileLayout.DesiredTile desired = desiredByKey.get(geom.key.packed());
             if (desired == null
-                    || desired.sampleStride(near) != geom.stride
+                    || desired.sampleStride(near, quality) != geom.stride
                     || (ownershipChanged && (maxChanged
                     || (playerMoved || nearChanged)
                     && (LodTileLayout.tileIntersectsNearSquare(geom.key, previousPlayerChunkX,
@@ -374,7 +380,7 @@ public final class LodTerrain {
             BuildTask task = inFlightTasks.get(tileKey);
             LodTileLayout.DesiredTile desired = desiredByKey.get(tileKey);
             if (desired == null || task == null
-                    || desired.sampleStride(near) != task.stride
+                    || desired.sampleStride(near, quality) != task.stride
                     || (ownershipChanged && (maxChanged || task.maxDistance != max
                     || (playerMoved || nearChanged)
                     && (LodTileLayout.tileIntersectsNearSquare(task.tile, task.playerChunkX,
@@ -405,6 +411,23 @@ public final class LodTerrain {
             if (!desiredKeys.contains(partialIt.nextLong())) {
                 partialIt.remove();
             }
+        }
+        LongIterator pendingIt = pendingSummaryRebuilds.iterator();
+        while (pendingIt.hasNext()) {
+            if (!desiredKeys.contains(pendingIt.nextLong())) {
+                pendingIt.remove();
+            }
+        }
+        LongArrayList stalePartialState = new LongArrayList();
+        for (long key : lastPartialDispatchPass.keySet()) {
+            if (!desiredKeys.contains(key)) {
+                stalePartialState.add(key);
+            }
+        }
+        for (LongIterator it = stalePartialState.iterator(); it.hasNext(); ) {
+            long key = it.nextLong();
+            lastPartialDispatchPass.remove(key);
+            lastPartialAvailable.remove(key);
         }
         LongIterator trackedIt = trackedTiles.iterator();
         while (trackedIt.hasNext()) {
@@ -478,6 +501,7 @@ public final class LodTerrain {
         for (LongIterator it = dirty.iterator(); it.hasNext(); ) {
             long chunkKey = it.nextLong();
             removeSummary(chunkKey);
+            invalidateBoundaryDependentTiles(ctx, chunkKey);
             diskMisses.add(chunkKey);
             pendingInvalidations.add(chunkKey);
             pendingDiskWrites.remove(chunkKey);
@@ -498,7 +522,7 @@ public final class LodTerrain {
             }
             diskLoading.remove(chunkKey);
             diskLoadTokens.remove(chunkKey);
-            if (result.epoch != epoch || result.summaryEpoch != summaryEpoch) {
+            if (result.epoch != epoch) {
                 continue;
             }
             if (result.result.failure() != null) {
@@ -631,6 +655,7 @@ public final class LodTerrain {
 
     private void dispatchTiles(RtContext ctx, ClientLevel level, Minecraft mc,
                                int pcx, int pcz, int near, int max) {
+        dispatchPass++;
         int buildBudget = CausticaConfig.Rt.Terrain.LOD_BUILD_BUDGET_PER_PASS.value();
         int maxInflight = CausticaConfig.Rt.Terrain.LOD_MAX_INFLIGHT.value();
         if (buildBudget <= 0 || maxInflight <= 0) {
@@ -645,21 +670,23 @@ public final class LodTerrain {
         }
         int[] diskBudget = {MAX_DISK_LOADS_PER_PASS};
         int worldMinY = level.getMinY();
+        int quality = settings.quality();
         for (LodTileLayout.DesiredTile desired : desiredTiles) {
             if (buildBudget <= 0 || activeTaskCount() >= maxInflight) {
                 break;
             }
             long tileKey = desired.key().packed();
-            if (resident.containsKey(tileKey) || emptyTiles.contains(tileKey)
-                    || partialTiles.contains(tileKey) || inFlight.containsKey(tileKey)
-                    || diskSummaryTiles.get(tileKey) > 0) {
+            boolean hasResident = resident.containsKey(tileKey);
+            boolean dirtyPending = pendingSummaryRebuilds.contains(tileKey);
+            if (hasResident || emptyTiles.contains(tileKey) || partialTiles.contains(tileKey)
+                    || inFlight.containsKey(tileKey) || diskSummaryTiles.get(tileKey) > 0) {
                 trackedTiles.add(tileKey);
             }
-            if (resident.containsKey(tileKey) || emptyTiles.contains(tileKey)
+            if ((hasResident && !dirtyPending) || emptyTiles.contains(tileKey)
                     || inFlight.containsKey(tileKey)) {
                 continue;
             }
-            int stride = desired.sampleStride(near);
+            int stride = desired.sampleStride(near, quality);
             LodChunkSummary[] tileSummaries = new LodChunkSummary[16];
             int available = 0;
             for (int localZ = 0; localZ < 4; localZ++) {
@@ -675,17 +702,64 @@ public final class LodTerrain {
                 }
             }
             if (available == 0) {
+                pendingSummaryRebuilds.remove(tileKey);
                 continue;
             }
             trackedTiles.add(tileKey);
-            if (available < LodTileLayout.TILE_CHUNKS * LodTileLayout.TILE_CHUNKS) {
+            boolean partial = available < LodTileLayout.TILE_CHUNKS * LodTileLayout.TILE_CHUNKS;
+            if (partial) {
                 partialTiles.add(tileKey);
+                if (lastPartialDispatchPass.containsKey(tileKey)
+                        && dispatchPass - lastPartialDispatchPass.get(tileKey)
+                        < PARTIAL_REBUILD_INTERVAL_PASSES) {
+                    continue;
+                }
             } else {
                 partialTiles.remove(tileKey);
             }
-            dispatchBuild(ctx, desired, stride, tileSummaries, pcx, pcz, near, max, worldMinY);
+            pendingSummaryRebuilds.remove(tileKey);
+            LodChunkSummary[] halo = buildHalo(desired.key(), tileSummaries);
+            LodMesher.BoundaryContext boundary = new LodMesher.BoundaryContext(halo,
+                    neighborStride(desired.key(), 1, 0, near, quality),
+                    neighborStride(desired.key(), -1, 0, near, quality),
+                    neighborStride(desired.key(), 0, 1, near, quality),
+                    neighborStride(desired.key(), 0, -1, near, quality));
+            dispatchBuild(ctx, desired, stride, tileSummaries, boundary, pcx, pcz, near, max, worldMinY);
+            if (partial) {
+                lastPartialDispatchPass.put(tileKey, dispatchPass);
+                lastPartialAvailable.put(tileKey, available);
+            } else {
+                lastPartialDispatchPass.remove(tileKey);
+                lastPartialAvailable.remove(tileKey);
+            }
             buildBudget--;
         }
+    }
+
+    private LodChunkSummary[] buildHalo(LodTileKey tile, LodChunkSummary[] tileSummaries) {
+        LodChunkSummary[] halo = new LodChunkSummary[36];
+        int tileChunkX = tile.x() * LodTileLayout.TILE_CHUNKS;
+        int tileChunkZ = tile.z() * LodTileLayout.TILE_CHUNKS;
+        for (int hz = 0; hz < 6; hz++) {
+            for (int hx = 0; hx < 6; hx++) {
+                int localX = hx - 1;
+                int localZ = hz - 1;
+                if (localX >= 0 && localX < LodTileLayout.TILE_CHUNKS
+                        && localZ >= 0 && localZ < LodTileLayout.TILE_CHUNKS) {
+                    halo[hz * 6 + hx] = tileSummaries[localZ * LodTileLayout.TILE_CHUNKS + localX];
+                } else {
+                    halo[hz * 6 + hx] = summaries.get(LodChunkSummary.key(
+                            tileChunkX + localX, tileChunkZ + localZ));
+                }
+            }
+        }
+        return halo;
+    }
+
+    private int neighborStride(LodTileKey tile, int deltaX, int deltaZ, int near, int quality) {
+        LodTileLayout.DesiredTile neighbor = desiredByKey.get(
+                new LodTileKey(tile.x() + deltaX, tile.z() + deltaZ).packed());
+        return neighbor == null ? 0 : neighbor.sampleStride(near, quality);
     }
 
     private LodChunkSummary summaryFor(RtContext ctx, ClientLevel level, ClientChunkCache chunkSource,
@@ -735,10 +809,9 @@ public final class LodTerrain {
         }
         diskBudget[0]--;
         long requestEpoch = epoch;
-        long requestSummaryEpoch = summaryEpoch;
         long requestToken = ++diskLoadToken;
         if (diskCache.tryLoadAsync(chunkX, chunkZ, result ->
-                diskResults.add(new DiskResult(requestEpoch, requestSummaryEpoch, requestToken,
+                diskResults.add(new DiskResult(requestEpoch, requestToken,
                         result.chunkX(), result.chunkZ(), result)))) {
             diskLoading.add(key);
             diskLoadTokens.put(key, requestToken);
@@ -749,8 +822,8 @@ public final class LodTerrain {
     }
 
     private void dispatchBuild(RtContext ctx, LodTileLayout.DesiredTile desired, int stride,
-                               LodChunkSummary[] summaries, int pcx, int pcz, int near, int max,
-                               int worldMinY) {
+                               LodChunkSummary[] summaries, LodMesher.BoundaryContext boundary,
+                               int pcx, int pcz, int near, int max, int worldMinY) {
         long token = ++buildToken;
         long tileKey = desired.key().packed();
         trackedTiles.add(tileKey);
@@ -772,7 +845,7 @@ public final class LodTerrain {
                             LodTileLayout.nearSquare(task.playerChunkX, task.playerChunkZ, task.nearRadius);
                     LodMesher.LodTileMesh mesh = LodMesher.build(task.tile, task.stride,
                             summaries, ownership, task.playerChunkX, task.playerChunkZ, task.maxDistance,
-                            worldMinY);
+                            worldMinY, boundary);
                     if (!isCurrent(task)) {
                         finishBuild(task, null, null, null, true);
                         return;
@@ -914,6 +987,54 @@ public final class LodTerrain {
         inFlightTasks.remove(tileKey);
         emptyTiles.remove(tileKey);
         partialTiles.remove(tileKey);
+        pendingSummaryRebuilds.remove(tileKey);
+        lastPartialDispatchPass.remove(tileKey);
+        lastPartialAvailable.remove(tileKey);
+    }
+
+    /**
+     * Summary content changed without invalidating the whole tile's frame of reference. Keep the visible
+     * tile in place until its replacement build publishes, and coalesce partial-tile refinements so one
+     * arriving chunk does not repeatedly tear down and rebuild the same tile.
+     */
+    private void invalidateSummaryDriven(RtContext ctx, long tileKey) {
+        if (!desiredKeys.contains(tileKey)) {
+            return;
+        }
+        if (!resident.containsKey(tileKey) && inFlight.containsKey(tileKey)
+                && partialTiles.contains(tileKey)) {
+            pendingSummaryRebuilds.add(tileKey);
+            trackedTiles.add(tileKey);
+            return;
+        }
+        if (resident.containsKey(tileKey) || inFlight.containsKey(tileKey)) {
+            bumpTileRevision(tileKey);
+            inFlight.remove(tileKey);
+            inFlightTasks.remove(tileKey);
+            pendingSummaryRebuilds.add(tileKey);
+            trackedTiles.add(tileKey);
+            return;
+        }
+        invalidateTile(ctx, tileKey);
+    }
+
+    /** A boundary chunk summary change can alter adjacent tiles' shared seam walls. */
+    private void invalidateBoundaryDependentTiles(RtContext ctx, long chunkKey) {
+        int chunkX = LodChunkSummary.keyX(chunkKey);
+        int chunkZ = LodChunkSummary.keyZ(chunkKey);
+        int localX = Math.floorMod(chunkX, LodTileLayout.TILE_CHUNKS);
+        int localZ = Math.floorMod(chunkZ, LodTileLayout.TILE_CHUNKS);
+        LodTileKey base = LodTileKey.containingChunk(chunkX, chunkZ);
+        if (localX == 0) {
+            invalidateSummaryDriven(ctx, new LodTileKey(base.x() - 1, base.z()).packed());
+        } else if (localX == LodTileLayout.TILE_CHUNKS - 1) {
+            invalidateSummaryDriven(ctx, new LodTileKey(base.x() + 1, base.z()).packed());
+        }
+        if (localZ == 0) {
+            invalidateSummaryDriven(ctx, new LodTileKey(base.x(), base.z() - 1).packed());
+        } else if (localZ == LodTileLayout.TILE_CHUNKS - 1) {
+            invalidateSummaryDriven(ctx, new LodTileKey(base.x(), base.z() + 1).packed());
+        }
     }
 
     private void processPendingExtractions(RtContext ctx, ClientLevel level,
@@ -1003,6 +1124,7 @@ public final class LodTerrain {
             boolean hadSummary = summaries.containsKey(chunkKey);
             if (hadSummary) {
                 removeSummary(chunkKey);
+                invalidateBoundaryDependentTiles(ctx, chunkKey);
             }
             clearDiskMissIfSafe(chunkKey);
             if (hadSummary || tileHasLoadSensitiveState(tileKey)) {
@@ -1016,6 +1138,7 @@ public final class LodTerrain {
                     && !diskSummaries.contains(chunkKey);
             if (hadLiveSummary) {
                 removeSummary(chunkKey);
+                invalidateBoundaryDependentTiles(ctx, chunkKey);
             }
             if (hadLiveSummary || diskSummaries.contains(chunkKey)
                     || tileHasLoadSensitiveState(tileKey)) {
@@ -1094,17 +1217,19 @@ public final class LodTerrain {
             removeDiskSummaryTile(chunkKey);
         }
         summaries.putAndMoveToLast(chunkKey, summary);
+        invalidateBoundaryDependentTiles(ctx, chunkKey);
         while (summaries.size() > MAX_SUMMARIES) {
             long evictedKey = summaries.firstLongKey();
             removeSummary(evictedKey);
             invalidateTile(ctx, LodTileKey.containingChunk(
                     LodChunkSummary.keyX(evictedKey), LodChunkSummary.keyZ(evictedKey)).packed());
+            invalidateBoundaryDependentTiles(ctx, evictedKey);
         }
         if (fromDisk) {
             clearDiskMissIfSafe(chunkKey);
         }
         pendingDiskWrites.remove(chunkKey);
-        invalidateTile(ctx, tileKey);
+        invalidateSummaryDriven(ctx, tileKey);
     }
 
     private void removeSummary(long chunkKey) {
@@ -1307,7 +1432,6 @@ public final class LodTerrain {
             retainedWrites.putAll(pendingDiskWrites);
         }
         epoch++;
-        summaryEpoch++;
         synchronized (dirtyLock) {
             dirtyChunks.clear();
         }
@@ -1359,6 +1483,9 @@ public final class LodTerrain {
         pendingExtractions.clear();
         pendingInvalidations.clear();
         scheduledInvalidations.clear();
+        pendingSummaryRebuilds.clear();
+        lastPartialDispatchPass.clear();
+        lastPartialAvailable.clear();
         pendingDiskWrites.clear();
         diskWritesInFlight.clear();
         diskLoadTokens.clear();
@@ -1389,8 +1516,10 @@ public final class LodTerrain {
                         long summaryExtractions, long instanceRevision) {
     }
 
-    private record Settings(boolean enabled, int fullDetailChunks, int maxDistanceChunks, boolean diskCache) {
-        private static final Settings DISABLED = new Settings(false, 0, 0, false);
+    private record Settings(boolean enabled, int fullDetailChunks, int maxDistanceChunks,
+                            boolean diskCache, int quality) {
+        private static final Settings DISABLED = new Settings(false, 0, 0, false,
+                LodTileLayout.DEFAULT_QUALITY);
     }
 
     private record BuildTask(LodTileKey tile, long token, long tileRevision, long epoch, int stride,
@@ -1402,7 +1531,7 @@ public final class LodTerrain {
                                RtGpuExecutor.Build build, Throwable failure, boolean empty) {
     }
 
-    private record DiskResult(long epoch, long summaryEpoch, long token, int chunkX, int chunkZ,
+    private record DiskResult(long epoch, long token, int chunkX, int chunkZ,
                               LodDiskCache.LoadResult result) {
     }
 
@@ -1413,15 +1542,21 @@ public final class LodTerrain {
     private record InvalidationResult(long epoch, long chunkKey, boolean success) {
     }
 
-    /** Stable 16-hex directory component for the current world/server identity and dimension. */
+    /** Stable 16-hex directory component for the world identity, dimension, data version, and seed. */
     private static String cacheNamespace(Minecraft mc, String dimension) {
         String identity;
+        long worldSeed = Long.MIN_VALUE;
         String user = mc.getUser() == null ? "unknown-user" : mc.getUser().getProfileId().toString();
         if (mc.hasSingleplayerServer()) {
             var server = mc.getSingleplayerServer();
             if (server != null) {
                 Path root = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
                 identity = "singleplayer\0" + root;
+                try {
+                    worldSeed = server.overworld().getSeed();
+                } catch (Throwable ignored) {
+                    worldSeed = Long.MIN_VALUE;
+                }
             } else {
                 identity = "singleplayer\0" + user;
             }
@@ -1431,16 +1566,11 @@ public final class LodTerrain {
                 identity = "multiplayer\0" + user;
             } else {
                 String ip = currentServer.ip == null ? "" : currentServer.ip;
-                identity = "multiplayer\0" + (ip.isBlank() ? "unknown-server\0" + user : ip);
+                identity = "multiplayer\0" + (ip.isBlank() ? "unknown-server\0" + user : ip)
+                        + "\0protocol=" + currentServer.protocol;
             }
         }
-        identity += "\0" + dimension;
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(identity.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest).substring(0, 16);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is unavailable", e);
-        }
+        int dataVersion = SharedConstants.getCurrentVersion().dataVersion().version();
+        return LodDiskCache.namespaceHash(identity, dimension, dataVersion, worldSeed);
     }
 }

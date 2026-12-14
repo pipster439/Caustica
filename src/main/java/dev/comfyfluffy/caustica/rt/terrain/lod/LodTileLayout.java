@@ -16,6 +16,10 @@ public final class LodTileLayout {
     public static final int TILE_BLOCKS = TILE_CHUNKS * 16;
     public static final int NEAR_BAND_CHUNKS = 24;
     public static final int MID_BAND_CHUNKS = 64;
+    public static final int QUALITY_LOW = 0;
+    public static final int QUALITY_MEDIUM = 1;
+    public static final int QUALITY_HIGH = 2;
+    public static final int DEFAULT_QUALITY = QUALITY_MEDIUM;
 
     private LodTileLayout() {
     }
@@ -30,6 +34,32 @@ public final class LodTileLayout {
     }
 
     public static int sampleStride(int nearestChunkDistance, int nearRadius) {
+        return sampleStride(nearestChunkDistance, nearRadius, DEFAULT_QUALITY);
+    }
+
+    /**
+     * Sample stride for a tile's nearest chunk distance. Low coarsens both bands, Medium uses the default
+     * 2/4/8 stride bands, and High extends the finer bands further from the full-detail border.
+     */
+    public static int sampleStride(int nearestChunkDistance, int nearRadius, int quality) {
+        if (quality <= QUALITY_LOW) {
+            if (nearestChunkDistance <= nearRadius + NEAR_BAND_CHUNKS) {
+                return 4;
+            }
+            if (nearestChunkDistance <= nearRadius + MID_BAND_CHUNKS) {
+                return 8;
+            }
+            return 16;
+        }
+        if (quality >= QUALITY_HIGH) {
+            if (nearestChunkDistance <= nearRadius + 48) {
+                return 2;
+            }
+            if (nearestChunkDistance <= nearRadius + 128) {
+                return 4;
+            }
+            return 8;
+        }
         if (nearestChunkDistance <= nearRadius + NEAR_BAND_CHUNKS) {
             return 2;
         }
@@ -153,6 +183,10 @@ public final class LodTileLayout {
     public record DesiredTile(LodTileKey key, int nearestChunkDistance, int farthestChunkDistance) {
         public int sampleStride(int nearRadius) {
             return LodTileLayout.sampleStride(nearestChunkDistance, nearRadius);
+        }
+
+        public int sampleStride(int nearRadius, int quality) {
+            return LodTileLayout.sampleStride(nearestChunkDistance, nearRadius, quality);
         }
     }
 

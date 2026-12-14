@@ -551,23 +551,35 @@ public final class VisualTestDriver {
             }
         });
         step(client, 120, () -> {
-            logState(client, "lod-off");
-            capture(client, "lod-off");
         });
+        captureWithDebug(client, "lod-off");
         step(client, 20, () -> {
             CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true);
         });
         step(client, 400, () -> {
-            logState(client, "lod-on");
-            capture(client, "lod-on");
+        });
+        captureWithDebug(client, "lod-on");
+        step(client, 20, () -> {
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(0);
+        });
+        step(client, 320, () -> {
+        });
+        captureWithDebug(client, "lod-quality-low");
+        step(client, 20, () -> {
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(2);
+        });
+        step(client, 320, () -> {
+        });
+        captureWithDebug(client, "lod-quality-high");
+        step(client, 20, () -> {
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
         });
         step(client, 20, () -> {
             CausticaConfig.Rt.Terrain.LOD_ENABLED.set(false);
         });
         step(client, 120, () -> {
-            logState(client, "lod-off-after");
-            capture(client, "lod-off-after");
         });
+        captureWithDebug(client, "lod-off-after");
     }
 
     private static void buildRain(Minecraft client) {

@@ -21,6 +21,7 @@ public final class LodChunkSummary {
     private static final int ALBEDO_MASK = 0x00FF_FFFF;
     private static final int FLAGS_SHIFT = 24;
     private static final int HEIGHT_SCALE = 16;
+    private static final int SEABED_PRESENT = 0x8000;
 
     private final int chunkX;
     private final int chunkZ;
@@ -95,6 +96,32 @@ public final class LodChunkSummary {
 
     public int metalnessQ(int column) {
         return (columns[column * WORDS_PER_COLUMN + 2] >>> 8) & 0xFF;
+    }
+
+    /** True when the column carries the compact under-water seabed material in word 2 bits 16..31. */
+    public boolean hasSeabedMaterial(int column) {
+        return ((columns[column * WORDS_PER_COLUMN + 2] >>> 16) & SEABED_PRESENT) != 0;
+    }
+
+    /** Linear 8-bit RGB seabed albedo; zero when no seabed material was recorded. */
+    public int seabedAlbedo(int column) {
+        int packed = columns[column * WORDS_PER_COLUMN + 2] >>> 16;
+        if ((packed & SEABED_PRESENT) == 0) {
+            return 0;
+        }
+        int r = ((packed >> 11) & 0xF) * 255 / 15;
+        int g = ((packed >> 7) & 0xF) * 255 / 15;
+        int b = ((packed >> 3) & 0xF) * 255 / 15;
+        return (r << 16) | (g << 8) | b;
+    }
+
+    /** Seabed roughness quantized to 0..255; zero when no seabed material was recorded. */
+    public int seabedRoughnessQ(int column) {
+        int packed = columns[column * WORDS_PER_COLUMN + 2] >>> 16;
+        if ((packed & SEABED_PRESENT) == 0) {
+            return 0;
+        }
+        return (packed & 0x7) * 255 / 7;
     }
 
     public float roughness(int column) {
@@ -232,8 +259,20 @@ public final class LodChunkSummary {
         public void setMaterial(int column, int linearAlbedo, float roughness, float metalness, int flags) {
             int base = column * WORDS_PER_COLUMN;
             columns[base + 1] = (linearAlbedo & ALBEDO_MASK) | ((flags & 0xFF) << FLAGS_SHIFT);
-            columns[base + 2] = (quantizeUnit(roughness) & 0xFF)
+            columns[base + 2] = (columns[base + 2] & 0xFFFF_0000)
+                    | (quantizeUnit(roughness) & 0xFF)
                     | ((quantizeUnit(metalness) & 0xFF) << 8);
+        }
+
+        /** Record the compact under-water floor color and roughness without disturbing the column surface material. */
+        public void setSeabedMaterial(int column, int linearAlbedo, float roughness) {
+            int r4 = Math.round(quantizeUnit(((linearAlbedo >>> 16) & 0xFF) / 255.0f) * 15 / 255.0f);
+            int g4 = Math.round(quantizeUnit(((linearAlbedo >>> 8) & 0xFF) / 255.0f) * 15 / 255.0f);
+            int b4 = Math.round(quantizeUnit((linearAlbedo & 0xFF) / 255.0f) * 15 / 255.0f);
+            int rough3 = Math.round(Math.clamp(roughness, 0.0f, 1.0f) * 7.0f);
+            int packed = SEABED_PRESENT | (r4 << 11) | (g4 << 7) | (b4 << 3) | rough3;
+            int base = column * WORDS_PER_COLUMN;
+            columns[base + 2] = (columns[base + 2] & 0x0000_FFFF) | (packed << 16);
         }
 
         public LodChunkSummary build() {

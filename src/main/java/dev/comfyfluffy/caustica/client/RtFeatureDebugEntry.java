@@ -71,7 +71,9 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
         }
         RtTerrain terrain = RtTerrain.currentOrNull();
         displayer.addLine("Caustica LOD: "
-                + (terrain == null ? "not-ready" : terrain.lodStats().toString()));
+                + (CausticaConfig.Rt.Terrain.LOD_ENABLED.get() ? "on" : "off")
+                + " q=" + CausticaConfig.Rt.Terrain.LOD_QUALITY.get()
+                + " " + (terrain == null ? "not-ready" : terrain.lodStats().toString()));
     }
 
     @Override

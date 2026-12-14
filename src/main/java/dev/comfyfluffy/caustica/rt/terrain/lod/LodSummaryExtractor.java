@@ -6,9 +6,7 @@ import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.core.BlockPos;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -21,10 +19,12 @@ import java.util.List;
 /**
  * Render-thread extraction of one chunk's far-terrain columns.
  *
- * <p>Heightmaps provide the upper and lower scan bounds. A column keeps the highest solid terrain block
- * (ignoring air, plants, and leaves) and the highest water surface. The visible top chooses the material:
+ * <p>Heightmaps provide the upper and lower scan bounds. A column keeps the highest solid block (including
+ * leaves and solid non-model shapes) and the highest water surface. The visible top chooses the material:
  * water tint/roughness when water is above the floor, otherwise the solid block's biome tint or map color.
- * The resulting albedo is stored as linear BT.709, matching {@code LodPrim.albedo}.
+ * When water covers a solid floor, the floor's color and roughness are also stored compactly so the mesher
+ * can emit a seabed layer below the water surface. The resulting albedo is stored as linear BT.709, matching
+ * {@code LodPrim.albedo}.
  */
 public final class LodSummaryExtractor {
     private static final float SOLID_TOP_OFFSET = 1.0f;
@@ -56,7 +56,8 @@ public final class LodSummaryExtractor {
                 int worldX = (chunkX << 4) + localX;
                 int worldZ = (chunkZ << 4) + localZ;
                 int surfaceTop = Math.min(maxY,
-                        level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, worldX, worldZ));
+                        Math.max(level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, worldX, worldZ),
+                                level.getHeight(Heightmap.Types.WORLD_SURFACE, worldX, worldZ)));
                 int oceanFloor = Math.min(maxY,
                         level.getHeight(Heightmap.Types.OCEAN_FLOOR, worldX, worldZ));
                 int scanFloor = Math.max(minY,
@@ -99,6 +100,12 @@ public final class LodSummaryExtractor {
                     builder.setMaterial(column,
                             LodChunkSummary.linearRgbFromSrgb(waterRgb),
                             RtMaterials.WATER_ROUGH, 0.0f, LodChunkSummary.FLAG_WATER);
+                    if (solidState != null) {
+                        pos.set(worldX, solidBlockY, worldZ);
+                        builder.setSeabedMaterial(column,
+                                solidAlbedo(level, pos, solidState, blockColors),
+                                RtMaterials.roughness(solidState));
+                    }
                 } else if (solidState != null) {
                     pos.set(worldX, solidBlockY, worldZ);
                     builder.setMaterial(column,
@@ -111,10 +118,7 @@ public final class LodSummaryExtractor {
     }
 
     private static boolean isTerrainSolid(BlockState state) {
-        return !state.isAir()
-                && state.isSolid()
-                && state.getRenderShape() == RenderShape.MODEL
-                && !state.is(BlockTags.LEAVES);
+        return !state.isAir() && state.isSolid();
     }
 
     private static int solidAlbedo(ClientLevel level, BlockPos pos, BlockState state, BlockColors blockColors) {

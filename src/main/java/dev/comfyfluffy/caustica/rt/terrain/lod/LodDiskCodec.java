@@ -19,7 +19,7 @@ import java.util.zip.CRC32;
  */
 public final class LodDiskCodec {
     static final int MAGIC = 0x434C_4F44; // "CLOD"
-    static final int VERSION = 1;
+    static final int VERSION = 2;
     static final int HEADER_BYTES = 24;
     static final int PAYLOAD_BYTES = LodChunkSummary.WORD_COUNT * Integer.BYTES;
     static final int FILE_BYTES = HEADER_BYTES + PAYLOAD_BYTES;

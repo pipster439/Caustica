@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -96,6 +97,62 @@ final class LodDiskCodecTest {
         assertNotNull(result.get());
         assertNull(result.get().failure());
         assertEquals(fixture.summary(), result.get().summary());
+    }
+
+    @Test
+    void namespaceHashTracksWorldVersionSeedAndDimension() {
+        String hash = LodDiskCache.namespaceHash("world", "minecraft:overworld", 4000, 123L);
+        assertEquals(16, hash.length());
+        assertEquals(hash, LodDiskCache.namespaceHash("world", "minecraft:overworld", 4000, 123L));
+        assertNotEquals(hash, LodDiskCache.namespaceHash("world", "minecraft:overworld", 4001, 123L));
+        assertNotEquals(hash, LodDiskCache.namespaceHash("world", "minecraft:overworld", 4000, 124L));
+        assertNotEquals(hash, LodDiskCache.namespaceHash("world", "minecraft:the_nether", 4000, 123L));
+    }
+
+    @Test
+    void cachePrunesExcessFilesByCountAndBytes() throws Exception {
+        Path countDirectory = temporaryDirectory.resolve("cap-count");
+        try (LodDiskCache cache = new LodDiskCache(countDirectory, "ns", "dim", 3, 1024L * 1024L)) {
+            for (int i = 0; i < 6; i++) {
+                writeAndAwait(cache, summary(i, 0));
+            }
+        }
+        try (Stream<Path> files = Files.walk(countDirectory)) {
+            long count = files.filter(Files::isRegularFile).count();
+            assertTrue(count <= 3, "expected at most 3 cached files, got " + count);
+            assertTrue(count > 0);
+        }
+
+        Path byteDirectory = temporaryDirectory.resolve("cap-bytes");
+        long byteLimit = LodDiskCodec.FILE_BYTES * 2L + LodDiskCodec.FILE_BYTES / 2L;
+        try (LodDiskCache cache = new LodDiskCache(byteDirectory, "ns", "dim", 100, byteLimit)) {
+            for (int i = 0; i < 4; i++) {
+                writeAndAwait(cache, summary(i, 1));
+            }
+        }
+        long[] totalBytes = {0L};
+        try (Stream<Path> files = Files.walk(byteDirectory)) {
+            files.filter(Files::isRegularFile).forEach(file -> {
+                try {
+                    totalBytes[0] += Files.size(file);
+                } catch (IOException ignored) {
+                }
+            });
+        }
+        assertTrue(totalBytes[0] <= byteLimit,
+                "expected cached bytes " + totalBytes[0] + " <= " + byteLimit);
+        assertTrue(totalBytes[0] > 0L);
+    }
+
+    private static void writeAndAwait(LodDiskCache cache, LodChunkSummary summary) throws Exception {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<Boolean> success = new AtomicReference<>(false);
+        assertTrue(cache.tryWriteAsync(summary, value -> {
+            success.set(value);
+            latch.countDown();
+        }));
+        assertTrue(latch.await(5, TimeUnit.SECONDS));
+        assertTrue(success.get());
     }
 
     private static LodChunkSummary summary(int chunkX, int chunkZ) {

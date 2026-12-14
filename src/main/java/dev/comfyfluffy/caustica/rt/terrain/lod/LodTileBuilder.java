@@ -13,6 +13,7 @@ import org.lwjgl.vulkan.VkMemoryBarrier2;
 
 import java.util.List;
 
+import static org.lwjgl.vulkan.KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
 import static org.lwjgl.vulkan.KHRSynchronization2.VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
 import static org.lwjgl.vulkan.KHRSynchronization2.VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
 import static org.lwjgl.vulkan.KHRSynchronization2.vkCmdPipelineBarrier2KHR;
@@ -22,6 +23,12 @@ import static org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 
 /** Worker-owned buffer allocation/fill and BLAS preparation for one far-terrain tile. */
 final class LodTileBuilder {
+    /** Consumers of the copied device buffers: BLAS build reads positions/indices, shaders read prims. */
+    static final long UPLOAD_DST_STAGE_MASK = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR
+            | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+    static final long UPLOAD_DST_ACCESS_MASK = VK_ACCESS_2_SHADER_READ_BIT
+            | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+
     private LodTileBuilder() {
     }
 
@@ -103,9 +110,8 @@ final class LodTileBuilder {
             barrier.get(0).sType$Default()
                     .srcStageMask(VK_PIPELINE_STAGE_2_TRANSFER_BIT)
                     .srcAccessMask(VK_ACCESS_2_TRANSFER_WRITE_BIT)
-                    .dstStageMask(VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR
-                            | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR)
-                    .dstAccessMask(VK_ACCESS_2_SHADER_READ_BIT);
+                    .dstStageMask(UPLOAD_DST_STAGE_MASK)
+                    .dstAccessMask(UPLOAD_DST_ACCESS_MASK);
             VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default()
                     .pMemoryBarriers(barrier);
             vkCmdPipelineBarrier2KHR(cmd, dependency);

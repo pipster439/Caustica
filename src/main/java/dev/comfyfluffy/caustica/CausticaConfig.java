@@ -81,6 +81,7 @@ public final class CausticaConfig {
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
+            Rt.Terrain.LOD_QUALITY,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
@@ -835,6 +836,9 @@ public final class CausticaConfig {
                             "terrain.lod.max-distance-chunks", 64, 16, 256);
             public static final BooleanSetting LOD_DISK_CACHE =
                     bool("caustica.rt.terrainLodDiskCache", "terrain.lod.disk-cache.enabled", true);
+            /** 0 = Low (4/8/16 strides), 1 = Medium (2/4/8), 2 = High (2/4/8 with wider fine bands). */
+            public static final IntSetting LOD_QUALITY =
+                    clampedInt("caustica.rt.terrainLodQuality", "terrain.lod.quality", 1, 0, 2);
             public static final IntSetting LOD_BUILD_BUDGET_PER_PASS =
                     clampedInt("caustica.rt.terrainLodBuildBudget", "terrain.lod.build-budget-per-pass", 4, 0, 64);
             public static final IntSetting LOD_MAX_INFLIGHT =

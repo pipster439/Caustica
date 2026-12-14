@@ -10,6 +10,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.lwjgl.vulkan.KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+import static org.lwjgl.vulkan.KHRSynchronization2.VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+import static org.lwjgl.vulkan.KHRSynchronization2.VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_READ_BIT;
 
 final class LodAbiTest {
     @Test
@@ -31,6 +35,15 @@ final class LodAbiTest {
         assertThrows(IllegalStateException.class,
                 () -> LodSectionTable.requireSlotInRange(LodTerrain.IDX_MASK + 1));
         assertThrows(IllegalStateException.class, () -> LodSectionTable.requireSlotInRange(-1));
+    }
+
+    @Test
+    void lodUploadBarrierCoversAccelerationStructureAndShaderReads() {
+        assertEquals(VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR
+                        | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                LodTileBuilder.UPLOAD_DST_STAGE_MASK);
+        assertEquals(VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR,
+                LodTileBuilder.UPLOAD_DST_ACCESS_MASK);
     }
 
     @Test

@@ -1,11 +1,15 @@
 package dev.comfyfluffy.caustica.rt.terrain.lod;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,21 +33,25 @@ import java.util.function.Consumer;
  * but the two coordinates are chunk coordinates, not 32x32 region coordinates.
  */
 final class LodDiskCache implements AutoCloseable {
-    static final int MAX_FILES = 4096;
+    static final int MAX_FILES = 32768;
     static final long MAX_BYTES = 128L * 1024L * 1024L;
     static final int MAX_PENDING_TASKS = 256;
-    private static final int PRUNE_INTERVAL_WRITES = 64;
+    private static final int PRUNE_INTERVAL_WRITES = 1024;
 
     record LoadResult(int chunkX, int chunkZ, LodChunkSummary summary, Throwable failure) {
     }
 
     private final Path directory;
     private final ThreadPoolExecutor executor;
+    private final int maxFiles;
+    private final long maxBytes;
     private final AtomicInteger pendingTasks = new AtomicInteger();
     private final AtomicInteger writesUntilPrune = new AtomicInteger(PRUNE_INTERVAL_WRITES);
     private final AtomicBoolean initialPruneScheduled = new AtomicBoolean();
     private final Set<Long> pendingInvalidationKeys = ConcurrentHashMap.newKeySet();
     private final Object publicationLock = new Object();
+    private long knownFiles = -1L;
+    private long knownBytes = -1L;
     private volatile boolean closed;
 
     LodDiskCache(Path gameDir, String dimension) {
@@ -51,6 +59,15 @@ final class LodDiskCache implements AutoCloseable {
     }
 
     LodDiskCache(Path gameDir, String namespace, String dimension) {
+        this(gameDir, namespace, dimension, MAX_FILES, MAX_BYTES);
+    }
+
+    LodDiskCache(Path gameDir, String namespace, String dimension, int maxFiles, long maxBytes) {
+        if (maxFiles <= 0 || maxBytes <= 0L) {
+            throw new IllegalArgumentException("LOD disk cache limits must be positive");
+        }
+        this.maxFiles = maxFiles;
+        this.maxBytes = maxBytes;
         Path root = gameDir.resolve("caustica").resolve("lod").toAbsolutePath().normalize();
         Path resolved = root.resolve(sanitizeDimension(dimension));
         if (namespace != null) {
@@ -90,6 +107,18 @@ final class LodDiskCache implements AutoCloseable {
         return sanitizeComponent(namespace, "namespace", "namespace");
     }
 
+    /** Stable 16-hex-character namespace prefix for a world identity, dimension, data version, and seed. */
+    static String namespaceHash(String identity, String dimension, int dataVersion, long worldSeed) {
+        String material = identity + "\0" + dimension + "\0" + dataVersion + "\0" + worldSeed;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(material.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest).substring(0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
     private static String sanitizeComponent(String value, String blankFallback, String traversalFallback) {
         if (value == null || value.isBlank()) {
             return blankFallback;
@@ -122,8 +151,8 @@ final class LodDiskCache implements AutoCloseable {
                     failure = t;
                     try {
                         synchronized (publicationLock) {
-                            if (!closed) {
-                                Files.deleteIfExists(fileFor(chunkX, chunkZ));
+                            if (!closed && Files.deleteIfExists(fileFor(chunkX, chunkZ))) {
+                                noteDeletedLocked();
                             }
                         }
                     } catch (Throwable ignored) {
@@ -166,11 +195,19 @@ final class LodDiskCache implements AutoCloseable {
                 try {
                     synchronized (publicationLock) {
                         if (!closed) {
-                            LodDiskCodec.write(fileFor(summary.chunkX(), summary.chunkZ()), summary);
+                            Path file = fileFor(summary.chunkX(), summary.chunkZ());
+                            boolean existed = Files.isRegularFile(file);
+                            LodDiskCodec.write(file, summary);
+                            if (!existed) {
+                                noteWrittenLocked();
+                            }
                             success = true;
                             if (writesUntilPrune.decrementAndGet() <= 0) {
                                 writesUntilPrune.set(PRUNE_INTERVAL_WRITES);
-                                prune();
+                                pruneLocked();
+                            } else if (knownFiles >= 0L
+                                    && (knownFiles > maxFiles || knownBytes > maxBytes)) {
+                                pruneLocked();
                             }
                         }
                     }
@@ -219,7 +256,9 @@ final class LodDiskCache implements AutoCloseable {
                 try {
                     synchronized (publicationLock) {
                         if (!closed) {
-                            Files.deleteIfExists(fileFor(chunkX, chunkZ));
+                            if (Files.deleteIfExists(fileFor(chunkX, chunkZ))) {
+                                noteDeletedLocked();
+                            }
                             success = true;
                         }
                     }
@@ -291,13 +330,15 @@ final class LodDiskCache implements AutoCloseable {
         for (Entry entry : entries) {
             totalBytes += entry.bytes;
         }
-        if (entries.size() <= MAX_FILES && totalBytes <= MAX_BYTES) {
+        knownFiles = entries.size();
+        knownBytes = totalBytes;
+        if (entries.size() <= maxFiles && totalBytes <= maxBytes) {
             return;
         }
         entries.sort(Comparator.comparingLong(Entry::modifiedMillis));
         int count = entries.size();
         for (Entry entry : entries) {
-            if (count <= MAX_FILES && totalBytes <= MAX_BYTES) {
+            if (count <= maxFiles && totalBytes <= maxBytes) {
                 break;
             }
             try {
@@ -307,6 +348,22 @@ final class LodDiskCache implements AutoCloseable {
                 }
             } catch (Throwable ignored) {
             }
+        }
+        knownFiles = count;
+        knownBytes = totalBytes;
+    }
+
+    private void noteWrittenLocked() {
+        if (knownFiles >= 0L) {
+            knownFiles++;
+            knownBytes += LodDiskCodec.FILE_BYTES;
+        }
+    }
+
+    private void noteDeletedLocked() {
+        if (knownFiles > 0L) {
+            knownFiles--;
+            knownBytes = Math.max(0L, knownBytes - LodDiskCodec.FILE_BYTES);
         }
     }
 
@@ -350,7 +407,9 @@ final class LodDiskCache implements AutoCloseable {
                 int chunkX = (int) (key >> 32);
                 int chunkZ = (int) (long) key;
                 try {
-                    Files.deleteIfExists(fileFor(chunkX, chunkZ));
+                    if (Files.deleteIfExists(fileFor(chunkX, chunkZ))) {
+                        noteDeletedLocked();
+                    }
                     pendingInvalidationKeys.remove(key);
                 } catch (Throwable ignored) {
                 }

@@ -77,8 +77,9 @@ final class LodMesherTest {
         assertEquals(worldMinY, low.baseY());
         assertTrue(hasVertexAt(high, 64.0f, worldMinY),
                 "tile-edge skirt must reach worldMinY at the exact shared tile plane");
-        assertTrue(hasVertexAt(high, 32.0f, worldMinY),
-                "near-owned boundary skirt must reach worldMinY at the exact ownership plane");
+        assertFalse(hasVertexAt(high, 32.0f, worldMinY, 32.0f),
+                "near-owned boundary must not emit a full-depth skirt that occludes near terrain");
+        assertFalse(hasVertexAt(high, 32.0f, worldMinY, 48.0f));
         assertTrue(hasVertexAt(low, 64.0f, worldMinY),
                 "adjacent tile skirt must reach worldMinY at the exact shared tile plane");
         assertFalse(hasVertexInsetAtX(high, 64.0f));
@@ -86,6 +87,94 @@ final class LodMesherTest {
         assertFalse(hasVertexInsetAtX(low, 64.0f));
         assertEquals(worldMinY, minWorldY(high), 1.0e-5f);
         assertEquals(worldMinY, minWorldY(low), 1.0e-5f);
+    }
+
+    @Test
+    void adjacentTilesEmitExactlyOneSharedCliffWithoutBaseSkirt() {
+        int worldMinY = -64;
+        LodChunkSummary[] aSummaries = summaries(64, 0);
+        LodChunkSummary[] bSummaries = summaries(96, 0);
+        LodMesher.LodTileMesh a = LodMesher.build(
+                new LodTileKey(0, 0), 8, aSummaries, null,
+                0, 0, Integer.MAX_VALUE, worldMinY,
+                new LodMesher.BoundaryContext(halo(64, 96, 64, 64, 64), 8, 8, 8, 8));
+        LodMesher.LodTileMesh b = LodMesher.build(
+                new LodTileKey(1, 0), 8, bSummaries, null,
+                0, 0, Integer.MAX_VALUE, worldMinY,
+                new LodMesher.BoundaryContext(halo(96, 96, 64, 96, 96), 8, 8, 8, 8));
+
+        assertFalse(hasVertexAtPlaneXBelowY(a, 64.0f, 64.0f),
+                "the lower tile must not emit an opposing shared-edge wall");
+        assertTrue(hasVertexAt(a, 64.0f, worldMinY) == false,
+                "shared tile edge is not an outer boundary and must not skirt to worldMinY");
+        assertTrue(hasVertexAt(b, 64.0f, worldMinY) == false,
+                "the taller tile cliff must stop at the lower neighbour height");
+        assertEquals(2, a.triangleCount(), "equal-height boundaries need no vertical faces");
+        assertEquals(64.0f, minWorldYAtPlaneX(b, 64.0f), 1.0e-4f,
+                "the taller tile emits the single cliff from the neighbour height");
+        assertTrue(countPrims(b, -1.0f, 0.0f) > 0,
+                "the taller tile emits the shared cliff facing the lower tile");
+
+        LodMesher.LodTileMesh equalA = LodMesher.build(
+                new LodTileKey(0, 0), 8, summaries(64, 0), null,
+                0, 0, Integer.MAX_VALUE, worldMinY,
+                new LodMesher.BoundaryContext(halo(64, 64, 64, 64, 64), 8, 8, 8, 8));
+        LodMesher.LodTileMesh equalB = LodMesher.build(
+                new LodTileKey(1, 0), 8, summaries(64, 0), null,
+                0, 0, Integer.MAX_VALUE, worldMinY,
+                new LodMesher.BoundaryContext(halo(64, 64, 64, 64, 64), 8, 8, 8, 8));
+        assertFalse(hasVertexAtPlaneXBelowY(equalA, 64.0f, 64.0f));
+        assertFalse(hasVertexAtPlaneXBelowY(equalB, 64.0f, 64.0f));
+        assertEquals(2, equalA.triangleCount());
+        assertEquals(2, equalB.triangleCount());
+    }
+
+    @Test
+    void differingStrideSharedCliffFollowsNeighbourSegments() {
+        int worldMinY = -64;
+        LodMesher.LodTileMesh mesh = LodMesher.build(
+                new LodTileKey(0, 0), 8, summaries(64, 0), null,
+                0, 0, Integer.MAX_VALUE, worldMinY,
+                new LodMesher.BoundaryContext(halo(64, 32, 64, 64, 64), 2, 8, 8, 8));
+
+        assertFalse(hasVertexAt(mesh, 64.0f, worldMinY),
+                "neighbour-height cliff must not extend to worldMinY");
+        assertEquals(32.0f, minWorldYAtPlaneX(mesh, 64.0f), 1.0e-4f);
+        assertEquals(64, countPrims(mesh, 1.0f, 0.0f));
+    }
+
+    @Test
+    void waterAboveFloorEmitsWaterSurfaceAndSolidSeabed() {
+        int worldMinY = -64;
+        LodChunkSummary[] tile = waterSummaries(32, 48);
+        LodMesher.LodTileMesh mesh = LodMesher.build(
+                new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, worldMinY);
+
+        assertFalse(mesh.isEmpty());
+        assertEquals(2, countHorizontalPrimsByWater(mesh, true),
+                "merged water surface at the water height");
+        assertEquals(2, countHorizontalPrimsByWater(mesh, false),
+                "merged solid seabed at the floor height");
+        assertTrue(mesh.solidTriangleCount() > 0);
+        assertTrue(mesh.triangleCount() - mesh.solidTriangleCount() > 0);
+        assertTrue(hasVertexAt(mesh, 0.0f, 48.0f));
+        assertTrue(hasVertexAt(mesh, 0.0f, 32.0f));
+        assertEquals(48.0f - worldMinY, maxPosition(mesh, 1), 1.0e-5f);
+        assertEquals(0.0f, minPosition(mesh, 1), 1.0e-5f);
+
+        int solidHorizontalPrims = 0;
+        for (int prim = 0; prim < mesh.primWords().length; prim += 8) {
+            float ny = Float.intBitsToFloat(mesh.primWords()[prim + 1]);
+            int flags = mesh.primWords()[prim + 7] & LodChunkSummary.FLAG_WATER;
+            if (Math.abs(ny - 1.0f) < 1.0e-5f && flags == 0) {
+                solidHorizontalPrims++;
+                assertEquals(0xFF / 255.0f, Float.intBitsToFloat(mesh.primWords()[prim + 4]), 1.0e-5f);
+                assertEquals(0x88 / 255.0f, Float.intBitsToFloat(mesh.primWords()[prim + 5]), 1.0e-5f);
+                assertEquals(0x22 / 255.0f, Float.intBitsToFloat(mesh.primWords()[prim + 6]), 1.0e-5f);
+                assertEquals(1.0f, Float.intBitsToFloat(mesh.primWords()[prim + 3]), 1.0e-5f);
+            }
+        }
+        assertTrue(solidHorizontalPrims > 0);
     }
 
     @Test
@@ -178,6 +267,50 @@ final class LodMesherTest {
         return builder.build();
     }
 
+    private static LodChunkSummary[] waterSummaries(int surfaceY, int waterY) {
+        LodChunkSummary[] result = new LodChunkSummary[16];
+        for (int localZ = 0; localZ < 4; localZ++) {
+            for (int localX = 0; localX < 4; localX++) {
+                LodChunkSummary.Builder builder = new LodChunkSummary.Builder(localX, localZ);
+                for (int column = 0; column < LodChunkSummary.COLUMNS; column++) {
+                    builder.setSurfaceYQ(column, LodChunkSummary.quantizeHeight(surfaceY));
+                    builder.setWaterYQ(column, LodChunkSummary.quantizeHeight(waterY));
+                    builder.setMaterial(column, 0x3366CC, 0.6f, 0.0f, LodChunkSummary.FLAG_WATER);
+                    builder.setSeabedMaterial(column, 0x00FF8822, 1.0f);
+                }
+                result[localZ * 4 + localX] = builder.build();
+            }
+        }
+        return result;
+    }
+
+    private static LodChunkSummary[] halo(int centerY, int posXY, int negXY,
+                                          int posZY, int negZY) {
+        LodChunkSummary[] halo = new LodChunkSummary[36];
+        for (int hz = 0; hz < 6; hz++) {
+            for (int hx = 0; hx < 6; hx++) {
+                int lx = hx - 1;
+                int lz = hz - 1;
+                int height = centerY;
+                if (lx == 4) {
+                    height = posXY;
+                } else if (lx == -1) {
+                    height = negXY;
+                }
+                if (lz == 4) {
+                    height = posZY;
+                } else if (lz == -1) {
+                    height = negZY;
+                }
+                if ((lx == -1 || lx == 4) && (lz == -1 || lz == 4)) {
+                    height = centerY;
+                }
+                halo[hz * 6 + hx] = summary(lx, lz, height, 0);
+            }
+        }
+        return halo;
+    }
+
     private static int countPrims(LodMesher.LodTileMesh mesh, float x, float y) {
         int count = 0;
         for (int prim = 0; prim < mesh.primWords().length; prim += 8) {
@@ -209,6 +342,42 @@ final class LodMesherTest {
             }
         }
         return count;
+    }
+
+    private static int countHorizontalPrimsByWater(LodMesher.LodTileMesh mesh, boolean water) {
+        int count = 0;
+        for (int prim = 0; prim < mesh.primWords().length; prim += 8) {
+            float ny = Float.intBitsToFloat(mesh.primWords()[prim + 1]);
+            boolean isWater = (mesh.primWords()[prim + 7] & LodChunkSummary.FLAG_WATER) != 0;
+            if (Math.abs(ny - 1.0f) < 1.0e-5f && isWater == water) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static boolean hasVertexAtPlaneXBelowY(LodMesher.LodTileMesh mesh, float worldX,
+                                                   float belowWorldY) {
+        for (int vertex = 0; vertex < mesh.positions().length; vertex += 3) {
+            float x = mesh.baseX() + mesh.positions()[vertex];
+            float y = mesh.baseY() + mesh.positions()[vertex + 1];
+            if (Math.abs(x - worldX) < 1.0e-5f && y < belowWorldY - 1.0e-5f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static float minWorldYAtPlaneX(LodMesher.LodTileMesh mesh, float worldX) {
+        float min = Float.POSITIVE_INFINITY;
+        for (int vertex = 0; vertex < mesh.positions().length; vertex += 3) {
+            float x = mesh.baseX() + mesh.positions()[vertex];
+            float y = mesh.baseY() + mesh.positions()[vertex + 1];
+            if (Math.abs(x - worldX) < 1.0e-5f) {
+                min = Math.min(min, y);
+            }
+        }
+        return min;
     }
 
     private static float maxPosition(LodMesher.LodTileMesh mesh, int component) {

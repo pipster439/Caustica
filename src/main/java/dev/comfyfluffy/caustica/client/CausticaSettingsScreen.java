@@ -118,6 +118,8 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, 0, 256, null));
         list.addBig(intOption("caustica.options.terrainLod.maxDistanceChunks",
                 CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS, 16, 256, null));
+        list.addBig(qualityOption("caustica.options.terrainLod.quality",
+                CausticaConfig.Rt.Terrain.LOD_QUALITY));
         list.addBig(boolOption("caustica.options.terrainLod.diskCache",
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE));
 

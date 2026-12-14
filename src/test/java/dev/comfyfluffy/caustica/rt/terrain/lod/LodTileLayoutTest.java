@@ -32,6 +32,20 @@ final class LodTileLayoutTest {
     }
 
     @Test
+    void qualityTiersAdjustStrideBands() {
+        int near = 4;
+        assertEquals(4, LodTileLayout.sampleStride(near, near, LodTileLayout.QUALITY_LOW));
+        assertEquals(8, LodTileLayout.sampleStride(near + 64, near, LodTileLayout.QUALITY_LOW));
+        assertEquals(16, LodTileLayout.sampleStride(near + 65, near, LodTileLayout.QUALITY_LOW));
+        assertEquals(2, LodTileLayout.sampleStride(near + 48, near, LodTileLayout.QUALITY_HIGH));
+        assertEquals(4, LodTileLayout.sampleStride(near + 128, near, LodTileLayout.QUALITY_HIGH));
+        assertEquals(8, LodTileLayout.sampleStride(near + 129, near, LodTileLayout.QUALITY_HIGH));
+        assertEquals(2, LodTileLayout.sampleStride(near + 24, near, LodTileLayout.QUALITY_MEDIUM));
+        assertEquals(4, LodTileLayout.sampleStride(near + 64, near, LodTileLayout.QUALITY_MEDIUM));
+        assertEquals(8, LodTileLayout.sampleStride(near + 65, near, LodTileLayout.QUALITY_MEDIUM));
+    }
+
+    @Test
     void sampleCellCountsMatchTheFixedTileSize() {
         assertEquals(32, LodTileLayout.sampleCells(2));
         assertEquals(16, LodTileLayout.sampleCells(4));

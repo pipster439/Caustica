@@ -40,6 +40,24 @@ final class LodChunkSummaryTest {
     }
 
     @Test
+    void seabedMaterialPacksIntoUnusedWordBits() {
+        LodChunkSummary.Builder builder = new LodChunkSummary.Builder(1, 2);
+        builder.setSeabedMaterial(7, 0x00FF8822, 1.0f);
+        builder.setMaterial(7, 0x123456, 0.25f, 0.5f, LodChunkSummary.FLAG_WATER);
+
+        LodChunkSummary summary = builder.build();
+
+        assertTrue(summary.hasSeabedMaterial(7));
+        assertEquals(0x00FF8822, summary.seabedAlbedo(7));
+        assertEquals(255, summary.seabedRoughnessQ(7));
+        assertFalse(summary.hasSeabedMaterial(0));
+        assertEquals(0, summary.seabedAlbedo(0));
+        assertEquals(0, summary.seabedRoughnessQ(0));
+        assertEquals(0x123456, summary.albedo(7));
+        assertEquals(0.25f, summary.roughness(7), 1.0f / 255.0f);
+    }
+
+    @Test
     void heightQuantizationUsesFixedPointAndClampsSentinels() {
         assertEquals(0, LodChunkSummary.quantizeHeight(0.0f));
         assertEquals(17, LodChunkSummary.quantizeHeight(1.0625f));
