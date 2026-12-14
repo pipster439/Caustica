@@ -185,6 +185,8 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 0, 1000, 10000.0f, "%.4f", null));
         list.addBig(floatOption("caustica.options.fog.maxDistance", CausticaConfig.Rt.Weather.FOG_MAX_DISTANCE,
                 32, 2048, 1.0f, "%.0f", "caustica.options.unit.blocks"));
+        list.addBig(boolOption("caustica.options.fog.analyticTail",
+                CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL));
         list.addBig(boolOption("caustica.options.fog.caveDust",
                 CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED));
         list.addBig(floatOption("caustica.options.fog.caveDustDensity",

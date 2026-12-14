@@ -1253,6 +1253,34 @@ public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float 
         }
     }
 
+    // Analytic exponential tail past the marched range: keeps distant terrain fading into the same
+    // surface haze instead of ending fog abruptly at weatherFog.w. Sample count follows fog quality.
+    if (surfaceOn && (push.flags & WORLD_FLAG_FOG_TAIL) != 0u && tMax > fogLimit + 1.0e-3) {
+        float tailLimit = max(fogLimit, 512.0);
+        float tailEnd = min(tMax, fogLimit + tailLimit);
+        float tailLen = tailEnd - fogLimit;
+        int tailSamples = 2 + quality * 2;
+        float tailDt = tailLen / float(tailSamples);
+        for (int j = 0; j < tailSamples; j++) {
+            float t = fogLimit + (float(j) + 0.5) * tailDt;
+            float3 p = ro + rd * t;
+            float surfaceSigma;
+            float caveSigma;
+            weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
+                    surfaceSigma, caveSigma);
+            if (surfaceSigma <= 1.0e-7) {
+                continue;
+            }
+            float stepT = exp(-min(surfaceSigma * tailDt, 60.0));
+            color += transmittance * fogSource * (1.0 - stepT);
+            transmittance *= stepT;
+            if (transmittance < 0.01) {
+                transmittance = 0.0;
+                break;
+            }
+        }
+    }
+
     result.color = min(max(color, float3(0.0)), float3(HALF_MAX));
     result.transmittance = saturate(transmittance);
     return result;

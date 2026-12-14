@@ -77,7 +77,7 @@ public final class CausticaConfig {
             Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS,
             Rt.Weather.SNOW_ENABLED, Rt.Weather.PRECIPITATION_QUALITY,
             Rt.Weather.CAUSTICS_ENABLED, Rt.Weather.CAUSTIC_QUALITY,
-            Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_OCCLUSION,
+            Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA,
@@ -997,6 +997,9 @@ public final class CausticaConfig {
                     clampedFloat("caustica.rt.weather.fogFalloff", "fog.falloff", 0.012f, 0.0f, 0.1f);
             public static final FloatSetting FOG_MAX_DISTANCE =
                     clampedFloat("caustica.rt.weather.fogMaxDistance", "fog.max-distance", 512.0f, 32.0f, 2048.0f);
+            /** Analytic exponential fog tail past {@code fog.max-distance}; tail samples follow fog quality. */
+            public static final BooleanSetting FOG_ANALYTIC_TAIL =
+                    bool("caustica.rt.weather.fogAnalyticTail", "fog.analytic-tail", true);
             /** 0 = Low (4 steps), 1 = Medium (8 steps), 2 = High (12 jittered steps). */
             public static final IntSetting FOG_QUALITY =
                     intChoice("caustica.rt.weather.fogQuality", "fog.quality", 1, List.of(0, 1, 2));
