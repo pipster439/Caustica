@@ -13,3 +13,7 @@ import rain_common;
 // radiance as the path tracer. Bit 31 of pc.flags advertises that the descriptor is a real LUT rather
 // than the scene-image fallback.
 [[vk::binding(4, 0)]] public Sampler2D skyViewLut;
+// Optional: transmittance LUT used to derive the same direct sun/moon illuminance and direction as
+// terrain NEE. Bit 30 of pc.flags advertises that the descriptor is a real LUT rather than the
+// scene-image fallback.
+[[vk::binding(5, 0)]] public Sampler2D transmittanceLut;

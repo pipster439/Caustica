@@ -95,7 +95,7 @@ public float2 previousReflectionNdc(float3 surfacePos, float3 surfaceNormal, flo
 // would otherwise give RR a zero or recursively defined demodulation signal.
 public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
                              float2 currentNdc, float2 size, float primaryConeSpread,
-                             out float3 specAlbedo) {
+                             bool underwater, out float3 specAlbedo) {
     specAlbedo = surface.albedo;
     if (length(surface.normal) < 0.5
             || max(surface.albedo.r, max(surface.albedo.g, surface.albedo.b)) <= 0.001
@@ -113,7 +113,7 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
             offsetSurfaceOrigin(surfacePos, surface.biasNormal, specDir, SURF_BIAS),
             RAY_TMIN, specDir, 10000.0,
             max(length(surface.camRel) * primaryConeSpread, RAY_CONE_MIN_WIDTH),
-            max(primaryConeSpread, RAY_CONE_MIN_SPREAD));
+            max(primaryConeSpread, RAY_CONE_MIN_SPREAD), underwater);
     float3 reflectedHit;
     float3 reflectedMotionPrev;
     if (payload.hitT > 0.0) {
@@ -173,7 +173,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
     // cap for deterministic guide crossings too.
     for (uint crossing = 0u; crossing < worldPush.maxBounces; ++crossing) {
         traceGuide(CULL_PRIMARY, ro, RAY_TMIN, direction, 10000.0,
-                rayConeWidth, rayConeSpread);
+                rayConeWidth, rayConeSpread, medium.current.water);
         if (payload.hitT <= 0.0) {
             setTransmissionGuide((ro + direction * 1.0e6) - worldPush.camOffset,
                     float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0), 1.0,
@@ -276,12 +276,13 @@ float3 previousSkyDirection(float3 dir) {
 }
 
 // Resolve the captured gv_* guide state into the DLSS-RR guide images after Pass A queues continuations.
-public void writeGuides(int2 pix, float3 primaryDir, float2 jndc, float2 size, float primaryConeSpread) {
+public void writeGuides(int2 pix, float3 primaryDir, float2 jndc, float2 size, float primaryConeSpread,
+                        bool underwater) {
     // Reflection remains owned by the foreground interface even when a dielectric replaced the ordinary
     // tuple with the transmitted destination.
     float3 specAlbedo;
     float2 specMotion = resolveSpecularGuides(
-            gv_spec, primaryDir, jndc, size, primaryConeSpread, specAlbedo);
+            gv_spec, primaryDir, jndc, size, primaryConeSpread, underwater, specAlbedo);
 
     // Hardware (non-linear, reversed-Z) depth for DLSS-RR + Frame Generation: project the camera-relative
     // primary hit through the forward view-projection and take ndc z/w — exactly the value a rasterizer

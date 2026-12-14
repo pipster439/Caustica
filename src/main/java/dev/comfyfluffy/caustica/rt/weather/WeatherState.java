@@ -173,7 +173,9 @@ public record WeatherState(
     /**
      * Rain configuration and its two time-varying outputs. {@code intensity} is the effective streak
      * intensity after the realistic-rain switch and snow suppression; {@code wetness} remains valid
-     * when streaks are disabled because the two features toggle independently.
+     * when streaks are disabled because the two features toggle independently. Snow keeps
+     * {@link WeatherState#precipitation()} non-zero for the snow particle pass while forcing
+     * {@code intensity} and {@code wetness} to zero.
      */
     public record Rain(
             boolean realisticRainEnabled,

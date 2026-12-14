@@ -1,5 +1,6 @@
 // Any-hit alpha/tint handling. Radiance rays only invoke this for true alpha cutout. Shadow rays invoke it
-// for cutout, translucent, and water buckets so those materials can pass/tint sunlight without closest-hit.
+// for cutout, translucent, and water buckets so those materials can pass or attenuate sunlight without
+// closest-hit.
 //  * terrain (per-section): InstanceID() indexes the section table → uv buffers, interpolate the atlas
 //    UV, discard below the cutoff (leaves/grass/glass see-through).
 //  * entity (ENTITY_BIT): InstanceID() (low bits) indexes the entity geometry table → interpolate the
@@ -10,7 +11,10 @@
 //
 // Radiance and shadow rays share the exact Payload ABI, as Vulkan requires for every stage reachable by
 // a trace. Shadow traversal uses albedo.rgb as accumulated transmittance and hitT as the nearest-water
-// crossing; radiance cutout paths do not touch either field.
+// crossing; radiance cutout paths do not touch either field. Water absorption is owned by the
+// participating medium's Beer-Lambert extinction in path integration, never by an interface tint
+// here: tinting shadow transmittance as well would double-count water absorption on submerged
+// receivers. The water any-hit therefore records only the nearest crossing distance.
 import world_common;
 import math;
 import bindings;
@@ -22,7 +26,6 @@ static const float ENTITY_ALPHA_CUTOFF = 0.1; // entities: only discard near-ful
 // perfect transmitter either). Additive with the color-derived extinction below, not a floor/clamp — a
 // tinted pane still absorbs its own color on top of this.
 static const float TRANSLUCENT_NEUTRAL_EXTINCTION = 0.15;
-static const float WATER_SHADOW_TINT = 0.5;
 
 // Progressive 8x8 blue-noise-style alpha threshold pattern, with a golden-ratio temporal rotation. This keeps
 // translucent entity hits stochastic, but trades per-pixel white noise for a stable spatial distribution
@@ -91,11 +94,8 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             IgnoreHit();
         }
         if (instanceKind == ENTITY_BIT && shadowRay && materialHeader.model == MATERIAL_WATER) {
-            float3 tint = bt709ToAcesCg(
-                    srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb));
-            packAlbedo(payload, unpackAlbedo(payload)
-                    * lerp(float3(1.0, 1.0, 1.0), tint, WATER_SHADOW_TINT)
-                    * clamp(materialHeader.params.w, 0.0, 1.0));
+            // Record only the nearest water crossing; Beer-Lambert absorption is applied by the
+            // underwater receiver's medium in raygen.
             payload.hitT = payload.hitT < 0.0 ? RayTCurrent() : min(payload.hitT, RayTCurrent());
             IgnoreHit();
         }
@@ -104,9 +104,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
 
     // Far-terrain LOD instances use the same four fixed terrain geometries, but their custom index
     // selects pc.terrainLodAddr instead of the near Section table. Only the water bucket reaches this
-    // shader; mirror near water's shadow contract by tinting transmission and recording the crossing
-    // distance used by the underwater caustic. Decode the LOD table before touching Section so a
-    // LOD_BIT custom index is never interpreted as a section slot.
+    // shader; mirror near water's shadow contract by recording the nearest crossing distance used by
+    // underwater absorption and the chromatic caustic. Decode the LOD table before touching Section so
+    // a LOD_BIT custom index is never interpreted as a section slot.
     if ((InstanceID() & LOD_BIT) != 0u) {
         if (pc.terrainLodAddr == 0) {
             // A stale LOD instance must not dereference address zero; water still transmits.
@@ -117,10 +117,6 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         LodSection lod = ConstPtr<LodSection>(pc.terrainLodAddr)[lodIndex];
         uint lodBucket = GeometryIndex();
         if (lodBucket == BUCKET_WATER) {
-            uint primIndex = PrimitiveIndex() + lod.waterTriBase;
-            LodPrim pr = ConstPtr<LodPrim>(lod.primAddr)[primIndex];
-            float3 tint = bt709ToAcesCg(max(pr.albedo, float3(0.0)));
-            packAlbedo(payload, unpackAlbedo(payload) * lerp(float3(1.0), tint, WATER_SHADOW_TINT));
             payload.hitT = payload.hitT < 0.0 ? RayTCurrent() : min(payload.hitT, RayTCurrent());
         }
         IgnoreHit();
@@ -131,15 +127,13 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     uint bucket = GeometryIndex();
     uint tri = pid + sec.triBase[bucket];
 
-    // Water radiance rays use a closest-hit-only SBT record. Shadow rays run this record: tint sunlight by
-    // the biome water color, then keep walking so submerged terrain is lit by colored transmission.
+    // Water radiance rays use a closest-hit-only SBT record. Shadow rays run this record to record the
+    // nearest water crossing distance, then keep walking so submerged receivers can apply their
+    // medium's Beer-Lambert extinction and chromatic wave-refraction caustic in raygen.
     if (bucket == BUCKET_WATER) {
-        TerrainPrim pr = ConstPtr<TerrainPrim>(sec.primAddr)[tri];
-        float3 tint = bt709ToAcesCg(srgbToLinear(pr.tint.rgb));
-        packAlbedo(payload, unpackAlbedo(payload) * lerp(float3(1.0), tint, WATER_SHADOW_TINT));
         // Record the NEAREST water crossing (any-hit order is arbitrary) in the shadow payload's hitT
         // lane. For an underwater shading point this is the exit point of its sun shadow ray, where
-        // world.rgen evaluates the wave-refraction caustic. visibility() seeds the -1 sentinel.
+        // raygen evaluates the caustic and depth absorption. visibility() seeds the -1 sentinel.
         payload.hitT = payload.hitT < 0.0 ? RayTCurrent() : min(payload.hitT, RayTCurrent());
         IgnoreHit();
     }

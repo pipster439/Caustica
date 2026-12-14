@@ -348,17 +348,20 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 finalAlbedo = albedo * surface.ao;
         float3 finalNormal = n;
         float finalRoughness = surface.roughness;
+        float finalMetalness = surface.metalness;
         float3 finalF0 = surface.f0;
-        if (material == MATERIAL_OPAQUE && !rainProbe) {
+        if (material == MATERIAL_OPAQUE && !rainProbe
+                && (payload.flags & PAYLOAD_UNDERWATER) == 0u) {
             RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
-            if (rainWetnessActive(rain)) {
+            if (rainSurfaceResponseActive(rain)) {
                 float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
                 RainSurface wet = rainApplySurfaceWetness(rain, material, finalAlbedo, finalF0,
-                        finalRoughness, surface.metalness, finalNormal, geometricNormal,
+                        finalRoughness, finalMetalness, finalNormal, geometricNormal,
                         hitPos, rainExposure);
                 finalAlbedo = wet.albedo;
                 finalNormal = wet.normal;
                 finalRoughness = wet.roughness;
+                finalMetalness = wet.metalness;
                 finalF0 = wet.f0;
             }
         }
@@ -377,7 +380,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         payload.f0 = half3(finalF0);
         float emission = material == MATERIAL_OPAQUE ? surface.emission : 0.0;
         float sss = material == MATERIAL_OPAQUE ? surface.sss : 0.0;
-        payloadSetPacked(payload, material, finalRoughness, surface.metalness,
+        payloadSetPacked(payload, material, finalRoughness, finalMetalness,
                 emission, sss, header.params.z, header.params.w,
                 materialEmissionSource(header, emission));
         payloadSetDielectric(payload, material, entering);
@@ -425,15 +428,16 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 finalNormal = n;
         float finalRoughness = roughness;
         float3 finalF0 = f0;
-        if (!water && !rainProbe) {
+        if (!water && !rainProbe && (payload.flags & PAYLOAD_UNDERWATER) == 0u) {
             RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
-            if (rainWetnessActive(rain)) {
+            if (rainSurfaceResponseActive(rain)) {
                 float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
                 RainSurface wet = rainApplySurfaceWetness(rain, MATERIAL_OPAQUE, finalAlbedo, finalF0,
                         finalRoughness, metalness, finalNormal, geometricNormal, hitPos, rainExposure);
                 finalAlbedo = wet.albedo;
                 finalNormal = wet.normal;
                 finalRoughness = wet.roughness;
+                metalness = wet.metalness;
                 finalF0 = wet.f0;
             }
         }
@@ -557,24 +561,27 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     }
     float3 finalNormal = n;
     float finalRoughness = surface.roughness;
+    float finalMetalness = surface.metalness;
     float3 finalF0 = surface.f0;
-    if (material == MATERIAL_OPAQUE && !rainProbe) {
+    if (material == MATERIAL_OPAQUE && !rainProbe
+            && (payload.flags & PAYLOAD_UNDERWATER) == 0u) {
         RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
-        if (rainWetnessActive(rain)) {
+        if (rainSurfaceResponseActive(rain)) {
             float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
             RainSurface wet = rainApplySurfaceWetness(rain, material, finalAlbedo, finalF0,
-                    finalRoughness, surface.metalness, finalNormal, geometricNormal,
+                    finalRoughness, finalMetalness, finalNormal, geometricNormal,
                     hitPos, rainExposure);
             finalAlbedo = wet.albedo;
             finalNormal = wet.normal;
             finalRoughness = wet.roughness;
+            finalMetalness = wet.metalness;
             finalF0 = wet.f0;
         }
     }
     packAlbedo(payload, finalAlbedo);
     packNormal(payload, finalNormal);
     payload.f0 = half3(finalF0);
-    payloadSetPacked(payload, material, finalRoughness, surface.metalness,
+    payloadSetPacked(payload, material, finalRoughness, finalMetalness,
             surface.emission, surface.sss, materialHeader.params.z, materialHeader.params.w,
             materialEmissionSource(materialHeader, surface.emission));
     payloadSetDielectric(payload, material, entering);

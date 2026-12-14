@@ -171,10 +171,11 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         // roulette, and paths guaranteed to end at the bounce cap in separate coherence groups.
         uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
         traceRadianceReordered(bounce == 0 ? CULL_PRIMARY : CULL_SECONDARY, ro, 0.0, rd, 10000.0,
-                               showCelestial, rayConeWidth, rayConeSpread, pathPhaseHint);
+                               showCelestial, rayConeWidth, rayConeSpread, pathPhaseHint,
+                               medium.current.water);
 #else
         traceRadiance(bounce == 0 ? CULL_PRIMARY : CULL_SECONDARY, ro, 0.0, rd, 10000.0,
-                      showCelestial, rayConeWidth, rayConeSpread);
+                      showCelestial, rayConeWidth, rayConeSpread, medium.current.water);
 #endif
 
         bool miss = payload.hitT < 0.0;
@@ -345,7 +346,19 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             float ndl = abs(signedNdl);
             if (hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
                 float3 shadowOrigin = hitPos + (signedNdl >= 0.0 ? n : -n) * SURF_BIAS;
-                float3 vis = visibility(shadowOrigin, lightDir, 10000.0).transmittance;
+                VisibilityResult shadow = visibility(shadowOrigin, lightDir, 10000.0);
+                float3 vis = shadow.transmittance;
+                // Water absorption is owned exclusively by the dielectric medium's Beer-Lambert
+                // extinction; the water any-hit records only the crossing distance. Apply the same
+                // depth attenuation and chromatic caustics to underwater particle receivers as to
+                // underwater opaque surfaces.
+                if (medium.current.water && shadow.waterHitT > 0.0) {
+                    if (waterWaves) {
+                        vis *= waterCaustic(shadowOrigin + lightDir * shadow.waterHitT,
+                                lightDir, shadow.waterHitT);
+                    }
+                    vis *= exp(-medium.current.extinction * shadow.waterHitT);
+                }
                 vis *= weatherCelestialTransmittance(shadowOrigin, lightDir, worldPush);
                 vis *= radianceWeight;
                 if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
@@ -428,17 +441,15 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         if (hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
             VisibilityResult shadow = visibility(p, lightDir, 10000.0);
             float3 vis = shadow.transmittance;
-            // Underwater receiver whose shadow ray crossed a water surface: scale the direct light by
-            // the wave-refraction caustic at the exit point. Focusing scales the incident irradiance,
-            // so it applies to the whole NEE term (diffuse + specular).
-            if (medium.current.water && waterWaves && shadow.waterHitT > 0.0) {
-                vis *= waterCaustic(p + lightDir * shadow.waterHitT, lightDir, shadow.waterHitT);
-            }
-            // Beer-Lambert over the part of the shadow ray still inside the water column. The
-            // surface tint in the any-hit shader carries the biome colour; this carries the depth
-            // attenuation that prevents a shallow sunlit seabed from receiving full top-of-atmosphere
-            // sunlight.
+            // Underwater receiver whose shadow ray crossed the water surface. The water any-hit only
+            // records the nearest crossing distance (waterHitT) and never multiplies a tint into the
+            // shadow transmittance, so this single Beer-Lambert term carries the full per-channel
+            // absorption of the traversed water column. Chromatic caustics focus the refracted light
+            // through the same wave field before attenuation.
             if (medium.current.water && shadow.waterHitT > 0.0) {
+                if (waterWaves) {
+                    vis *= waterCaustic(p + lightDir * shadow.waterHitT, lightDir, shadow.waterHitT);
+                }
                 vis *= exp(-medium.current.extinction * shadow.waterHitT);
             }
             // Cloud shadows belong only to the celestial NEE term. RIS/local emitters are sampled below
@@ -500,13 +511,13 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             if (hasCelestialLight && backNdl > 0.0) {
                 VisibilityResult shadowBack = visibility(hitPos - n * SURF_BIAS, lightDir, 10000.0);
                 float3 visB = shadowBack.transmittance;
-                // Same caustic as the front-face NEE — underwater kelp/seagrass transmission should
-                // flicker with the same light bands as the floor around it.
-                if (medium.current.water && waterWaves && shadowBack.waterHitT > 0.0) {
-                    visB *= waterCaustic(hitPos + lightDir * shadowBack.waterHitT,
-                                         lightDir, shadowBack.waterHitT);
-                }
+                // Same single-source Beer-Lambert absorption and chromatic caustic as the front-face
+                // NEE so underwater kelp/seagrass transmission flickers with the same light bands.
                 if (medium.current.water && shadowBack.waterHitT > 0.0) {
+                    if (waterWaves) {
+                        visB *= waterCaustic(hitPos + lightDir * shadowBack.waterHitT,
+                                lightDir, shadowBack.waterHitT);
+                    }
                     visB *= exp(-medium.current.extinction * shadowBack.waterHitT);
                 }
                 visB *= weatherCelestialTransmittance(hitPos - n * SURF_BIAS, lightDir, worldPush);

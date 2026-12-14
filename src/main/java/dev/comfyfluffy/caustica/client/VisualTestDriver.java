@@ -103,6 +103,7 @@ public final class VisualTestDriver {
             case "terrain-lod" -> buildTerrainLod(client);
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
+            case "snow" -> buildSnow(client);
             case "accept" -> {
                 buildAcceptCave(client);
                 buildAcceptForest(client);
@@ -125,6 +126,7 @@ public final class VisualTestDriver {
     }
 
     private static void prepareOverworld(Minecraft client, String time) {
+        command(client, "execute in minecraft:overworld run tp @s 0.5 120.0 0.5 0 0");
         command(client, "gamemode creative");
         command(client, "gamerule advance_time false");
         command(client, "time set " + time);
@@ -146,6 +148,10 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
             CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(1);
             CausticaConfig.Rt.Weather.GODRAY_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.SNOW_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1);
             CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
             CausticaConfig.Rt.Sky.SUN_SIZE.set(2.5f);
             CausticaConfig.Rt.Sky.SUN_QUALITY.set(1);
@@ -537,6 +543,24 @@ public final class VisualTestDriver {
             logState(client, "underwater-midnight");
             capture(client, "underwater-midnight");
         });
+        command(client, "time set noon");
+        step(client, 120, () -> {
+        });
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(2);
+        });
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "underwater-noon-caustics-high");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "underwater-noon-caustics-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1);
+        });
     }
 
     private static void buildTerrainLod(Minecraft client) {
@@ -582,6 +606,53 @@ public final class VisualTestDriver {
         step(client, 120, () -> {
         });
         captureWithDebug(client, "lod-off-after");
+    }
+
+    private static void buildSnow(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fillbiome -8 100 -8 8 140 8 minecraft:snowy_plains");
+        command(client, "fill -16 119 -16 16 119 16 stone");
+        command(client, "fill -16 120 14 16 128 14 stone");
+        command(client, "fill -15 120 15 15 127 15 air");
+        command(client, "setblock 0 126 10 minecraft:glowstone");
+        command(client, "tp @s 0.5 120.0 0.5 0 5");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.SNOW_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.set(1);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 200, () -> {
+        });
+        captureWithDebug(client, "snow-outdoor");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.set(0));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "snow-outdoor-precip-low");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.set(2));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "snow-outdoor-precip-high");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.set(1));
+        command(client, "tp @s 0.5 122.0 10.5 180 0");
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "snow-sheltered");
+        command(client, "tp @s 0.5 120.0 0.5 0 5");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.SNOW_ENABLED.set(false));
+        step(client, 50, () -> {
+        });
+        captureWithDebug(client, "snow-outdoor-disabled");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.SNOW_ENABLED.set(true));
+        command(client, "fillbiome -8 100 -8 8 140 8 minecraft:plains");
     }
 
     private static void buildRain(Minecraft client) {
@@ -783,12 +854,16 @@ public final class VisualTestDriver {
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} sunSize={} sunQuality={} sunCorona={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} snowEnabled={} precipQuality={} causticsEnabled={} causticQuality={} fogEnabled={} fogDensity={} fogQuality={} fogOcclusion={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} sunSize={} sunQuality={} sunCorona={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
                 CausticaConfig.Rt.Weather.RAIN_WETNESS.get(),
                 CausticaConfig.Rt.Weather.MANUAL_RAIN.get(),
+                CausticaConfig.Rt.Weather.SNOW_ENABLED.get(),
+                CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.get(),
+                CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.get(),
+                CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.get(),
                 CausticaConfig.Rt.Weather.FOG_ENABLED.get(),
                 CausticaConfig.Rt.Weather.FOG_DENSITY.get(),
                 CausticaConfig.Rt.Weather.FOG_QUALITY.get(),

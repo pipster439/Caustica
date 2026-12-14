@@ -34,12 +34,13 @@ import java.nio.LongBuffer;
 import static dev.comfyfluffy.caustica.rt.RtContext.check;
 
 /**
- * Post-reconstruction rain streaks and splash rings.
+ * Post-reconstruction rain streaks, splash rings, and snow particles.
  *
  * <p>The pass runs at display resolution after DLSS-RR and before bloom/exposure. It samples the
  * denoised scene with normalized display UVs, remaps the same UV to the render-resolution depth and
- * normal guides, and writes {@code scene + pre-exposed rain radiance}. Rain never enters the TLAS:
- * streak positions and splash rings are procedural functions of world position and frame time.
+ * normal guides, and writes {@code scene + pre-exposed precipitation radiance}. Rain and snow never
+ * enter the TLAS: streak positions, flakes, and splash rings are procedural functions of world
+ * position and frame time.
  *
  * <p>The output is a single-buffered display-sized RGBA16F storage image. The caller must bind this
  * frame's images and record the dispatch before reading {@link #outputImage()} downstream. The
@@ -55,10 +56,13 @@ public final class RtRainPipeline {
     private static final int DEPTH_BINDING = 2;
     private static final int NORMAL_BINDING = 3;
     private static final int SKY_VIEW_BINDING = 4;
-    private static final int BINDING_COUNT = 5;
+    private static final int TRANSMITTANCE_BINDING = 5;
+    private static final int BINDING_COUNT = 6;
     private static final int GROUP_SIZE = 8;
     /** Matches {@code RAIN_FLAG_SKY_LUT} in shaders/pipelines/rain/main.comp.slang. */
     private static final int FLAG_SKY_LUT = 1 << 31;
+    /** Matches {@code RAIN_FLAG_TRANSMITTANCE_LUT} in shaders/pipelines/rain/main.comp.slang. */
+    private static final int FLAG_TRANSMITTANCE_LUT = 1 << 30;
 
     private final RtContext ctx;
     private final long descriptorSetLayout;
@@ -74,9 +78,11 @@ public final class RtRainPipeline {
     private long boundDepthView;
     private long boundNormalView;
     private long boundSkyView;
+    private long boundTransmittanceView;
     private long boundSampler;
     private long heightmapAddress;
     private boolean boundSkyLut;
+    private boolean boundTransmittanceLut;
     private boolean destroyed;
 
     private RtRainPipeline(RtContext ctx, long descriptorSetLayout, long descriptorPool,
@@ -214,7 +220,7 @@ public final class RtRainPipeline {
 
     /**
      * Bind the post-RR scene, render-resolution depth/normal guides, and a shared sampler. The scene
-     * image also serves as the sky fallback, so the rain pass does not require the sky-view LUT.
+     * image also serves as the fallback for unbound LUTs, so the pass does not require them.
      *
      * <p>Binding is idempotent for an unchanged image set. A real change first drains the device
      * because this single descriptor set may still be referenced by an in-flight frame; callers must
@@ -222,7 +228,7 @@ public final class RtRainPipeline {
      * distinguish a new resource from a recycled one.
      */
     public void setImages(long sceneView, long depthView, long normalView, long sampler) {
-        setImages(sceneView, depthView, normalView, sampler, 0L);
+        setImages(sceneView, depthView, normalView, sampler, 0L, 0L);
     }
 
     /**
@@ -231,18 +237,31 @@ public final class RtRainPipeline {
      */
     public void setImages(long sceneView, long depthView, long normalView, long sampler,
                           long skyView) {
+        setImages(sceneView, depthView, normalView, sampler, skyView, 0L);
+    }
+
+    /**
+     * Bind optional sky-view and transmittance LUTs. Passing zero for either selects the
+     * scene-image fallback and clears that LUT's flag in the dispatch push constants.
+     */
+    public void setImages(long sceneView, long depthView, long normalView, long sampler,
+                          long skyView, long transmittanceView) {
         if (output == null) {
             throw new IllegalStateException("ensureResources must allocate the rain output first");
         }
         long skyBindingView = skyView != 0L ? skyView : sceneView;
+        long transmittanceBindingView = transmittanceView != 0L ? transmittanceView : sceneView;
         boolean skyLut = skyView != 0L;
+        boolean transmittanceLut = transmittanceView != 0L;
         if (boundOutputView == output.view
                 && boundSceneView == sceneView
                 && boundDepthView == depthView
                 && boundNormalView == normalView
                 && boundSkyView == skyBindingView
+                && boundTransmittanceView == transmittanceBindingView
                 && boundSampler == sampler
-                && boundSkyLut == skyLut) {
+                && boundSkyLut == skyLut
+                && boundTransmittanceLut == transmittanceLut) {
             return;
         }
         // The descriptor set is single-buffered and is rewritten from the render thread while
@@ -261,8 +280,10 @@ public final class RtRainPipeline {
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
                     .pImageInfo(VkDescriptorImageInfo.create(images.address(OUTPUT_BINDING), 1));
 
-            long[] views = {sceneView, depthView, normalView, skyBindingView};
-            int[] bindings = {SCENE_BINDING, DEPTH_BINDING, NORMAL_BINDING, SKY_VIEW_BINDING};
+            long[] views = {sceneView, depthView, normalView, skyBindingView,
+                    transmittanceBindingView};
+            int[] bindings = {SCENE_BINDING, DEPTH_BINDING, NORMAL_BINDING, SKY_VIEW_BINDING,
+                    TRANSMITTANCE_BINDING};
             for (int index = 0; index < views.length; index++) {
                 int binding = bindings[index];
                 images.get(binding).imageView(views[index]).sampler(sampler)
@@ -279,8 +300,10 @@ public final class RtRainPipeline {
         boundDepthView = depthView;
         boundNormalView = normalView;
         boundSkyView = skyBindingView;
+        boundTransmittanceView = transmittanceBindingView;
         boundSampler = sampler;
         boundSkyLut = skyLut;
+        boundTransmittanceLut = transmittanceLut;
     }
 
     /** Bind the current frame's column-height table by its device address. */
@@ -305,7 +328,8 @@ public final class RtRainPipeline {
 
     /**
      * Record the rain composite from a prebuilt push record. Bit 31 of {@code flags} is owned by this
-     * pass and is set exactly when a real sky-view LUT was bound.
+     * pass and is set exactly when a real sky-view LUT was bound; bit 30 is set exactly when a real
+     * transmittance LUT was bound.
      */
     public void dispatch(VkCommandBuffer cmd, RainPushData push) {
         if (output == null) {
@@ -327,6 +351,8 @@ public final class RtRainPipeline {
                     + push.renderWidth() + "x" + push.renderHeight());
         }
         int flags = boundSkyLut ? push.flags() | FLAG_SKY_LUT : push.flags() & ~FLAG_SKY_LUT;
+        flags = boundTransmittanceLut ? flags | FLAG_TRANSMITTANCE_LUT
+                : flags & ~FLAG_TRANSMITTANCE_LUT;
         RainPushData effective = new RainPushData(push.worldPushAddr(), push.dynamicLightAddr(),
                 push.lightBufAddr(), push.lightGridCellAddr(), push.lightGridSpanAddr(),
                 push.lightLocalAliasAddr(),
@@ -388,8 +414,10 @@ public final class RtRainPipeline {
         boundDepthView = 0L;
         boundNormalView = 0L;
         boundSkyView = 0L;
+        boundTransmittanceView = 0L;
         boundSampler = 0L;
         boundSkyLut = false;
+        boundTransmittanceLut = false;
     }
 
     private static long loadModule(VkDevice vk, MemoryStack stack) {

@@ -75,7 +75,8 @@ public struct WorldPush {
     // x noon south tilt (rad), y sun angular radius (rad), z moon angular radius (rad),
     // w moon earthshine fraction.
     public float4   skyLook1;
-    // x sky mode (0 earth, 1 nether, 2 end), y reserved, z viewer altitude (km), w moon phase index (0 full .. 4 new).
+    // x sky mode (0 earth, 1 nether, 2 end), y precipitation particle quality 0..2 (Low/Medium/High;
+    // see weatherPrecipitationQuality), z viewer altitude (km), w moon phase index (0 full .. 4 new).
     public float4   skyLook2;
     public float4   skyLook3;         // x ground albedo, y horizon soften, z sun corona quality 0..2, w sun corona strength
     // xyz = previous frame's sun/moon/star angles (rad), w reserved. Rendering uses the current
@@ -88,7 +89,7 @@ public struct WorldPush {
     // rebase only changes the shared origin, not the layer geometry.
     public float4   weatherClouds;    // x coverage 0..1, y density 0..1, z base relative camera blocks, w thickness blocks
     public float4   weatherFog;       // x density at base 1/block, y base relative camera blocks, z falloff 1/block, w max distance blocks
-    public float4   weatherMotion;    // x wind x blocks/s, y wind z blocks/s, z animation seconds, w precipitation 0..1
+    public float4   weatherMotion;    // x wind x blocks/s, y wind z blocks/s, z animation seconds, w precipitation 0..1 (non-zero for snow)
     public float4   weatherLight;     // x global sun transmittance 0..1, y thunder 0..1, z snow 0..1, w detail scale
     public float4   weatherAnchor;    // x camera world X mod 4096, y world Z mod 4096, z cloud steps, w light steps
     public float4   weatherHighClouds; // x coverage 0..1, y density 0..1, z base relative camera blocks, w thickness blocks
@@ -122,7 +123,9 @@ public struct WorldPush {
     // x fog quality 0..2 (Low/Medium/High), y shelter occlusion strength 0..1, z cave dust density
     // per block (0 disables the sheltered dust layer), w cloud quality 0..2 (Low/Medium/High).
     public float4   weatherFogExtra;
-    // x god-ray enable 0/1, y quality 0..2 (Low/Medium/High), z strength multiplier, w reserved.
+    // x god-ray enable 0/1, y quality 0..2 (Low/Medium/High), z strength multiplier,
+    // w caustic control: 0 disables wave-refraction caustics, otherwise 1 + quality (0..2;
+    // see weatherCausticQuality).
     public float4   weatherGodRays;
     // 256x256 MOTION_BLOCKING_NO_LEAVES column grid in rebased space (same grid as the rain
     // heightmap); 0 means unavailable and the weather march treats every column as open sky.
@@ -151,6 +154,23 @@ public float weatherSnowAmount(WorldPush push) {
         return 0.0;
     }
     return saturate(push.weatherLight.z);
+}
+
+// weatherGodRays.w: caustic control. 0 disables wave-refraction caustics; otherwise
+// floor(w + 0.5) - 1 is the quality tier 0..2 (Low/Medium/High). Returns -1 when disabled.
+public int weatherCausticQuality(WorldPush push) {
+    int packed = int(push.weatherGodRays.w + 0.5);
+    return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
+}
+
+// skyLook2.y: precipitation particle quality 0..2 (Low/Medium/High).
+public int weatherPrecipitationQuality(WorldPush push) {
+    return clamp(int(push.skyLook2.y + 0.5), 0, 2);
+}
+
+// Snow particle rendering and upward-surface accumulation follow the snow flag and amount.
+public float weatherSnowRenderAmount(WorldPush push) {
+    return weatherSnowAmount(push);
 }
 
 public float weatherStormAmount(WorldPush push) {
@@ -263,6 +283,9 @@ public static const uint PAYLOAD_EMITTER_IN_LIST = 128u;
 // Set by the far-LOD hit path. Far tiles deliberately skip local light-grid RIS, dynamic-light NEE,
 // and SSS; celestial NEE, sky fill, and weather remain so the tile still sits in the same atmosphere.
 public static const uint PAYLOAD_FAR_LOD = 256u;
+// Input-only annotation set by raygen when the traced segment starts inside water so closest-hit
+// skips rain wetness and snow accumulation on submerged receivers.
+public static const uint PAYLOAD_UNDERWATER = 1u << 11u;
 // Set by world.rchit on any dielectric hit (water or glass/ice): true when the incoming ray travels
 // against the prim's outward face normal (entering the volume), false when it exits. Derived from face
 // orientation rather than toggled, so a stray or missing face cannot corrupt the medium for the rest of

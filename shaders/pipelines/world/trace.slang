@@ -67,6 +67,11 @@ public float rainSkyExposureFromPosition(float3 rebasedPosition) {
     }
     VisibilityResult sky = visibility(rebasedPosition + float3(0.0, RAIN_EXPOSURE_BIAS, 0.0),
             float3(0.0, 1.0, 0.0), RAIN_EXPOSURE_MAX_DISTANCE);
+    // An upward probe that crosses a water surface means the receiver is submerged; neither rain
+    // wetness nor snow accumulation applies under water.
+    if (sky.waterHitT > 0.0) {
+        return 0.0;
+    }
     float visibility = clamp(dot(sky.transmittance, float3(1.0 / 3.0)), 0.0, 1.0);
     return clamp(lerp(1.0, visibility, clamp(rain.occlusion.w, 0.0, 1.0)), 0.0, 1.0);
 }
@@ -102,7 +107,7 @@ float rainSkyExposureFromGuideDepth() {
     return rainTraceExposureCache;
 }
 
-public Payload makeRadiancePayload(uint flags, uint rayCone) {
+public Payload makeRadiancePayload(uint flags, uint rayCone, bool underwater) {
     Payload p;
     // Zeroes the packed albedo/normal words directly: both the hit and the miss view read zero out of
     // them (half 0 and float 0 are the same bit pattern), so this is neutral for either case.
@@ -113,7 +118,7 @@ public Payload makeRadiancePayload(uint flags, uint rayCone) {
     p.motionPrev = half3(0.0h, 0.0h, 0.0h);
     float rainExposure = rainSkyExposureFromGuideDepth();
     p.f0 = half3(half(rainExposure), 0.0h, 0.0h);
-    p.flags = flags | PAYLOAD_RAIN_EXPOSURE;
+    p.flags = flags | PAYLOAD_RAIN_EXPOSURE | (underwater ? PAYLOAD_UNDERWATER : 0u);
     p.roughMetal = 0u;
     p.emissionSss = 0u;
     p.iorTransmission = 0u;
@@ -124,9 +129,10 @@ public Payload makeRadiancePayload(uint flags, uint rayCone) {
 // Ordinary radiance trace for latency-sensitive, coherent work such as Pass A. It invokes hit/miss
 // shaders directly and therefore requires no invocation-reorder capability.
 public void traceRadiance(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
-                    bool showCelestial, float rayConeWidth, float rayConeSpread) {
+                    bool showCelestial, float rayConeWidth, float rayConeSpread,
+                    bool underwater) {
     payload = makeRadiancePayload(showCelestial ? PAYLOAD_SHOW_CELESTIAL : 0u,
-            packHalf2(float2(rayConeWidth, rayConeSpread)));
+            packHalf2(float2(rayConeWidth, rayConeSpread)), underwater);
     TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask,
             SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
             makeRay(ro, tmin, rd, tmax), payload);
@@ -137,8 +143,9 @@ public void traceRadiance(uint cullMask, float3 ro, float tmin, float3 rd, float
 // adds latency. The dedicated miss record also avoids the atmosphere march: guides need hit-vs-miss,
 // not sky radiance.
 public void traceGuide(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
-                float rayConeWidth, float rayConeSpread) {
-    payload = makeRadiancePayload(0u, packHalf2(float2(rayConeWidth, rayConeSpread)));
+                float rayConeWidth, float rayConeSpread, bool underwater) {
+    payload = makeRadiancePayload(0u, packHalf2(float2(rayConeWidth, rayConeSpread)),
+            underwater);
     TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask, SBT_RADIANCE, SBT_STRIDE_BUCKET,
             MISS_GUIDE, makeRay(ro, tmin, rd, tmax), payload);
 }
@@ -148,7 +155,9 @@ public Payload makeShadowPayload() {
     shadowPayload.surface0 = 0u;
     shadowPayload.surface1 = 0u;
     shadowPayload.surface2 = 0u;
-    // The albedo view is this ray's accumulated transmittance; the any-hits multiply into it.
+    // The albedo view is this ray's accumulated transmittance; cutout/translucent any-hits multiply into
+    // it. Water any-hits record only the nearest crossing distance in hitT and leave transmittance
+    // untouched because the underwater receiver's medium owns Beer-Lambert absorption.
     packAlbedo(shadowPayload, float3(1.0, 1.0, 1.0));
     shadowPayload.hitT = -1.0; // water-crossing sentinel, filled by the water any-hit
     shadowPayload.motionPrev = half3(0.0h, 0.0h, 0.0h);
@@ -172,9 +181,10 @@ public VisibilityResult visibility(float3 origin, float3 dir, float tmax, uint c
     // path uses only the albedo view as accumulated transmittance and hitT as the nearest-water crossing.
     Payload shadowPayload = makeShadowPayload();
     // Shadow SBT records run any-hit only for cutout/translucent/water. Cutout alpha-tests; translucent
-    // and water tint that transmittance and pass through. Solid blocks terminate traversal. There is no
-    // closest shader worth executing. The lightweight guide miss clears the flags sentinel so this path
-    // needs only ordinary TraceRay and no invocation-reorder capability.
+    // tints transmittance; water records its nearest crossing in hitT (absorption is applied by the
+    // submerged receiver's medium). Solid blocks terminate traversal. There is no closest shader worth
+    // executing. The lightweight guide miss clears the flags sentinel so this path needs only ordinary
+    // TraceRay and no invocation-reorder capability.
     TraceRay(topLevelAS,
             RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
             cullMask, SBT_SHADOW, SBT_STRIDE_BUCKET, MISS_GUIDE,

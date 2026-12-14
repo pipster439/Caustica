@@ -28,10 +28,11 @@ import rain;
 // the raw material in the payload; this stage applies the wet response exactly once after it knows the
 // hit position and can cast the upward sky-visibility ray.
 void tracePrimaryRadiance(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
-                          bool showCelestial, float rayConeWidth, float rayConeSpread) {
+                          bool showCelestial, float rayConeWidth, float rayConeSpread,
+                          bool underwater) {
     rainBeginPrimaryExposure();
     payload = makeRadiancePayload(showCelestial ? PAYLOAD_SHOW_CELESTIAL : 0u,
-            packHalf2(float2(rayConeWidth, rayConeSpread)));
+            packHalf2(float2(rayConeWidth, rayConeSpread)), underwater);
     payload.flags |= PAYLOAD_RAIN_PROBE;
     TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask,
             SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
@@ -59,7 +60,8 @@ public PathSegment tracePrimary(PathSegment seg,
                                                rayConeWidth, rayConeSpread, seed, bounce,
                                                showCelestial);
         tracePrimaryRadiance(CULL_PRIMARY, ro, 0.0, rd, 10000.0,
-                             showCelestial, rayConeWidth, rayConeSpread);
+                             showCelestial, rayConeWidth, rayConeSpread,
+                             medium.current.water);
 
         if (payload.hitT < 0.0) {
             if (bounce == 0) {
@@ -99,16 +101,19 @@ public PathSegment tracePrimary(PathSegment seg,
             rainSurface.albedo = hitAlbedo;
             rainSurface.f0 = hitF0;
             rainSurface.roughness = rough;
+            rainSurface.metalness = metal;
             rainSurface.normal = n;
             rainSurface.previousNormal = n;
             rainSurface.wetness = 0.0;
             rainSurface.puddle = 0.0;
-            if (material == MATERIAL_OPAQUE && rainWetnessActive(primaryRain)) {
+            rainSurface.snow = 0.0;
+            if (material == MATERIAL_OPAQUE && !medium.current.water
+                    && rainSurfaceResponseActive(primaryRain)) {
                 rainSurface = rainApplySurfaceWetness(primaryRain, material, hitAlbedo, hitF0, rough,
                         metal, n, geometricNormal, hitPos, primarySkyExposure);
             }
             float3 diffAlb = material == MATERIAL_PARTICLE
-                    ? rainSurface.albedo : rainSurface.albedo * (1.0 - metal);
+                    ? rainSurface.albedo : rainSurface.albedo * (1.0 - rainSurface.metalness);
             if (bounce == 0) {
                 gv_normal = rainSurface.normal;
                 gv_hitCamRel = hitPos - worldPush.camOffset;
@@ -291,5 +296,5 @@ void main() {
             current, queue, splitRecord, nextRecord);
     queue[pixelIndex] = packPathSegment(terminal, nextRecord);
 
-    writeGuides(pix, dir, jndc, size, rayConeSpread);
+    writeGuides(pix, dir, jndc, size, rayConeSpread, cameraMedium.current.water);
 }

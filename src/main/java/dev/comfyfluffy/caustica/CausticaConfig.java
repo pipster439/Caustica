@@ -75,6 +75,8 @@ public final class CausticaConfig {
             Rt.Reflex.ENABLED, Rt.Exposure.MODE, Rt.Tonemap.GAMMA, Rt.FrameStats.ENABLED,
             Rt.Screenshots.EXR_ENABLED, Rt.Hdr.ENABLED, Rt.Weather.MODE,
             Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS,
+            Rt.Weather.SNOW_ENABLED, Rt.Weather.PRECIPITATION_QUALITY,
+            Rt.Weather.CAUSTICS_ENABLED, Rt.Weather.CAUSTIC_QUALITY,
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_OCCLUSION,
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
@@ -924,6 +926,18 @@ public final class CausticaConfig {
             public static final FloatSetting PUDDLE_RIPPLE_STRENGTH =
                     clampedFloat("caustica.rt.weather.puddleRippleStrength",
                             "weather.puddle-ripple-strength", 0.5f, 0.0f, 1.0f);
+            public static final BooleanSetting SNOW_ENABLED =
+                    bool("caustica.rt.weather.snowEnabled", "weather.snow.enabled", true);
+            /** 0 = Low, 1 = Medium, 2 = High: precipitation particle density, detail, and glint samples. */
+            public static final IntSetting PRECIPITATION_QUALITY =
+                    intChoice("caustica.rt.weather.precipitationQuality",
+                            "weather.precipitation.quality", 1, List.of(0, 1, 2));
+            public static final BooleanSetting CAUSTICS_ENABLED =
+                    bool("caustica.rt.weather.causticsEnabled", "weather.caustics.enabled", true);
+            /** 0 = Low (neutral), 1 = Medium (RGB dispersion), 2 = High (four spectral samples). */
+            public static final IntSetting CAUSTIC_QUALITY =
+                    intChoice("caustica.rt.weather.causticQuality",
+                            "weather.caustics.quality", 1, List.of(0, 1, 2));
 
             public static final BooleanSetting CLOUDS_ENABLED =
                     bool("caustica.rt.weather.clouds.enabled", "clouds.enabled", true);

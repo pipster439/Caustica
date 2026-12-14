@@ -217,6 +217,14 @@ final class CausticaConfigTest {
                 .anyMatch(setting -> setting.tomlPath().equals("clouds.quality")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("clouds.type")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("weather.caustics.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("weather.caustics.quality")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("weather.snow.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("weather.precipitation.quality")));
     }
 
     @Test
@@ -248,6 +256,55 @@ final class CausticaConfigTest {
             quality.set(previousQuality);
             type.set(previousType);
             lightSteps.set(previousLightSteps);
+        }
+    }
+
+    @Test
+    void causticsSnowAndPrecipitationSettingsHaveExpectedDefaultsAndChoices() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting caustics = CausticaConfig.Rt.Weather.CAUSTICS_ENABLED;
+        CausticaConfig.IntSetting causticQuality = CausticaConfig.Rt.Weather.CAUSTIC_QUALITY;
+        CausticaConfig.BooleanSetting snow = CausticaConfig.Rt.Weather.SNOW_ENABLED;
+        CausticaConfig.IntSetting precipitationQuality = CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY;
+
+        assertEquals(true, caustics.defaultValue());
+        assertEquals(1, causticQuality.defaultValue());
+        assertEquals(true, snow.defaultValue());
+        assertEquals(1, precipitationQuality.defaultValue());
+
+        boolean previousCaustics = caustics.value();
+        int previousCausticQuality = causticQuality.value();
+        boolean previousSnow = snow.value();
+        int previousPrecipitationQuality = precipitationQuality.value();
+        try {
+            caustics.set(false);
+            assertEquals(false, caustics.value());
+            caustics.set(true);
+            assertEquals(true, caustics.value());
+
+            causticQuality.set(0);
+            assertEquals(0, causticQuality.value());
+            causticQuality.set(2);
+            assertEquals(2, causticQuality.value());
+            causticQuality.set(9);
+            assertEquals(1, causticQuality.value());
+
+            snow.set(false);
+            assertEquals(false, snow.value());
+            snow.set(true);
+            assertEquals(true, snow.value());
+
+            precipitationQuality.set(0);
+            assertEquals(0, precipitationQuality.value());
+            precipitationQuality.set(2);
+            assertEquals(2, precipitationQuality.value());
+            precipitationQuality.set(-1);
+            assertEquals(1, precipitationQuality.value());
+        } finally {
+            caustics.set(previousCaustics);
+            causticQuality.set(previousCausticQuality);
+            snow.set(previousSnow);
+            precipitationQuality.set(previousPrecipitationQuality);
         }
     }
 }

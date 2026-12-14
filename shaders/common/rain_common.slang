@@ -1,6 +1,7 @@
-// Push constants for the post-DLSS rain composite. World state (wind, density, wetness, camera
-// matrices) is reached through worldPushAddr so the rain pass consumes exactly the frame the path
-// tracer shaded. heightmapAddr points at the current frame's host-published column heights.
+// Push constants for the post-DLSS precipitation composite (rain streaks, splashes, and snow).
+// World state (wind, density, wetness, camera matrices) is reached through worldPushAddr so the
+// composite pass consumes exactly the frame the path tracer shaded. heightmapAddr points at the
+// current frame's host-published column heights.
 public struct RainPush {
     public uint64_t worldPushAddr;
     public uint64_t dynamicLightAddr;

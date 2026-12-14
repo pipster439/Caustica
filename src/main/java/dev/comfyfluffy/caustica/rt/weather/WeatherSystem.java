@@ -17,7 +17,8 @@ import org.jspecify.annotations.Nullable;
  * Rain and thunder are eased over the configured transition time before clouds, fog, storm dimming,
  * and direct-sun transmission are derived. Surface wetness independently builds and dries at the
  * configured linear rates, resets with the level/dimension, and is suppressed while precipitation is
- * snow.
+ * snow; snow precipitation stays exposed on {@link WeatherState#precipitation()} so the snow particle
+ * pass can render flakes while rain streaks and wetness remain off.
  */
 public final class WeatherSystem {
     private static final long DYNAMIC_PERIOD_TICKS = 96_000L; // four Minecraft days

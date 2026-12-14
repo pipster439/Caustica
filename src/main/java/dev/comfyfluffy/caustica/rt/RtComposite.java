@@ -723,7 +723,8 @@ public final class RtComposite {
             // Both calls above invalidate the rain bindings when they replace a sampled image;
             // otherwise setImages is a no-op and leaves the descriptor set untouched.
             rainPipeline.setImages(rrOutput.view, gDepth.view, gNormal.view, rainPipeline.sampler(),
-                    skyLut != null ? skyLut.skyViewView() : 0L);
+                    skyLut != null ? skyLut.skyViewView() : 0L,
+                    skyLut != null ? skyLut.transmittanceView() : 0L);
             // ensureOutput's rebuild path (only taken on resize/RR-setting change) already rebinds
             // displayPipeline's descriptor set; this covers the case ensureOutput early-returned but
             // hdrToneLut/lookLut may have been hot-swapped just above; setImages is a no-op if the bound
@@ -1170,12 +1171,18 @@ public final class RtComposite {
         WeatherState weather = WeatherSystem.sample(
                 level, camX, camY, camZ,
                 Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false));
+        boolean snowRender = !nonEarth && weather.snow()
+                && CausticaConfig.Rt.Weather.SNOW_ENABLED.value();
+        boolean snowComposite = !nonEarth && weather.realisticRainEnabled() && snowRender
+                && weather.precipitation() > 0f
+                && rainPipeline != null && rainPipeline.outputImage() != null;
         boolean rainComposite = !nonEarth && weather.realisticRainEnabled() && weather.rainIntensity() > 0f
                 && rainPipeline != null && rainPipeline.outputImage() != null;
+        boolean precipitationComposite = rainComposite || snowComposite;
         boolean caveDustActive = !nonEarth
                 && CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value()
                 && CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() > 0f;
-        boolean needRain = rainComposite;
+        boolean needRain = precipitationComposite;
         boolean needRoof = SkyEnvironment.needRoofHeightmap(skyMode,
                 weather.fogDensity() > 0f || caveDustActive);
         RtBuffer rainHeightBuffer = null;
@@ -1192,7 +1199,7 @@ public final class RtComposite {
                 roofHeightBuffer = heightmaps.roof();
             }
         }
-        if (rainComposite) {
+        if (precipitationComposite) {
             rainPipeline.setHeightmap(rainHeightBuffer);
         }
         // Reuse a completed readback slot, then latch one pre-exposure value for both raygen and resolve.
@@ -1266,7 +1273,7 @@ public final class RtComposite {
             if (SkyEnvironment.effectiveFogEnabled(skyMode, weather.fogEnabled())) {
                 flags |= 1 << 9;
             }
-            if (!nonEarth && weather.snow()) {
+            if (snowRender) {
                 flags |= 1 << 10;
             }
             if (!nonEarth && weather.realisticRainEnabled()) {
@@ -1385,7 +1392,7 @@ public final class RtComposite {
                     && CausticaConfig.Rt.Weather.GODRAYS_ENABLED.value();
             float effectivePrecipitation = nonEarth ? 0f : weather.precipitation();
             float effectiveThunder = nonEarth ? 0f : weather.thunder();
-            float effectiveSnow = (!nonEarth && weather.snow()) ? 1f : 0f;
+            float effectiveSnow = snowRender ? 1f : 0f;
             float effectiveSunTransmittance = nonEarth ? 1f : weather.sunTransmittance();
             float effectiveStormSun = nonEarth ? 1f : weather.stormSunTransmittance();
             float effectiveStormSky = nonEarth ? 1f : weather.stormSkyScale();
@@ -1464,7 +1471,8 @@ public final class RtComposite {
                             effectiveGodRays ? 1f : 0f,
                             CausticaConfig.Rt.Weather.GODRAY_QUALITY.value(),
                             CausticaConfig.Rt.Weather.GODRAY_STRENGTH.value(),
-                            0f),
+                            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.value()
+                                    ? 1f + CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.value() : 0f),
                     roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);
@@ -1570,7 +1578,7 @@ public final class RtComposite {
             // scene image stays pre-exposed; the shader adds pre-exposed rain radiance and the display
             // stage divides the shared pre-exposure out exactly once.
             RtImage displayScene = rrOutput;
-            if (rainComposite) {
+            if (precipitationComposite) {
                 // Single-buffered by design: this dispatch and every read of its output below are in
                 // this command buffer. encoder.execute() defers that buffer into the frame's
                 // graphics-queue submission; the next frame is submitted later on the same queue
@@ -1786,7 +1794,9 @@ public final class RtComposite {
                         sunRadius,
                         sky.moonAngularRadiusDegrees() * toRadians,
                         lighting.moonPhaseFixedFraction()),
-                new Float4((float) skyMode, 0f, viewerAltitudeKm, moonPhase),
+                new Float4((float) skyMode,
+                        (float) CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.value(),
+                        viewerAltitudeKm, moonPhase),
                 new Float4(sky.groundAlbedo(), sky.horizonSoftenDegrees() * toRadians,
                         CausticaConfig.Rt.Sky.SUN_QUALITY.value(),
                         CausticaConfig.Rt.Sky.SUN_CORONA.value()),

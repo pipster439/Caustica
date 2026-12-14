@@ -81,6 +81,16 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Weather.PUDDLE_COVERAGE));
         list.addBig(percentOption("caustica.options.rain.puddleRipples",
                 CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH));
+        list.addBig(boolOption("caustica.options.rain.snowEnabled",
+                CausticaConfig.Rt.Weather.SNOW_ENABLED));
+        list.addBig(qualityOption("caustica.options.rain.precipitationQuality",
+                CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY));
+
+        list.addHeader(Component.translatable("caustica.options.caustics.header"));
+        list.addBig(boolOption("caustica.options.caustics.enabled",
+                CausticaConfig.Rt.Weather.CAUSTICS_ENABLED));
+        list.addBig(qualityOption("caustica.options.caustics.quality",
+                CausticaConfig.Rt.Weather.CAUSTIC_QUALITY));
 
         list.addHeader(Component.translatable("caustica.options.lighting.header"));
         list.addBig(boolOption("caustica.options.lighting.dynamicLights",

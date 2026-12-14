@@ -42,6 +42,16 @@
 	"caustica.options.rain.puddleCoverage.tooltip": "Fraction of flat, exposed surfaces covered by procedural puddles.",
 	"caustica.options.rain.puddleRipples": "Puddle Ripples",
 	"caustica.options.rain.puddleRipples.tooltip": "Strength of animated rain-ripple normals inside puddles.",
+	"caustica.options.rain.snowEnabled": "Snow Particles & Accumulation",
+	"caustica.options.rain.snowEnabled.tooltip": "Render wind-drifted snow particles and whiten exposed upward-facing surfaces during snowfall. Rain streaks and wetness stay suppressed in snowy biomes.",
+	"caustica.options.rain.precipitationQuality": "Precipitation Quality",
+	"caustica.options.rain.precipitationQuality.tooltip": "Particle density, flake detail, light-grid samples, and celestial glint shadow samples for rain and snow: Low, Medium, or High.",
+
+	"caustica.options.caustics.header": "Water Caustics",
+	"caustica.options.caustics.enabled": "Chromatic Water Caustics",
+	"caustica.options.caustics.enabled.tooltip": "Focus underwater sunlight and moonlight through the animated water wave field, with per-channel dispersion on caustic fringes.",
+	"caustica.options.caustics.quality": "Caustic Quality",
+	"caustica.options.caustics.quality.tooltip": "Low uses one neutral analytic sample. Medium resolves red, green, and blue dispersion. High adds four spectral samples, sharper caustic folds, and an extra short-wave octave.",
 
 	"caustica.options.lighting.header": "Dynamic Lights",
 	"caustica.options.lighting.dynamicLights": "Ray-Traced Dynamic Lights",

@@ -148,37 +148,128 @@ public float3 applyWaterWaves(float3 nGeo, float2 worldXZ, float t, float footpr
 // caustic intensity is the inverse Jacobian determinant of that surface→floor mapping (area compression = brightening, real
 // fold caustics where det → 0). Because this uses the SAME wave field as the visible surface normals,
 // the caustic pattern stays in sync with the ripples, and the per-sample solar-disc jitter
-// (sampleCelestialDisc)
-// shifts the pattern per sample → caustics physically blur with depth under DLSS-RR accumulation.
-public static const float CAUSTIC_EPS = 0.25; // finite-difference step (m); also low-passes sub-step wave detail
+// (sampleCelestialDisc) shifts the pattern per sample → caustics physically blur with depth under
+// DLSS-RR accumulation.
+//
+// Chromatic dispersion evaluates the same wave gradients at slightly different effective IORs per
+// spectral sample, then normalizes the resulting RGB focus vector to the neutral (green) luminance
+// so fold fringes separate into subtle rainbow bands while total caustic energy matches the
+// monochrome field. Quality tiers (weatherGodRays.w): disabled returns 1.0; Low uses one neutral
+// sample with a wider finite-difference step; Medium resolves R/G/B; High uses four spectral samples,
+// a finer finite-difference step, and one extra short-wave octave for sharper fold detail.
+public static const float CAUSTIC_EPS = 0.25; // medium finite-difference step (m); low-passes sub-step wave detail
+public static const float CAUSTIC_EPS_LOW = 0.34;
+public static const float CAUSTIC_EPS_HIGH = 0.16;
 public static const float CAUSTIC_MAX = 6.0;  // focusing clamp: keeps fold-line singularities from becoming fireflies
+public static const float CAUSTIC_IOR_RED = 1.324;
+public static const float CAUSTIC_IOR_BLUE = 1.343;
+public static const float CAUSTIC_HIGH_IOR_R = 1.319;
+public static const float CAUSTIC_HIGH_IOR_G1 = 1.328;
+public static const float CAUSTIC_HIGH_IOR_G2 = 1.338;
+public static const float CAUSTIC_HIGH_IOR_B = 1.349;
 
-// Horizontal landing offset of a refracted sun ray entering the surface at world-stable xz, intersected
-// with the receiver plane h metres below. inc = sunlight travel direction (downward, unit).
-public float2 causticLanding(float2 xz, float t, float3 inc, float h) {
-    float2 g = waterWaveGrad(xz, t);
+// Horizontal landing offset of a refracted sun ray entering the surface at world-stable xz with
+// wave slope gradient g, intersected with the receiver plane h metres below. inc = sunlight travel
+// direction (downward, unit).
+public float2 causticLandingFromGrad(float2 xz, float3 inc, float h, float ior, float2 g) {
     float3 nw = normalize(float3(-g.x, 1.0, -g.y));
-    float3 rdw = refract(inc, nw, 1.0 / WATER_IOR); // air→water: never TIR
+    float3 rdw = refract(inc, nw, 1.0 / ior); // air→water: never TIR
     return xz + rdw.xz * (h / max(-rdw.y, 0.05));
 }
 
-public float waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
+public float2 causticLanding(float2 xz, float t, float3 inc, float h) {
+    return causticLandingFromGrad(xz, inc, h, WATER_IOR, waterWaveGrad(xz, t));
+}
+
+// Continue the directional wave spectrum by one short-wave octave (lambda ≈ 0.24 m, i = WAVE_COUNT)
+// for High caustics. It adds fold sparkle beyond the visible normal spectrum while staying coherent
+// at CAUSTIC_EPS_HIGH.
+float2 waterCausticExtraGrad(float2 p, float t) {
+    const float lambda = 0.24278; // 14.0 / 1.5^10
+    const int i = WAVE_COUNT;
+    float k = 2.0 * PI / lambda;
+    float w = sqrt(WAVE_G * k);
+    float spread = (0.15 + 0.11 * float(i)) * sin(float(i) * 2.4 + 1.3);
+    float cs = cos(spread), sn = sin(spread);
+    float2 d = float2(WAVE_WIND.x * cs - WAVE_WIND.y * sn, WAVE_WIND.x * sn + WAVE_WIND.y * cs);
+    float ph = k * dot(d, p) - w * (t * WAVE_SPEED) + 1.7 * float(i) * float(i);
+    float S = 1.2 + 0.12 * float(i);
+    float sinPh = sin(ph);
+    float cosPh = cos(ph);
+    float e = exp(S * (sinPh - 1.0));
+    float amplitude = (0.030 / k) * S;
+    return amplitude * cosPh * e * (k * d) * WATER_WAVE_STRENGTH;
+}
+
+float2 waterCausticGrad(float2 p, float t, int quality) {
+    float2 grad = waterWaveGrad(p, t);
+    if (quality >= 2) {
+        grad += waterCausticExtraGrad(p, t);
+    }
+    return grad;
+}
+
+float causticFocus(float2 base, float3 inc, float h, float ior, float eps,
+                   float2 g0, float2 gx, float2 gz) {
+    float2 p0 = causticLandingFromGrad(base, inc, h, ior, g0);
+    float2 px = causticLandingFromGrad(base + float2(eps, 0.0), inc, h, ior, gx);
+    float2 pz = causticLandingFromGrad(base + float2(0.0, eps), inc, h, ior, gz);
+    float det = abs((px.x - p0.x) * (pz.y - p0.y) - (px.y - p0.y) * (pz.x - p0.x));
+    // Flat water ⇒ all landings displace identically ⇒ det = eps² ⇒ focus = 1 (energy-neutral); the
+    // clamp bounds the fold-line spikes whose energy the surrounding darkening already paid for.
+    float focus = (eps * eps) / max(det, 1.0e-5);
+    return min(focus, CAUSTIC_MAX);
+}
+
+public float3 waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
+    int quality = weatherCausticQuality(worldPush);
+    if (quality < 0) {
+        return float3(1.0);
+    }
     // Grazing light: the receiver-plane intersection degenerates and caustics vanish in reality anyway
     // (long slant paths absorb + the pattern smears out) — fade the effect to neutral 1.0.
     float fade = smoothstep(0.06, 0.18, lightDir.y);
-    if (fade <= 0.0) return 1.0;
+    if (fade <= 0.0) {
+        return float3(1.0);
+    }
     float h = max(waterDist * lightDir.y, 0.05); // vertical depth of the receiver below the exit point
     float t = worldPush.waterParams.w;
     float3 inc = -lightDir;
     float2 base = exitPos.xz + worldPush.waterAnchor.xy;  // world-stable wave domain (same as applyWaterWaves)
-    float2 p0 = causticLanding(base, t, inc, h);
-    float2 px = causticLanding(base + float2(CAUSTIC_EPS, 0.0), t, inc, h);
-    float2 pz = causticLanding(base + float2(0.0, CAUSTIC_EPS), t, inc, h);
-    float det = abs((px.x - p0.x) * (pz.y - p0.y) - (px.y - p0.y) * (pz.x - p0.x));
-    // Flat water ⇒ all landings displace identically ⇒ det = eps² ⇒ focus = 1 (energy-neutral); the
-    // clamp bounds the fold-line spikes whose energy the surrounding darkening already paid for.
-    float focus = (CAUSTIC_EPS * CAUSTIC_EPS) / max(det, 1.0e-5);
-    return lerp(1.0, min(focus, CAUSTIC_MAX), fade);
+    float eps = quality == 0 ? CAUSTIC_EPS_LOW
+            : (quality == 1 ? CAUSTIC_EPS : CAUSTIC_EPS_HIGH);
+    // The wave slope field does not depend on the spectral IOR, so sample it once per finite-difference
+    // corner and reuse the gradients across every spectral channel.
+    float2 g0 = waterCausticGrad(base, t, quality);
+    float2 gx = waterCausticGrad(base + float2(eps, 0.0), t, quality);
+    float2 gz = waterCausticGrad(base + float2(0.0, eps), t, quality);
+    float neutral = causticFocus(base, inc, h, WATER_IOR, eps, g0, gx, gz);
+    if (quality == 0) {
+        return float3(lerp(1.0, neutral, fade));
+    }
+
+    float3 focus;
+    float3 neutralFocus;
+    if (quality == 1) {
+        focus = float3(
+                causticFocus(base, inc, h, CAUSTIC_IOR_RED, eps, g0, gx, gz),
+                neutral,
+                causticFocus(base, inc, h, CAUSTIC_IOR_BLUE, eps, g0, gx, gz));
+        neutralFocus = float3(neutral);
+    } else {
+        float fR = causticFocus(base, inc, h, CAUSTIC_HIGH_IOR_R, eps, g0, gx, gz);
+        float fG1 = causticFocus(base, inc, h, CAUSTIC_HIGH_IOR_G1, eps, g0, gx, gz);
+        float fG2 = causticFocus(base, inc, h, CAUSTIC_HIGH_IOR_G2, eps, g0, gx, gz);
+        float fB = causticFocus(base, inc, h, CAUSTIC_HIGH_IOR_B, eps, g0, gx, gz);
+        focus = float3(fR, 0.5 * (fG1 + fG2), fB);
+        neutralFocus = float3(0.5 * (fG1 + fG2));
+    }
+    float3 caustic = lerp(float3(1.0), focus, fade);
+    float3 target = lerp(float3(1.0), neutralFocus, fade);
+    // Preserve the monochrome luminance at every point so dispersion changes chromaticity only.
+    float luma = max(dot(caustic, ACESCG_LUMA), 1.0e-4);
+    caustic *= dot(target, ACESCG_LUMA) / luma;
+    return clamp(caustic, float3(0.0), float3(CAUSTIC_MAX));
 }
 
 // Radiance scattered toward the viewer by one water segment. `surfaceSkyRadiance` is the sky

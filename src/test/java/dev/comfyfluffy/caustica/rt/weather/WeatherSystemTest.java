@@ -212,11 +212,17 @@ final class WeatherSystemTest {
         WeatherState rain = compute("vanilla", 0.8f, 0.2f, false);
 
         assertTrue(snow.snow());
+        // Snow precipitation stays available so the composite can render snow particles, while the
+        // rain-streak and water-film outputs remain suppressed.
+        assertEquals(0.8f, snow.precipitation(), EPSILON);
         assertEquals(0.0f, snow.rainIntensity());
         assertEquals(0.0f, snow.wetness());
         assertEquals(0.0f, snow.puddleCoverage());
+        assertFalse(snow.rain().rainActive());
+        assertFalse(snow.rain().wetnessActive());
         assertEquals(0.8f, rain.rainIntensity(), EPSILON);
         assertEquals(0.8f, rain.wetness(), EPSILON);
+        assertFalse(rain.snow());
     }
 
     @Test
