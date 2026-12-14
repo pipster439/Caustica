@@ -19,6 +19,7 @@ import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float3;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float4;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Int4;
 import dev.comfyfluffy.caustica.rt.light.dynamic.RtDynamicLightBuffer;
+import dev.comfyfluffy.caustica.rt.light.restir.RtReservoirBuffer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -125,6 +126,11 @@ public final class RtComposite {
 
     private static boolean waterWaves() {
         return CausticaConfig.Rt.Composite.WATER_WAVES.value();
+    }
+
+    private static boolean restirRequested() {
+        return CausticaConfig.Rt.Lights.RESTIR_ENABLED.value()
+                && CausticaConfig.Rt.Lights.RIS_CANDIDATES.value() > 0;
     }
 
     private static final int WATER_ANCHOR_MASK = 4095;
@@ -287,6 +293,7 @@ public final class RtComposite {
     private final RtRainHeightmap rainHeightmap = RtRainHeightmap.INSTANCE;
     private final RtExposure exposure = new RtExposure();
     private final RtDynamicLightBuffer dynamicLights = new RtDynamicLightBuffer();
+    private final RtReservoirBuffer reservoirs = new RtReservoirBuffer();
 
     // Trace + guide buffers run at render res; composite (display-mapping) runs at display res.
     private int displayW = -1;
@@ -544,6 +551,7 @@ public final class RtComposite {
     public void resetExposureHistory() {
         exposure.requestReset();
         invalidateSkyAngleHistory();
+        reservoirs.resetHistory();
     }
 
     /** Drop the previous celestial angles when the next RT frame has no valid predecessor. */
@@ -710,6 +718,7 @@ public final class RtComposite {
                 }
             }
             ensureOutput(ctx, width, height);
+            reservoirs.ensure(ctx, renderW, renderH, restirRequested());
             rainPipeline.ensureResources(ctx, width, height);
             // Both calls above invalidate the rain bindings when they replace a sampled image;
             // otherwise setImages is a no-op and leaves the descriptor set untouched.
@@ -870,6 +879,7 @@ public final class RtComposite {
         // incrementally displaying old UVs/IDs against the new atlas/table.
         RtTerrain.requestFullClear();
         materialEpochTraceGate = true;
+        reservoirs.resetHistory();
     }
 
     private void refreshMaterialBindingsIfNeeded(RtContext ctx) {
@@ -906,6 +916,7 @@ public final class RtComposite {
         reloadRebindRequested = true;
         materialBindingsReady = false;
         invalidateSkyAngleHistory();
+        reservoirs.resetHistory();
         RtEntities.INSTANCE.onResourceReload();
         RtContext ctx = RtContext.currentOrNull();
         if (ctx != null) {
@@ -1053,6 +1064,7 @@ public final class RtComposite {
         mvHasPrev = false; // recreated images -> first MV frame is zero
         invalidateSkyAngleHistory();
         waterWaveTimeValid = false;
+        reservoirs.resetHistory();
         if (worldPipeline != null) {
             worldPipeline.setStorageImage(output.view);
             bindGuideImages();
@@ -1084,10 +1096,16 @@ public final class RtComposite {
     private void updateMotion() {
         mvCurProjView.set(frameProjection).mul(frameViewRotation);
         if (mvHasPrev) {
+            double dx = camX - mvPrevCamX;
+            double dy = camY - mvPrevCamY;
+            double dz = camZ - mvPrevCamZ;
+            if (dx * dx + dy * dy + dz * dz > 16.0 * 16.0) {
+                reservoirs.resetHistory();
+            }
             mvPushMatrix.set(mvPrevProjView);
-            mvCamDeltaX = (float) (camX - mvPrevCamX);
-            mvCamDeltaY = (float) (camY - mvPrevCamY);
-            mvCamDeltaZ = (float) (camZ - mvPrevCamZ);
+            mvCamDeltaX = (float) dx;
+            mvCamDeltaY = (float) dy;
+            mvCamDeltaZ = (float) dz;
             fgPrevProjView.set(mvPrevProjView);
         } else {
             mvPushMatrix.set(mvCurProjView);
@@ -1446,6 +1464,10 @@ public final class RtComposite {
             // section/entity/material tables are read from world.rahit/world.rchit, which never load
             // WorldPush at all, and the RIS light buffers are read from world.rgen's hot inner loop, so
             // none of them should cost an extra BDA dereference to find.
+            RtReservoirBuffer.Frame reservoirFrame = reservoirs.beginFrame(graphicsUse);
+            boolean restirOn = restirRequested() && reservoirFrame.currentAddress() != 0L;
+            int restirConfig = RtReservoirBuffer.packConfig(restirOn,
+                    CausticaConfig.Rt.Lights.RESTIR_QUALITY.value(), reservoirFrame.resetHistory());
             ByteBuffer pushConstants = stack.malloc(WorldPushConstantsData.BYTE_SIZE);
             new WorldPushConstantsData(pushBuf.deviceAddress, terrain.tableAddress(), fe.geomTableAddr(),
                     RtMaterialRegistry.INSTANCE.tableAddress(),
@@ -1453,7 +1475,10 @@ public final class RtComposite {
                     terrain.lightLocalAliasBufferAddress(), terrain.lightGridCellBufferAddress(),
                     terrain.lightGridSpanBufferAddress(), continuationQueue.deviceAddress,
                     (int) frameCounter, dynamicLights.bufferAddress(),
-                    terrain.lodTableAddress()).write(pushConstants);
+                    terrain.lodTableAddress(),
+                    restirOn ? reservoirFrame.previousAddress() : 0L,
+                    restirOn ? reservoirFrame.currentAddress() : 0L,
+                    restirConfig).write(pushConstants);
             // Sky LUTs, from the same WorldPush slot the trace is about to read: the sky the LUT holds and
             // the sky the frame shades are built from one set of angles, not two. Recorded here (after the
             // push flush, before the trace) so the miss shader's very first fetch sees this frame's dome.
@@ -1818,6 +1843,7 @@ public final class RtComposite {
         }
         destroyGuideImages();
         dynamicLights.destroy();
+        reservoirs.destroy();
         rainHeightmap.destroy();
         exposure.destroy();
         if (displayPipeline != null) {

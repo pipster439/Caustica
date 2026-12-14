@@ -95,6 +95,10 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 "caustica.options.unit.scale"));
         list.addBig(boolOption("caustica.options.lighting.dynamicLightUnderwater",
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_UNDERWATER_EXTINGUISH));
+        list.addBig(boolOption("caustica.options.lighting.restirEnabled",
+                CausticaConfig.Rt.Lights.RESTIR_ENABLED));
+        list.addBig(qualityOption("caustica.options.lighting.restirQuality",
+                CausticaConfig.Rt.Lights.RESTIR_QUALITY));
 
         list.addHeader(Component.translatable("caustica.options.exposure.header"));
         list.addBig(floatOption("caustica.options.exposure.underwaterBias",

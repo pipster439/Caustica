@@ -110,10 +110,12 @@ float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyStat
 
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
 // to colour the NEE sun/moonlight, the miss shader reads it to tint the visible discs and stars.
-public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState pathSky,
+public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixelIndex,
+                        uint sampleIndex, SkyState pathSky,
                         CelestialLight pathCelestialLight, float3 waterSkyRadiance,
                         float3 prefixRadiance,
-                        float prefixTransmittance) {
+                        float prefixTransmittance,
+                        inout bool restirWritten) {
     // The primary pass consumes the camera-to-dielectric interface and queues the post-interface
     // branches. The media in front of that interface is therefore not part of any segment traced here,
     // so the caller integrates it once and hands in the in-scatter and transmittance. Both Fresnel
@@ -455,17 +457,29 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
             }
         }
 
-        // RIS direct lighting from block emitters (single-frame only, no temporal reservoir reuse).
-        // Front lobe + SSS backlighting are resampled together and share ONE shadow ray — a light can
-        // only be in front of n or behind it, never both, so combining them into one target function is
-        // exact, not an approximation. The SSS term is gated off past MAX_SSS_INDIRECT_DEPTH by passing
-        // sss=0 there (falls back to plain front-only RIS).
+        // RIS direct lighting from block emitters. Primary opaque hits use ReSTIR DI temporal +
+        // spatial reservoir reuse when enabled; secondary hits and particle billboards retain the
+        // single-frame RIS path. Front lobe + SSS backlighting are resampled together and share ONE
+        // shadow ray — a light can only be in front of n or behind it, never both, so combining them
+        // into one target function is exact, not an approximation. The SSS term is gated off past
+        // MAX_SSS_INDIRECT_DEPTH by passing sss=0 there (falls back to plain front-only RIS).
         if (localRisOn) {
             float activeSss = hitDepth <= MAX_SSS_INDIRECT_DEPTH ? sss : 0.0;
-            Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
-                                     seed, proposalSeed);
-            L += throughput * shadeReservoir(r, hitPos, n, v, rd, diffAlb, F0, rough, false,
-                                             activeSss);
+            bool primaryRestir = restirActive() && bounce == 0 && hitDepth == 0 && sampleIndex == 0u;
+            if (primaryRestir) {
+                float3 directRadiance;
+                shadeRestirPrimary(hitPos, n, v, rd, diffAlb, F0, rough, activeSss,
+                        dimensions, pixelIndex, seed, proposalSeed, directRadiance);
+                // One reservoir per pixel replaces the per-sample primary emitter RIS estimate;
+                // scale by spp so the final /spp store preserves the direct-light energy.
+                L += throughput * directRadiance * float(max(worldPush.spp, 1u));
+                restirWritten = true;
+            } else if (!(restirActive() && bounce == 0 && hitDepth == 0)) {
+                Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
+                                         seed, proposalSeed);
+                L += throughput * shadeReservoir(r, hitPos, n, v, rd, diffAlb, F0, rough, false,
+                                                 activeSss);
+            }
         }
         // Dynamic point lights use the same Cook–Torrance split as celestial NEE, with one uniformly
         // selected light per vertex and a finite support radius. Their shadow rays go through the same
@@ -590,6 +604,7 @@ void main() {
     uint pixelIndex = dispatchIndex.y * dimensions.x + dispatchIndex.x;
     ConstPtr<PackedPathSegment> queue = ConstPtr<PackedPathSegment>(pc.pathQueueAddr);
     float3 frameRadiance = float3(0.0, 0.0, 0.0);
+    bool restirWritten = false;
     float3 prefixRadiance = float3(0.0, 0.0, 0.0);
     float prefixTransmittance = 1.0;
     bool prefixComputed = false;
@@ -629,15 +644,20 @@ void main() {
             }
         }
         for (uint s = 0u; s < spp; ++s) {
-            frameRadiance += tracePath(segment, uint2(pix), s + leaf * spp,
-                    pathSky, pathCelestialLight, waterSkyRadiance,
+            frameRadiance += tracePath(segment, uint2(pix), dimensions, pixelIndex,
+                    s + leaf * spp, pathSky, pathCelestialLight, waterSkyRadiance,
                     hasPrefix ? prefixRadiance : float3(0.0),
-                    hasPrefix ? prefixTransmittance : 1.0);
+                    hasPrefix ? prefixTransmittance : 1.0, restirWritten);
         }
         if (packed.nextRecord == PATH_NO_NEXT) {
             break;
         }
         recordIndex = packed.nextRecord;
+    }
+    // Pixels whose primary segment did not reach an eligible opaque hit (sky, dielectrics, particles,
+    // far LOD, or emitter NIS disabled) clear their history slot so stale reservoirs are never reused.
+    if (restirActive() && !restirWritten) {
+        restirStoreRecord(pixelIndex, restirEmptyRecord(worldPush.frameIndex));
     }
     // Pre-exposure is applied here and nowhere else: the entire path-traced result above is in absolute
     // scene units, and only the fp16 store is normalized.

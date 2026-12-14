@@ -30,6 +30,10 @@ public struct WorldPushConstants {
     public uint frameIndex;
     public uint64_t dynamicLightAddr;    // packed DynamicLight records (0 = dynamic lights disabled)
     public uint64_t terrainLodAddr;      // packed Section records for far-LOD instances (0 = no LOD)
+    public uint64_t reservoirPrevAddr;   // ReSTIR DI ping-pong history reservoirs (0 = no history)
+    public uint64_t reservoirCurrAddr;   // ReSTIR DI ping-pong current-frame reservoirs (0 = disabled)
+    // bit0 enabled, bits1..2 quality (0 Low / 1 Medium / 2 High), bit3 reset history
+    public uint     restirConfig;
 };
 
 // Minimal push block for the compute passes that only need to dereference the frame's WorldPush: the sky

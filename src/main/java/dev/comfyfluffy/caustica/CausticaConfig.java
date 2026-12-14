@@ -82,6 +82,7 @@ public final class CausticaConfig {
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
+            Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
         };
@@ -1020,6 +1021,12 @@ public final class CausticaConfig {
         public static final class Lights {
             public static final IntSetting RIS_CANDIDATES =
                     intAtLeast("caustica.rt.risCandidates", "lights.ris-candidates", 8, 0);
+            /** Temporal + spatial reservoir reuse for primary-hit emitter direct lighting. */
+            public static final BooleanSetting RESTIR_ENABLED =
+                    bool("caustica.rt.restir.enabled", "lights.restir.enabled", true);
+            /** 0 = Low (4 taps), 1 = Medium (8 taps, radius 1), 2 = High (8 taps, radius 2). */
+            public static final IntSetting RESTIR_QUALITY =
+                    intChoice("caustica.rt.restir.quality", "lights.restir.quality", 1, List.of(0, 1, 2));
             public static final BooleanSetting DYNAMIC_LIGHTS =
                     bool("caustica.rt.dynamicLights", "lights.dynamic.enabled", true);
             public static final FloatSetting DYNAMIC_LIGHT_BRIGHTNESS =

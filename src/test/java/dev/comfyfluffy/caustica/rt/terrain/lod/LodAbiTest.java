@@ -49,10 +49,11 @@ final class LodAbiTest {
     @Test
     void lodTableAddressRemainsAtPushConstantOffset96() {
         ByteBuffer pushConstants = ByteBuffer.allocate(WorldPushConstantsData.BYTE_SIZE);
-        new WorldPushConstantsData(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11, 12L, 0x1234_5678_9ABC_DEF0L)
+        new WorldPushConstantsData(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11, 12L, 0x1234_5678_9ABC_DEF0L,
+                0L, 0L, 0)
                 .write(pushConstants);
 
-        assertEquals(104, WorldPushConstantsData.BYTE_SIZE);
+        assertEquals(128, WorldPushConstantsData.BYTE_SIZE);
         assertEquals(0x1234_5678_9ABC_DEF0L, pushConstants.getLong(96));
     }
 
