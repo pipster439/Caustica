@@ -89,6 +89,21 @@ final class RtBlockMaterialsDecodeTest {
         }
     }
 
+    @Test
+    void preservesLabPbrAlbedoPorosityInSurface1Alpha() {
+        RtBlockMaterials.Raster albedo = new RtBlockMaterials.Raster(2, 1,
+                (x, y) -> x == 0 ? argb(128, 128, 128, 0) : argb(128, 128, 128, 255));
+        RtBlockMaterials.Raster spec = solid(2, 1, argb(200, 10, 0, 0));
+        RtBlockMaterials.Decoded decoded = RtBlockMaterials.decode(
+                albedo, spec, null, RtMaterialRegistry.FEATURE_SPEC);
+        RtMaterialTextureData.Level level = decoded.levels().get(0);
+        // LabPBR 1.3 albedo alpha: 0 = fully porous, 255 = non-porous.
+        assertEquals(1.0f, level.surface1()[3], EPS);
+        assertEquals(0.0f, level.surface1()[7], EPS);
+        // Resampled mip preserves the mean porosity.
+        assertEquals(0.5f, decoded.levels().get(1).surface1()[3], EPS);
+    }
+
     private static final float ARGB_RED_128_ENCODED =
             ((128.0f / 127.5f - 1.0f) / (float) Math.sqrt(1.0f + (128.0f / 127.5f - 1.0f) * (128.0f / 127.5f - 1.0f))) * 0.5f + 0.5f;
 

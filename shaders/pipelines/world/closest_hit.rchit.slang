@@ -125,6 +125,7 @@ struct Surface {
     float emission;
     float sss;
     float ao;
+    float porosity; // LabPBR 1.3 albedo-alpha porosity 0..1, or -1 when no LabPBR spec page applies
 };
 
 // Canonical material pages use a compact page index shared by their three dedicated arrays.
@@ -158,6 +159,7 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
     surface.emission = fallbackEmission;
     surface.sss = 0.0;
     surface.ao = 1.0;
+    surface.porosity = -1.0;
 
     float2 pageUv = materialPageUv(header, atlasUv);
     float maxMaterialLod = float((header.features >> MATERIAL_MAX_LOD_SHIFT) & MATERIAL_MAX_LOD_MASK);
@@ -188,6 +190,7 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
             // Canonical LabPBR F0 is authored in the asset's BT.709 RGB basis. Fresnel is evaluated in
             // the transport basis, so coloured metal/custom F0 crosses the same boundary as albedo.
             surface.f0 = clamp(bt709ToAcesCg(surface1.rgb), float3(0.0), float3(1.0));
+            surface.porosity = clamp(surface1.a, 0.0, 1.0);
         } else {
             // Eligibility is compiled from block-state semantics; the primitive's exact light level
             // supplies strength, while the page supplies only the normalized spatial mask.
@@ -357,7 +360,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
                 float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
                 RainSurface wet = rainApplySurfaceWetness(rain, material, finalAlbedo, finalF0,
                         finalRoughness, finalMetalness, finalNormal, geometricNormal,
-                        hitPos, rainExposure);
+                        hitPos, rainExposure, surface.porosity);
                 finalAlbedo = wet.albedo;
                 finalNormal = wet.normal;
                 finalRoughness = wet.roughness;
@@ -433,7 +436,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             if (rainSurfaceResponseActive(rain)) {
                 float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
                 RainSurface wet = rainApplySurfaceWetness(rain, MATERIAL_OPAQUE, finalAlbedo, finalF0,
-                        finalRoughness, metalness, finalNormal, geometricNormal, hitPos, rainExposure);
+                        finalRoughness, metalness, finalNormal, geometricNormal, hitPos, rainExposure, -1.0);
                 finalAlbedo = wet.albedo;
                 finalNormal = wet.normal;
                 finalRoughness = wet.roughness;
@@ -570,7 +573,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
             RainSurface wet = rainApplySurfaceWetness(rain, material, finalAlbedo, finalF0,
                     finalRoughness, finalMetalness, finalNormal, geometricNormal,
-                    hitPos, rainExposure);
+                    hitPos, rainExposure, surface.porosity);
             finalAlbedo = wet.albedo;
             finalNormal = wet.normal;
             finalRoughness = wet.roughness;

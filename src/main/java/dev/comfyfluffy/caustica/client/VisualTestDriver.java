@@ -106,6 +106,7 @@ public final class VisualTestDriver {
             case "snow" -> buildSnow(client);
             case "cloud-motion" -> buildCloudMotion(client);
             case "fog-tail" -> buildFogTail(client);
+            case "porosity" -> buildPorosity(client);
             case "accept" -> {
                 buildAcceptCave(client);
                 buildAcceptForest(client);
@@ -724,6 +725,37 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.FOG_BASE_ALTITUDE.set(0);
             CausticaConfig.Rt.Weather.FOG_FALLOFF.set(0.012f);
             CausticaConfig.Rt.Weather.FOG_MAX_DISTANCE.set(512.0f);
+        });
+    }
+
+    private static void buildPorosity(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fill -12 119 -12 12 119 12 stone");
+        command(client, "fill 2 120 2 8 126 8 stone");
+        command(client, "fill 3 120 3 7 125 7 air");
+        command(client, "tp @s 0.5 120.0 0.5 -45 10");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+        });
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "porosity-wet-on");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_WETNESS.set(false));
+        step(client, 10, () -> {
+        });
+        captureWithDebug(client, "porosity-wet-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
         });
     }
 

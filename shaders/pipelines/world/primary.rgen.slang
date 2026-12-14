@@ -110,7 +110,7 @@ public PathSegment tracePrimary(PathSegment seg,
             if (material == MATERIAL_OPAQUE && !medium.current.water
                     && rainSurfaceResponseActive(primaryRain)) {
                 rainSurface = rainApplySurfaceWetness(primaryRain, material, hitAlbedo, hitF0, rough,
-                        metal, n, geometricNormal, hitPos, primarySkyExposure);
+                        metal, n, geometricNormal, hitPos, primarySkyExposure, -1.0);
             }
             float3 diffAlb = material == MATERIAL_PARTICLE
                     ? rainSurface.albedo : rainSurface.albedo * (1.0 - rainSurface.metalness);

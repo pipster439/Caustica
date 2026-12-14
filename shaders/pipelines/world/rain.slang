@@ -222,7 +222,8 @@ public RainSurface rainApplySurfaceWetness(
         float3 normal,
         float3 geometricNormal,
         float3 hitPos,
-        float skyExposure) {
+        float skyExposure,
+        float labPorosity) {
     RainSurface surface;
     surface.albedo = albedo;
     surface.f0 = f0;
@@ -243,8 +244,11 @@ public RainSurface rainApplySurfaceWetness(
         float wetness = clamp(rain.params.y * exposure, 0.0, 1.0);
         if (wetness > 0.0) {
             float puddle = rainPuddleMask(rain, hitPos, geometricNormal, exposure);
-            float porous = (1.0 - surface.metalness)
-                    * rainSmoothstep(0.02, 0.65, clamp(roughness, 0.0, 1.0));
+            float roughnessPorosity = rainSmoothstep(0.02, 0.65, clamp(roughness, 0.0, 1.0));
+            float porousAmount = labPorosity >= 0.0
+                    ? lerp(roughnessPorosity, saturate(labPorosity), 0.65)
+                    : roughnessPorosity;
+            float porous = (1.0 - surface.metalness) * porousAmount;
             float darkening = wetness * clamp(rain.response.x, 0.0, 1.0)
                     * (0.25 + 0.75 * porous) * (1.0 - 0.7 * surface.metalness);
             float3 wetAlbedo = albedo * max(0.0, 1.0 - darkening);

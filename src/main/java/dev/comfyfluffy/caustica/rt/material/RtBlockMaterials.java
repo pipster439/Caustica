@@ -509,6 +509,8 @@ public final class RtBlockMaterials {
                     specSurface1[i] = decoded.f0r();
                     specSurface1[i + 1] = decoded.f0g();
                     specSurface1[i + 2] = decoded.f0b();
+                    // LabPBR 1.3 stores porosity in albedo alpha: 255 = non-porous, 0 = fully porous.
+                    specSurface1[i + 3] = 1.0f - Math.max(0.0f, Math.min(1.0f, aa));
                 }
             }
             if (specWidth == width && specHeight == height) {
