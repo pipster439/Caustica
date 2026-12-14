@@ -18,6 +18,7 @@ import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float2;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float3;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float4;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Int4;
+import dev.comfyfluffy.caustica.rt.light.dynamic.RtDynamicLightBuffer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -27,6 +28,7 @@ import net.minecraft.data.AtlasIds;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.level.material.FluidState;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -56,17 +58,20 @@ import dev.comfyfluffy.caustica.rt.material.RtMaterialOverrides;
 import dev.comfyfluffy.caustica.rt.material.RtMaterialRegistry;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDebugPresentPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtBloomPipeline;
+import dev.comfyfluffy.caustica.rt.pipeline.RtDepthCopyPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtSkyLut;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDisplayPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDlssRr;
 import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
 import dev.comfyfluffy.caustica.rt.pipeline.RtHdrCompositePipeline;
+import dev.comfyfluffy.caustica.rt.pipeline.RtRainPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtSdrPresentPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtToneLut;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
+import dev.comfyfluffy.caustica.rt.weather.RtRainHeightmap;
 import dev.comfyfluffy.caustica.rt.weather.WeatherState;
 import dev.comfyfluffy.caustica.rt.weather.WeatherSystem;
 
@@ -196,6 +201,10 @@ public final class RtComposite {
     // Set true after this frame's display dispatch wrote hdrDisplayImage (HDR enabled + RT ran); gates the
     // HDR present blit so a frame where RT did not run falls back to the vanilla SDR present.
     private boolean hdrWrittenThisFrame;
+    // Set when the vanilla-rain fallback has rendered into the SDR main target for this frame. HDR
+    // presentation must be suppressed for that frame so the UI overlay composites into the same SDR
+    // image and the existing SDR->PQ path presents the rain instead of the HDR world without it.
+    private boolean hdrPresentSuppressedThisFrame;
     // DLSS-FG "hudless" resource: a copy of the main render target before the combined UI overlay
     // composites back on top. Lazily allocated (only meaningful once FG + the UI overlay redirect are both
     // active), resized on demand.
@@ -246,7 +255,15 @@ public final class RtComposite {
     // Display-res RT image the display mapper reads: DLSS-RR writes it (render -> display denoise+upscale), or a
     // linear blit of `output` fills it when RR is off/unavailable (the no-RR reference / fallback).
     private RtImage rrOutput;
+    private RtRainPipeline rainPipeline;
+    // The rain output is single-buffered. The rain dispatch and every downstream read are recorded
+    // into the same frame command buffer, and encoder.execute() defers that buffer into the
+    // graphics-queue submission. The next frame is submitted later on the same queue, after this
+    // frame's end barrier, so reuse needs no per-frame ring.
+    private RtDepthCopyPipeline depthCopyPipeline;
+    private final RtRainHeightmap rainHeightmap = RtRainHeightmap.INSTANCE;
     private final RtExposure exposure = new RtExposure();
+    private final RtDynamicLightBuffer dynamicLights = new RtDynamicLightBuffer();
 
     // Trace + guide buffers run at render res; composite (display-mapping) runs at display res.
     private int displayW = -1;
@@ -265,6 +282,7 @@ public final class RtComposite {
     private final Matrix4f mvPushMatrix = new Matrix4f();
     private final Matrix4f frameInvViewProj = new Matrix4f();
     private final BlockPos.MutableBlockPos cameraBlockPos = new BlockPos.MutableBlockPos();
+    private final BlockPos.MutableBlockPos waterSurfacePos = new BlockPos.MutableBlockPos();
     private double mvPrevCamX;
     private double mvPrevCamY;
     private double mvPrevCamZ;
@@ -524,6 +542,7 @@ public final class RtComposite {
         }
         RtFrameStats.FRAME.beginIfInactive();
         hdrWrittenThisFrame = false;
+        hdrPresentSuppressedThisFrame = false;
     }
 
     /** This frame's completion token, valid until {@link #finishGraphicsUse()} signals it. */
@@ -556,6 +575,7 @@ public final class RtComposite {
         frameCounter++; // global frame serial used by remaining per-frame/entity rings and diagnostics
         VulkanDiagnostics.setInFlight("graphics-latest", "frame=" + frameCounter + " size=" + width + "x" + height);
         hdrWrittenThisFrame = false; // set true again below once this frame's HDR display image is written
+        hdrPresentSuppressedThisFrame = false;
         if (failed) {
             return false;
         }
@@ -588,6 +608,12 @@ public final class RtComposite {
             }
             if (bloomPipeline == null) {
                 bloomPipeline = RtBloomPipeline.create(ctx);
+            }
+            if (rainPipeline == null) {
+                rainPipeline = RtRainPipeline.create(ctx);
+            }
+            if (depthCopyPipeline == null) {
+                depthCopyPipeline = RtDepthCopyPipeline.create(ctx);
             }
             if (skyLut == null) {
                 // Normally already created by ensureWorld before the pipeline exists at all; this only
@@ -638,6 +664,11 @@ public final class RtComposite {
                 }
             }
             ensureOutput(ctx, width, height);
+            rainPipeline.ensureResources(ctx, width, height);
+            // Both calls above invalidate the rain bindings when they replace a sampled image;
+            // otherwise setImages is a no-op and leaves the descriptor set untouched.
+            rainPipeline.setImages(rrOutput.view, gDepth.view, gNormal.view, rainPipeline.sampler(),
+                    skyLut != null ? skyLut.skyViewView() : 0L);
             // ensureOutput's rebuild path (only taken on resize/RR-setting change) already rebinds
             // displayPipeline's descriptor set; this covers the case ensureOutput early-returned but
             // hdrToneLut/lookLut may have been hot-swapped just above; setImages is a no-op if the bound
@@ -965,6 +996,11 @@ public final class RtComposite {
         gSpecMotion = ctx.createStorageImage(renderW, renderH, VK10.VK_FORMAT_R16G16_SFLOAT, "guide specular motion " + renderW + "x" + renderH);
         // Display-res RT image the display mapper reads. Always present (DLSS-RR target, or blit-upscale fallback).
         rrOutput = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R16G16B16A16_SFLOAT, "DLSS-RR output " + width + "x" + height);
+        if (rainPipeline != null) {
+            // rrOutput/gDepth/gNormal are rain descriptor inputs. Their replacement can reuse the
+            // old Vulkan handles, so invalidate explicitly instead of relying on handle equality.
+            rainPipeline.invalidateImageBindings();
+        }
         exposure.ensureResources(ctx);
 
         mvHasPrev = false; // recreated images -> first MV frame is zero
@@ -1025,15 +1061,27 @@ public final class RtComposite {
         // Reserve the graphics-use value that guards this frame's reusable TLAS and entity resources.
         RtGpuExecutor.GraphicsUse graphicsUse = gpuExecutor.beginGraphicsUse(encoder);
         RtGpuExecutor.GraphicsUseWaiter graphicsUseWaiter = gpuExecutor.graphicsUseWaiter();
+        RtTerrain terrain = RtTerrain.currentOrNull();
+        var level = Minecraft.getInstance().level;
+        WeatherState weather = WeatherSystem.sample(
+                level, camX, camY, camZ,
+                Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false));
+        boolean rainComposite = weather.realisticRainEnabled() && weather.rainIntensity() > 0f
+                && rainPipeline != null && rainPipeline.outputImage() != null;
+        if (rainComposite) {
+            // The heightmap ring waits only for the slot it reuses, and its address travels in the
+            // rain push constants, so publishing a new grid cannot mutate an in-flight descriptor set.
+            rainPipeline.setHeightmap(rainHeightmap.ensure(ctx, level, camX, camZ,
+                    terrain.blockX, terrain.blockZ, graphicsUseWaiter, graphicsUse));
+        }
         // Reuse a completed readback slot, then latch one pre-exposure value for both raygen and resolve.
-        // This belongs after the timeline snapshot and before any world push data is written.
-        exposure.beginFrame(graphicsUseWaiter);
+        // The scene-state bias is supplied below once this frame's camera medium and sky are known; it
+        // must still be latched before any world push data is written.
         pendingGraphicsUse = graphicsUse;
         RtEntities.FrameEntities frameEntities = null;
         VkCommandBuffer cmd = encoder.allocateAndBeginTransientCommandBuffer();
         RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_COMMAND_BUFFER, cmd.address(), "composite command buffer");
         int debugView = debugView();
-        RtTerrain terrain = RtTerrain.currentOrNull();
         try (MemoryStack stack = MemoryStack.stackPush(); RtDebugLabels.Scope frameLabel = RtDebugLabels.scope(ctx, cmd, "composite frame")) {
             // RR drives the upscale: trace + jitter at render res, DLSS-RR denoises+upscales to display.
             // A debug view observes this ordinary path; it never changes jitter or disables RR.
@@ -1060,7 +1108,7 @@ public final class RtComposite {
             // submerged, fixing the air→water first-segment orientation) and animated water normals.
             // Bit 1 remains unused to avoid conflicting with stale external readers.
             int flags = 0;
-            var level = Minecraft.getInstance().level;
+            float cameraWaterDepth = 0.0f;
             if (level != null) {
                 cameraBlockPos.set(Mth.floor(camX), Mth.floor(camY), Mth.floor(camZ));
                 // Height-aware, mirroring vanilla's own Camera.getFluidInCamera(): a plain block-granular
@@ -1070,14 +1118,26 @@ public final class RtComposite {
                 FluidState fs = level.getFluidState(cameraBlockPos);
                 if (fs.is(FluidTags.WATER) && camY < cameraBlockPos.getY() + fs.getHeight(level, cameraBlockPos)) {
                     flags |= 0b01;
+                    // The medium starts at the eye, but in-scatter needs the distance from the actual
+                    // upper water surface. Walk the contiguous water column once per frame instead of
+                    // treating the eye's current block top as the surface when the eye is deep.
+                    waterSurfacePos.set(cameraBlockPos);
+                    while (waterSurfacePos.getY() < level.getMaxY()) {
+                        waterSurfacePos.move(0, 1, 0);
+                        if (!level.getFluidState(waterSurfacePos).is(FluidTags.WATER)) {
+                            waterSurfacePos.move(0, -1, 0);
+                            break;
+                        }
+                    }
+                    FluidState surfaceFluid = level.getFluidState(waterSurfacePos);
+                    float surfaceY = waterSurfacePos.getY() + (surfaceFluid.is(FluidTags.WATER)
+                            ? surfaceFluid.getHeight(level, waterSurfacePos) : 1.0f);
+                    cameraWaterDepth = Math.max(0.0f, surfaceY - (float) camY);
                 }
             }
             if (waterWaves()) {
                 flags |= 0b10000; // animated water wave normals
             }
-            WeatherState weather = WeatherSystem.sample(
-                    level, camX, camY, camZ,
-                    Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false));
             if (weather.cloudsEnabled() || weather.highCloudsEnabled()) {
                 flags |= 1 << 8;
             }
@@ -1086,6 +1146,64 @@ public final class RtComposite {
             }
             if (weather.snow()) {
                 flags |= 1 << 10;
+            }
+            if (weather.realisticRainEnabled()) {
+                flags |= 1 << 11;
+            }
+            if (weather.rainWetnessEnabled()) {
+                flags |= 1 << 12;
+            }
+
+            // Auto-exposure gets a scene-aware bias only after the camera medium and solar elevation are
+            // known. Manual exposure ignores it, and the bias is applied inside the resolve's absolute
+            // clamp so it can lift dark underwater/night scenes without overriding highlight protection.
+            boolean submerged = (flags & 0b01) != 0;
+            var skyProbe = Minecraft.getInstance().gameRenderer.mainCamera().attributeProbe();
+            float skyPartial = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
+            float sunAngle = skyProbe.getValue(EnvironmentAttributes.SUN_ANGLE, skyPartial)
+                    * (float) (Math.PI / 180.0);
+            float noonTilt = LOOK.sky().sunNoonSouthTiltDegrees() * (float) (Math.PI / 180.0);
+            boolean night = Math.cos(noonTilt) * Math.cos(sunAngle) < -0.02f;
+            var player = Minecraft.getInstance().player;
+            boolean nightVision = player != null && player.hasEffect(MobEffects.NIGHT_VISION);
+            boolean conduitPower = player != null && player.hasEffect(MobEffects.CONDUIT_POWER);
+            boolean waterBreathing = player != null && player.hasEffect(MobEffects.WATER_BREATHING);
+            float sceneEvBias = 0.0f;
+            int sceneFlags = 0;
+            if (submerged) {
+                sceneEvBias += CausticaConfig.Rt.Exposure.UNDERWATER_EV_BIAS.value();
+                sceneFlags |= RtExposure.SCENE_FLAG_SUBMERGED;
+            }
+            if (night) {
+                sceneEvBias += CausticaConfig.Rt.Exposure.NIGHT_EV_BIAS.value();
+                sceneFlags |= RtExposure.SCENE_FLAG_NIGHT;
+            }
+            if (submerged && night) {
+                sceneEvBias += CausticaConfig.Rt.Exposure.UNDERWATER_NIGHT_EV_BIAS.value();
+            }
+            if (nightVision) {
+                sceneEvBias += 2.0f;
+                sceneFlags |= RtExposure.SCENE_FLAG_NIGHT_VISION;
+            }
+            if (conduitPower) {
+                sceneEvBias += 1.0f;
+                sceneFlags |= RtExposure.SCENE_FLAG_CONDUIT_POWER;
+            }
+            if (waterBreathing) {
+                sceneFlags |= RtExposure.SCENE_FLAG_WATER_BREATHING;
+            }
+            exposure.beginFrame(graphicsUseWaiter, sceneEvBias, sceneFlags);
+            dynamicLights.update(ctx, level, camX, camY, camZ,
+                    terrain.blockX, terrain.blockY, terrain.blockZ,
+                    graphicsUse, graphicsUseWaiter);
+            if (dynamicLights.active()) {
+                flags |= 1 << 13;
+            }
+            if (dynamicLights.fadeActive()) {
+                flags |= 1 << 15;
+            }
+            if (terrain.lodTableAddress() != 0L) {
+                flags |= 1 << 14;
             }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint
@@ -1111,7 +1229,7 @@ public final class RtComposite {
             // float precision). hitPos.xz (rebased) + anchor reconstructs a world-pinned coordinate, so the
             // ripple pattern stays fixed in the world as the player moves and the rebase origin shifts.
             Float4 waterAnchor = new Float4(terrain.blockX & WATER_ANCHOR_MASK,
-                    terrain.blockZ & WATER_ANCHOR_MASK, priorWaterWaveTime, 0f);
+                    terrain.blockZ & WATER_ANCHOR_MASK, priorWaterWaveTime, cameraWaterDepth);
 
             // Rebuild the TLAS this frame from static section instances merged with dynamic entity
             // instances, bind it into the pipeline's descriptor ring, record the build, then barrier so
@@ -1179,7 +1297,19 @@ public final class RtComposite {
                     CausticaConfig.Rt.Lights.RIS_CANDIDATES.value(),
                     // Must be the SAME value the exposure resolve divides out this frame (it reads it
                     // from the same RtExposure accessor), or the two stop cancelling.
-                    exposure.preExposure()
+                    exposure.preExposure(),
+                    new Float4(weather.rainIntensity(), weather.wetness(),
+                            weather.puddleCoverage(), weather.rainTime()),
+                    new Float4(weather.windX(), weather.windZ(),
+                            weather.rainSpeed(), weather.rainStreakLength()),
+                    new Float4(weather.wetnessStrength(), weather.wetnessRoughness(),
+                            weather.rainSplashStrength(), weather.puddleRippleStrength()),
+                    new Float4(terrain.blockX & WATER_ANCHOR_MASK, (float) terrain.blockY,
+                            terrain.blockZ & WATER_ANCHOR_MASK, 1f),
+                    new Float4(weather.rainDensity(), weather.rainMaxDistance(),
+                            weather.rainSplashRadius(), weather.previousRainTime()),
+                    new Int4(dynamicLights.count(), dynamicLights.capacity(),
+                            dynamicLights.stateFlags(), dynamicLights.generation())
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);
             // Upload any entity textures registered this frame into the bindless set before the trace.
@@ -1215,7 +1345,8 @@ public final class RtComposite {
                     terrain.lightBufferAddress(), terrain.lightAliasBufferAddress(),
                     terrain.lightLocalAliasBufferAddress(), terrain.lightGridCellBufferAddress(),
                     terrain.lightGridSpanBufferAddress(), continuationQueue.deviceAddress,
-                    (int) frameCounter).write(pushConstants);
+                    (int) frameCounter, dynamicLights.bufferAddress(),
+                    terrain.lodTableAddress()).write(pushConstants);
             // Sky LUTs, from the same WorldPush slot the trace is about to read: the sky the LUT holds and
             // the sky the frame shades are built from one set of angles, not two. Recorded here (after the
             // push flush, before the trace) so the miss shader's very first fetch sees this frame's dome.
@@ -1272,6 +1403,31 @@ public final class RtComposite {
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // exposure image visible to the display mapper
 
+            // Rain is a display-res procedural composite after reconstruction and before bloom. The
+            // scene image stays pre-exposed; the shader adds pre-exposed rain radiance and the display
+            // stage divides the shared pre-exposure out exactly once.
+            RtImage displayScene = rrOutput;
+            if (rainComposite) {
+                // Single-buffered by design: this dispatch and every read of its output below are in
+                // this command buffer. encoder.execute() defers that buffer into the frame's
+                // graphics-queue submission; the next frame is submitted later on the same queue
+                // after the full end-of-frame barrier, so no ring buffer is required.
+                try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "rain composite");
+                     RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.rain")) {
+                    rainPipeline.dispatch(cmd, pushBuf.deviceAddress, dynamicLights.bufferAddress(),
+                            terrain.lightBufferAddress(), terrain.lightGridCellBufferAddress(),
+                            terrain.lightGridSpanBufferAddress(),
+                            terrain.lightLocalAliasBufferAddress(),
+                            renderW, renderH, displayW, displayH, 0, (int) frameCounter);
+                }
+                displayScene = rainPipeline.outputImage();
+            }
+            displayPipeline.setImages(displayImage.view, displayScene.view, exposure.image().view,
+                    hdrDisplayImage.view, sdrToneLut.view(), sdrToneLut.sampler(), hdrToneLut.view(),
+                    hdrToneLut.sampler(), lookLut.view(), lookLut.sampler(), bloomLevels[0].view,
+                    bloomPipeline.sampler());
+            bloomPipeline.setImages(displayScene.view, exposure.image().view, bloomLevels);
+
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "bloom");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.bloom")) {
                 RtLookPackage.Bloom bloom = LOOK.bloom();
@@ -1320,6 +1476,43 @@ public final class RtComposite {
         // every owner in this frame's manifest is protected through the final overlay consumer.
         RtEntities.INSTANCE.markGraphicsUse(frameEntities, graphicsUse);
         exposure.markStateReadbackUse(graphicsUse);
+    }
+
+    /**
+     * Write this frame's guide depth into {@code main}'s depth attachment. This runs after the RT
+     * composite has been submitted and before vanilla's weather fallback, so the weather pass can
+     * depth test against the ray-traced scene instead of an unrelated stale attachment.
+     *
+     * @return {@code true} when the copy was recorded and submitted
+     */
+    public boolean copyGuideDepthTo(RenderTarget main) {
+        RenderSystem.assertOnRenderThread();
+        if (failed || depthCopyPipeline == null || gDepth == null || main == null
+                || main.getDepthTexture() == null || main.getDepthTextureView() == null) {
+            return false;
+        }
+        RtContext ctx = RtContext.currentOrNull();
+        if (ctx == null) {
+            return false;
+        }
+        long destinationImage = vkImage(main.getDepthTexture());
+        long destinationView = vkImageView(main.getDepthTextureView());
+        if (destinationImage == 0L || destinationView == 0L) {
+            return false;
+        }
+        var encoder = (VulkanCommandEncoder) ((CommandEncoderAccessor)
+                RenderSystem.getDevice().createCommandEncoder()).caustica$getBackend();
+        VkCommandBuffer cmd = encoder.allocateAndBeginTransientCommandBuffer();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VulkanCommandEncoder.memoryBarrier(cmd, stack);
+            depthCopyPipeline.copy(cmd, gDepth, destinationView, main.width, main.height);
+            VulkanCommandEncoder.memoryBarrier(cmd, stack);
+        }
+        if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
+            throw new IllegalStateException("vkEndCommandBuffer(guide depth copy) failed");
+        }
+        encoder.execute(cmd);
+        return true;
     }
 
     /**
@@ -1501,6 +1694,8 @@ public final class RtComposite {
             continuationQueue = null;
         }
         destroyGuideImages();
+        dynamicLights.destroy();
+        rainHeightmap.destroy();
         exposure.destroy();
         if (displayPipeline != null) {
             displayPipeline.destroy();
@@ -1509,6 +1704,14 @@ public final class RtComposite {
         if (bloomPipeline != null) {
             bloomPipeline.destroy();
             bloomPipeline = null;
+        }
+        if (rainPipeline != null) {
+            rainPipeline.destroy();
+            rainPipeline = null;
+        }
+        if (depthCopyPipeline != null) {
+            depthCopyPipeline.destroy();
+            depthCopyPipeline = null;
         }
         if (skyLut != null) {
             skyLut.destroy();
@@ -1633,11 +1836,24 @@ public final class RtComposite {
         return region;
     }
 
-    /** Whether the HDR present path (HDR image + combined UI -> PQ swapchain) should replace the vanilla SDR blit. */
+    /**
+     * Whether the HDR present path (HDR image + combined UI -> PQ swapchain) should replace the vanilla
+     * SDR blit. False on frames where vanilla rain was drawn into the SDR target and must be presented.
+     */
     public boolean isHdrPresentActive() {
         return CausticaConfig.Rt.Hdr.enabled()
                 && hdrWrittenThisFrame
+                && !hdrPresentSuppressedThisFrame
                 && hdrDisplayImage != null;
+    }
+
+    /**
+     * Suppress HDR presentation for the current frame after vanilla weather has been rendered into the
+     * SDR main target. The UI overlay then composites into that same target and the existing SDR->PQ
+     * present path carries both the UI and the vanilla rain to the PQ swapchain.
+     */
+    public void suppressHdrPresentForVanillaRain() {
+        hdrPresentSuppressedThisFrame = true;
     }
 
     /**
@@ -1771,9 +1987,9 @@ public final class RtComposite {
     }
 
     /**
-     * Whether a non-RT frame (menu, title panorama, loading screen) should be SDR-&gt;PQ converted for
-     * present instead of vanilla's raw SDR blit. True when the PQ swapchain is active but this frame did
-     * not produce an HDR image ({@link #isHdrPresentActive()} false).
+     * Whether this frame should be SDR-&gt;PQ converted for present instead of using the HDR image.
+     * True for a non-RT frame (menu, title panorama, loading screen) or an RT frame whose vanilla-rain
+     * fallback has suppressed HDR presentation, whenever the PQ swapchain is active.
      */
     public boolean isPqSdrPresentActive() {
         // The conversion is needed only while the CURRENT swapchain is PQ and this frame has no HDR
@@ -1784,11 +2000,11 @@ public final class RtComposite {
     }
 
     /**
-     * Present a non-RT (menu/loading) frame to the PQ swapchain: convert the SDR main target (sRGB-encoded
-     * rgba8, GENERAL layout, already holding the composited panorama + UI) to PQ-encoded at paper white via
-     * a compute pass into {@link #sdrPresentImage}, then blit that into the swapchain. Mirrors
-     * {@link #presentHdr} barrier-for-barrier; returns false (keep vanilla SDR blit) if resources are
-     * unavailable.
+     * Present an SDR-authored frame to the PQ swapchain: convert the SDR main target (sRGB-encoded
+     * rgba8, GENERAL layout, already holding the composited world + UI and, when applicable, vanilla
+     * weather) to PQ-encoded at paper white via a compute pass into {@link #sdrPresentImage}, then blit
+     * that into the swapchain. Mirrors {@link #presentHdr} barrier-for-barrier; returns false (keep
+     * vanilla SDR blit) if resources are unavailable.
      */
     public boolean presentSdrToPq(VulkanCommandEncoder enc, long swapchainImage, int swapW, int swapH,
             long sdrMainView, long acquireSem, long presentSem) {

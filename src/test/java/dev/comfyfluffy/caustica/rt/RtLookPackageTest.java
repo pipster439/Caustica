@@ -39,6 +39,14 @@ final class RtLookPackageTest {
     }
 
     @Test
+    void defaultPackageCalibratesDarkAdaptation() {
+        RtLookPackage look = RtLookPackage.current();
+        assertEquals(-18.0f, look.exposure().minEv());
+        assertEquals(3.0f, look.exposure().maxEv());
+        assertEquals(6, look.packageVersion());
+    }
+
+    @Test
     void rejectsUnknownSchema() {
         assertThrows(IllegalArgumentException.class, () -> parse(VALID.replace("\"schemaVersion\":5",
                 "\"schemaVersion\":4")));

@@ -4,6 +4,7 @@ import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import dev.comfyfluffy.caustica.client.VanillaRenderController;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
+import dev.comfyfluffy.caustica.rt.weather.VanillaRainFallback;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -49,6 +50,8 @@ public abstract class LevelRendererMixin {
 			return;
 		}
 
+		VanillaRainFallback.capture(cameraState, modelViewMatrix, terrainFog,
+				this.levelRenderState.weatherRenderState);
 		VanillaRenderController.INSTANCE.markWorldSkipped();
 		ci.cancel();
 	}

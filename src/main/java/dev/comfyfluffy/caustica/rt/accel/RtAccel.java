@@ -397,6 +397,41 @@ public final class RtAccel {
     }
 
     /**
+     * Prepare a split far-terrain LOD BLAS. The index buffer is ordered solid triangles first and water
+     * triangles last; the four fixed geometries keep the terrain SBT material indices stable. Solid
+     * geometry is opaque, while water runs the water any-hit record so shadow rays transmit through it.
+     * The acceleration-structure backing is allocated in the graphics/async-compute concurrent-sharing
+     * domain because the build is recorded on the RT compute queue and the finished BLAS is read by the
+     * graphics ray-tracing queue. LOD tiles do not use opacity micromaps or BLAS compaction.
+     */
+    public static PreparedBlas prepareLodBlas(RtContext ctx, RtBuffer positions, int vertexCount,
+                                              RtBuffer indices, int[] bucketTris, String label) {
+        VkDevice vk = ctx.vk();
+        String debugLabel = labelOr(label, "terrain LOD BLAS");
+        RtBuffer backing = null;
+        RtBuffer scratch = null;
+        RtAccel accel = null;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkAccelerationStructureBuildSizesInfoKHR sizes = queryTerrainBlasSizes(vk, stack, positions,
+                    indices, vertexCount, bucketTris, null, false);
+            backing = ctx.createAsyncBuffer(sizes.accelerationStructureSize(),
+                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false, debugLabel + " backing");
+            scratch = createScratchBuffer(ctx, sizes.buildScratchSize(), debugLabel + " build scratch");
+            accel = createBlasOn(ctx, stack, backing, sizes.accelerationStructureSize(), true, debugLabel);
+            return PreparedBlas.terrain(accel, scratch, null, positions.deviceAddress,
+                    indices.deviceAddress, vertexCount - 1, bucketTris, null, debugLabel);
+        } catch (Throwable t) {
+            if (scratch != null) scratch.destroy();
+            if (accel != null) {
+                accel.destroy();
+            } else if (backing != null) {
+                backing.destroy();
+            }
+            throw t;
+        }
+    }
+
+    /**
      * Allocate a terrain section BLAS split into fixed material buckets (any-hit opt). {@code bucketTris}
      * holds triangle counts in {@link #TERRAIN_BUCKETS} order: solid, cutout, translucent, water. All
      * geometries reference the same packed vertex/index buffers; zero-triangle buckets are kept so

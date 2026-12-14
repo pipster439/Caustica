@@ -21,7 +21,8 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
 /**
- * Player-facing controls for the runtime weather, volumetric cloud, and height-fog settings.
+ * Player-facing controls for the runtime weather, volumetric cloud, rain/wetness, dynamic-light,
+ * exposure, and distant-terrain LOD settings.
  *
  * <p>Every widget writes through its {@link CausticaConfig} setting immediately, so the renderer sees the
  * new value on its next frame. {@code Save} persists the live values to {@code caustica.toml}; {@code Reload}
@@ -58,6 +59,63 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Weather.STORM_LIGHT_STRENGTH));
         list.addBig(percentOption("caustica.options.weather.stormSkyDarkening",
                 CausticaConfig.Rt.Weather.STORM_SKY_DARKENING));
+
+        list.addHeader(Component.translatable("caustica.options.rain.header"));
+        list.addBig(boolOption("caustica.options.rain.realisticRain",
+                CausticaConfig.Rt.Weather.REALISTIC_RAIN));
+        list.addBig(boolOption("caustica.options.rain.wetness",
+                CausticaConfig.Rt.Weather.RAIN_WETNESS));
+        list.addBig(floatOption("caustica.options.rain.density", CausticaConfig.Rt.Weather.RAIN_DENSITY,
+                0, 200, 100.0f, "%.2f", "caustica.options.unit.scale"));
+        list.addBig(floatOption("caustica.options.rain.speed", CausticaConfig.Rt.Weather.RAIN_SPEED,
+                4, 64, 1.0f, "%.0f", "caustica.options.unit.blocksPerSecond"));
+        list.addBig(floatOption("caustica.options.rain.streakLength", CausticaConfig.Rt.Weather.RAIN_STREAK_LENGTH,
+                1, 80, 10.0f, "%.1f", "caustica.options.unit.blocks"));
+        list.addBig(percentOption("caustica.options.rain.splashStrength",
+                CausticaConfig.Rt.Weather.RAIN_SPLASH_STRENGTH));
+        list.addBig(floatOption("caustica.options.rain.maxDistance", CausticaConfig.Rt.Weather.RAIN_MAX_DISTANCE,
+                8, 128, 1.0f, "%.0f", "caustica.options.unit.blocks"));
+        list.addBig(percentOption("caustica.options.rain.wetnessStrength",
+                CausticaConfig.Rt.Weather.WETNESS_STRENGTH));
+        list.addBig(percentOption("caustica.options.rain.puddleCoverage",
+                CausticaConfig.Rt.Weather.PUDDLE_COVERAGE));
+        list.addBig(percentOption("caustica.options.rain.puddleRipples",
+                CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH));
+
+        list.addHeader(Component.translatable("caustica.options.lighting.header"));
+        list.addBig(boolOption("caustica.options.lighting.dynamicLights",
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS));
+        list.addBig(floatOption("caustica.options.lighting.dynamicLightBrightness",
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS, 0, 400, 100.0f, "%.2f",
+                "caustica.options.unit.scale"));
+        list.addBig(intOption("caustica.options.lighting.dynamicLightMaxCount",
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_MAX_COUNT, 0, 256, null));
+        list.addBig(floatOption("caustica.options.lighting.dynamicLightRange",
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_RANGE_MULTIPLIER, 25, 400, 100.0f, "%.2f",
+                "caustica.options.unit.scale"));
+        list.addBig(boolOption("caustica.options.lighting.dynamicLightUnderwater",
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_UNDERWATER_EXTINGUISH));
+
+        list.addHeader(Component.translatable("caustica.options.exposure.header"));
+        list.addBig(floatOption("caustica.options.exposure.underwaterBias",
+                CausticaConfig.Rt.Exposure.UNDERWATER_EV_BIAS, -40, 40, 10.0f, "%.1f",
+                "caustica.options.unit.ev"));
+        list.addBig(floatOption("caustica.options.exposure.underwaterNightBias",
+                CausticaConfig.Rt.Exposure.UNDERWATER_NIGHT_EV_BIAS, -40, 40, 10.0f, "%.1f",
+                "caustica.options.unit.ev"));
+        list.addBig(floatOption("caustica.options.exposure.nightBias",
+                CausticaConfig.Rt.Exposure.NIGHT_EV_BIAS, -40, 40, 10.0f, "%.1f",
+                "caustica.options.unit.ev"));
+
+        list.addHeader(Component.translatable("caustica.options.terrainLod.header"));
+        list.addBig(boolOption("caustica.options.terrainLod.enabled",
+                CausticaConfig.Rt.Terrain.LOD_ENABLED));
+        list.addBig(intOption("caustica.options.terrainLod.fullDetailChunks",
+                CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, 0, 256, null));
+        list.addBig(intOption("caustica.options.terrainLod.maxDistanceChunks",
+                CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS, 16, 256, null));
+        list.addBig(boolOption("caustica.options.terrainLod.diskCache",
+                CausticaConfig.Rt.Terrain.LOD_DISK_CACHE));
 
         list.addHeader(Component.translatable("caustica.options.clouds.header"));
         list.addBig(boolOption("caustica.options.clouds.enabled", CausticaConfig.Rt.Weather.CLOUDS_ENABLED));

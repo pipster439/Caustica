@@ -16,6 +16,7 @@
 
 import world_common;
 import world_core;
+import medium;
 
 public static const float WATER_WAVE_STRENGTH = 0.3;  // slope scale (higher = choppier glints / more broken reflections)
 public static const float WAVE_SPEED = 0.8;           // global time scale; dispersion keeps relative speeds physical
@@ -23,6 +24,33 @@ public static const int   WAVE_COUNT = 10;            // λ = 14 m … 0.38 m (e
 public static const float WAVE_G = 9.81;
 public static const float2 WAVE_WIND = normalize(float2(1.0, 0.35)); // dominant travel direction
 public static const float WAVE_MEANDER = 1.1;         // crest phase-wobble amplitude (rad) on the long components
+// Isotropic scattering coefficient per block. Absorption carries the biome tint, so this stays
+// nearly neutral and the in-scattered fill keeps the water's blue-green transmission instead of
+// re-brightening the red channel the tint absorbed.
+public static const float3 WATER_SCATTERING = float3(0.006, 0.007, 0.008);
+// Fraction of sky radiance that crosses a flat water surface. The refracted cone actually
+// concentrates the sky by about the square of the index ratio (~1.77) while the interface reflects
+// only ~2%; this scalar deliberately ignores that concentration and keeps a small Fresnel loss, so
+// the fill stays conservative.
+public static const float WATER_SURFACE_TRANSMISSION = 0.96;
+// A miss inside a water volume has no known exit. The fill uses this short bound instead of the ray's
+// far plane so unknown geometry cannot become a window to the sky.
+public static const float WATER_MISS_SCATTER_DISTANCE = 32.0;
+
+// Depth below the camera's water surface at the midpoint of a ray segment. The host publishes the
+// eye's depth in waterAnchor.w; camOffset.y is the eye's terrain-rebased Y, so the surface Y stays in
+// the same space as every hit position. A zero host depth means the camera is above water, and the
+// caller deliberately falls back to the surface-adjacent (depth 0) form.
+public float waterDepthAtMidpoint(float3 start, float3 dir, float distanceBlocks) {
+    float cameraDepth = max(worldPush.waterAnchor.w, 0.0);
+    if (cameraDepth <= 0.0) {
+        return 0.0;
+    }
+    float surfaceY = worldPush.camOffset.y + cameraDepth;
+    float midpointY = start.y + dir.y * max(distanceBlocks, 0.0) * 0.5;
+    return max(surfaceY - midpointY, 0.0);
+}
+
 public float waterWaveLodWeight(float wavelength, float footprint) {
     float cyclesPerPixel = max(footprint, 0.0) / max(wavelength, 1.0e-4);
     return 1.0 - smoothstep(0.25, 0.5, cyclesPerPixel);
@@ -151,4 +179,21 @@ public float waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
     // clamp bounds the fold-line spikes whose energy the surrounding darkening already paid for.
     float focus = (CAUSTIC_EPS * CAUSTIC_EPS) / max(det, 1.0e-5);
     return lerp(1.0, min(focus, CAUSTIC_MAX), fade);
+}
+
+// Radiance scattered toward the viewer by one water segment. `surfaceSkyRadiance` is the sky
+// radiance incident on the water surface directly above the segment, in linear ACEScg (including
+// weather storm scaling). `depthBlocks` is the water column between that surface and the segment
+// midpoint; pass 0 when the segment starts at the surface or the depth is unknown. The result is
+// bounded by the sky term, inherits the water's per-channel extinction, and approaches a dim
+// blue-green ambient as optical depth grows instead of leaving the volume black.
+public float3 waterInScatter(float3 surfaceSkyRadiance, float3 extinction, float depthBlocks,
+                             float distanceBlocks) {
+    float3 ambient = max(surfaceSkyRadiance, float3(0.0)) * WATER_SURFACE_TRANSMISSION
+            * exp(-max(extinction, float3(0.0)) * max(depthBlocks, 0.0));
+    return mediumInScatter(ambient, extinction, WATER_SCATTERING, distanceBlocks);
+}
+
+public float3 waterInScatter(float3 surfaceSkyRadiance, float3 extinction, float distanceBlocks) {
+    return waterInScatter(surfaceSkyRadiance, extinction, 0.0, distanceBlocks);
 }

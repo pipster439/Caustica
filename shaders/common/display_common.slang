@@ -45,6 +45,10 @@ public struct ExposureResolvePush {
     public float preExposure;
     // resetSeq invalidates GPU exposure history without a host write or fence.
     public uint resetSeq;
+    // Scene state adds a host-composed EV bias without changing the package's photometric curve.
+    // Bit 0 marks a submerged camera; bit 1 marks a night scene.
+    public float sceneEvBias;
+    public uint sceneFlags;
 };
 
 // Persistent auto-exposure controller state. This shared definition is also reflected into

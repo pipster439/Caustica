@@ -7,7 +7,9 @@ package dev.comfyfluffy.caustica.rt.weather;
  * cannot move their geometry. Wind is in blocks per second, fog density and falloff are per block, and
  * the anchor wraps the camera's world-space XZ position to a small periodic domain for stable noise
  * sampling. Storm transmittance and sky scale are independent of the cloud switches so precipitation
- * still attenuates direct sunlight and darkens the sky when volumetric clouds are disabled.
+ * still attenuates direct sunlight and darkens the sky when volumetric clouds are disabled. Rain
+ * response values are resolved here so the ray-tracing push and the rain composite consume one
+ * validated snapshot rather than reading live config independently.
  */
 public record WeatherState(
         boolean cloudsEnabled,
@@ -39,7 +41,8 @@ public record WeatherState(
         float highCloudThickness,
         float highCloudDetailScale,
         float stormSunTransmittance,
-        float stormSkyScale) {
+        float stormSkyScale,
+        Rain rain) {
     private static final float ANCHOR_PERIOD = 4096.0f;
     private static final float MIN_HIGH_CLOUD_THICKNESS = 8.0f;
     private static final float MAX_HIGH_CLOUD_THICKNESS = 128.0f;
@@ -79,6 +82,72 @@ public record WeatherState(
         highCloudDetailScale = clamp(highCloudDetailScale, 0.25f, 4.0f);
         stormSunTransmittance = clamp01(stormSunTransmittance);
         stormSkyScale = clamp01(stormSkyScale);
+        java.util.Objects.requireNonNull(rain, "rain");
+    }
+
+    /** Effective streak intensity, independent of the smoothed surface-wetness amount. */
+    public float rainIntensity() {
+        return rain.intensity();
+    }
+
+    public float wetness() {
+        return rain.wetness();
+    }
+
+    public float puddleCoverage() {
+        return rain.puddleCoverage();
+    }
+
+    public float rainTime() {
+        return rain.time();
+    }
+
+    public float previousRainTime() {
+        return rain.previousTime();
+    }
+
+    public boolean realisticRainEnabled() {
+        return rain.realisticRainEnabled();
+    }
+
+    public boolean rainWetnessEnabled() {
+        return rain.wetnessEnabled();
+    }
+
+    public float rainDensity() {
+        return rain.density();
+    }
+
+    public float rainSpeed() {
+        return rain.speed();
+    }
+
+    public float rainStreakLength() {
+        return rain.streakLength();
+    }
+
+    public float rainSplashStrength() {
+        return rain.splashStrength();
+    }
+
+    public float rainSplashRadius() {
+        return rain.splashRadius();
+    }
+
+    public float rainMaxDistance() {
+        return rain.maxDistance();
+    }
+
+    public float wetnessStrength() {
+        return rain.wetnessStrength();
+    }
+
+    public float wetnessRoughness() {
+        return rain.wetnessRoughness();
+    }
+
+    public float puddleRippleStrength() {
+        return rain.puddleRippleStrength();
     }
 
     private static float clamp01(float value) {
@@ -99,5 +168,57 @@ public record WeatherState(
 
     private static float finite(float value, float fallback) {
         return Float.isFinite(value) ? value : fallback;
+    }
+
+    /**
+     * Rain configuration and its two time-varying outputs. {@code intensity} is the effective streak
+     * intensity after the realistic-rain switch and snow suppression; {@code wetness} remains valid
+     * when streaks are disabled because the two features toggle independently.
+     */
+    public record Rain(
+            boolean realisticRainEnabled,
+            boolean wetnessEnabled,
+            float intensity,
+            float wetness,
+            float puddleCoverage,
+            float time,
+            float previousTime,
+            float density,
+            float speed,
+            float streakLength,
+            float splashStrength,
+            float splashRadius,
+            float maxDistance,
+            float wetnessStrength,
+            float wetnessRoughness,
+            float puddleRippleStrength) {
+
+        public Rain {
+            intensity = realisticRainEnabled ? clamp01(intensity) : 0.0f;
+            wetness = wetnessEnabled ? clamp01(wetness) : 0.0f;
+            // Puddles are a subset of the wet surface, never an independent water film.
+            puddleCoverage = wetnessEnabled
+                    ? Math.min(clamp01(puddleCoverage), wetness) : 0.0f;
+            time = Math.max(finite(time, 0.0f), 0.0f);
+            previousTime = Math.max(finite(previousTime, time), 0.0f);
+            previousTime = Math.min(previousTime, time);
+            density = clamp(density, 0.0f, 2.0f);
+            speed = clamp(speed, 4.0f, 64.0f);
+            streakLength = clamp(streakLength, 0.1f, 8.0f);
+            splashStrength = clamp01(splashStrength);
+            splashRadius = clamp(splashRadius, 0.05f, 1.0f);
+            maxDistance = clamp(maxDistance, 8.0f, 128.0f);
+            wetnessStrength = clamp01(wetnessStrength);
+            wetnessRoughness = clamp(wetnessRoughness, 0.05f, 1.0f);
+            puddleRippleStrength = clamp01(puddleRippleStrength);
+        }
+
+        public boolean rainActive() {
+            return realisticRainEnabled && intensity > 0.0f;
+        }
+
+        public boolean wetnessActive() {
+            return wetnessEnabled && wetness > 0.0f;
+        }
     }
 }

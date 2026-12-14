@@ -2,6 +2,7 @@ package dev.comfyfluffy.caustica.client;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import dev.comfyfluffy.caustica.rt.RtComposite;
+import dev.comfyfluffy.caustica.rt.weather.VanillaRainFallback;
 
 /**
  * RT composite seam. Brackets vanilla's level-rendering section in {@code GameRenderer.render}: the
@@ -50,6 +51,11 @@ public final class WorldRenderScaler {
 			}
 			boolean success = RtComposite.INSTANCE.composite(mainTarget.getColorTexture(), mainTarget.width, mainTarget.height);
 			VanillaRenderController.INSTANCE.markRtCompositeResult(success);
+			if (success) {
+				VanillaRainFallback.renderAfterComposite(mainTarget);
+			} else {
+				VanillaRainFallback.discard();
+			}
 		}
 	}
 

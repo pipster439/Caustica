@@ -113,11 +113,7 @@ float3 stars(float3 dir, SkyState state, float3 extinction) {
 
 /** Atmosphere in-scatter for a world direction: both bodies' slices of this frame's sky-view LUT. */
 float3 skyDome(float3 dir, SkyState state) {
-    float2 sunUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
-            lightViewCosine(dir, state.sunDir), SKY_VIEW_BODY_SUN);
-    float2 moonUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
-            lightViewCosine(dir, state.moonDir), SKY_VIEW_BODY_MOON);
-    return skyViewLut.SampleLevel(sunUv, 0.0).rgb + skyViewLut.SampleLevel(moonUv, 0.0).rgb;
+    return skyViewRadiance(skyViewLut, dir, state);
 }
 
 [shader("miss")]
@@ -131,8 +127,9 @@ void main(inout Payload payload) {
     float3 color = skyDome(dir, state);
     // Airglow plus integrated unresolved starlight: the real floor of a moonless night sky (~1e-3 cd/m²),
     // isotropic because it is emitted by the upper atmosphere itself rather than scattered from a body.
-    // Multiple scattering is in the LUT, so this remains a flat, physically small constant.
-    color += state.airglowLuminance;
+    // The layer sits above the viewer, so a below-horizon ray hits the planet and must not see it. The
+    // narrow smoothstep keeps the cutoff free of a hard seam while matching the starfield's horizon gate.
+    color += state.airglowLuminance * smoothstep(0.0, 0.01, dir.y);
 
     // Extinction along the view ray: stars redden and dim into the horizon on exactly the curve the sky
     // itself follows, because it is the same LUT that produced the sky. Zero angular radius — a star is a
@@ -158,7 +155,7 @@ void main(inout Payload payload) {
             float limb = sunLimbDarkening(mu)
                     / sunLimbSolidAngleMean(state.sunAngularRadius);
             float3 sunExtinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
-                    dir, 0.0);
+                    dir, state.sunAngularRadius);
             color += discRadiance(state.sunIlluminance, state.sunAngularRadius)
                     * limb * coverage * sunExtinction * stormSunScale;
         }
@@ -170,12 +167,13 @@ void main(inout Payload payload) {
                     state.moonEarthshine);
             float maria = moonSurfaceAlbedo(normal);
             float3 moonExtinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
-                    dir, 0.0);
+                    dir, state.moonAngularRadius);
             color += discRadiance(state.moonFullIlluminance, state.moonAngularRadius)
                     * shade * maria * coverage * moonExtinction * stormSunScale;
         }
-        // No separate horizon gate on either body. A set sun or moon goes dark because its extinction is
-        // zero below the horizon, matching the NEE visibility test.
+        // No separate horizon gate on either body. Extinction fades over the body's own angular radius,
+        // the same radius NEE uses for its horizon softness, so the drawn disc and its direct light set
+        // together instead of the disc switching off at a mathematical line.
     }
 
     // Volumetric weather is layered camera-to-background: front fog, the near deck, fog between the

@@ -1,0 +1,243 @@
+package dev.comfyfluffy.caustica.rt.terrain.lod;
+
+import java.util.Arrays;
+
+/**
+ * Immutable, column-granular far-terrain summary for one 16x16 chunk.
+ *
+ * <p>Each column stores a fixed-point surface height, a fixed-point water surface height, one
+ * representative linear-BT.709 albedo, linear roughness, metalness, and the LOD material flags. The
+ * packed representation is also the on-disk payload unit; keeping the same quantized values in memory
+ * and on disk avoids a second conversion path between extraction, meshing, and cache reloads.
+ */
+public final class LodChunkSummary {
+    public static final int COLUMNS = 16 * 16;
+    public static final int WORDS_PER_COLUMN = 3;
+    public static final int WORD_COUNT = COLUMNS * WORDS_PER_COLUMN;
+    public static final int NO_SURFACE = Short.MIN_VALUE;
+    public static final int NO_WATER = Short.MIN_VALUE;
+    public static final int FLAG_WATER = 1;
+
+    private static final int ALBEDO_MASK = 0x00FF_FFFF;
+    private static final int FLAGS_SHIFT = 24;
+    private static final int HEIGHT_SCALE = 16;
+
+    private final int chunkX;
+    private final int chunkZ;
+    private final int[] columns;
+
+    public LodChunkSummary(int chunkX, int chunkZ, int[] columns) {
+        if (columns.length != WORD_COUNT) {
+            throw new IllegalArgumentException("Expected " + WORD_COUNT + " column words, got " + columns.length);
+        }
+        this.chunkX = chunkX;
+        this.chunkZ = chunkZ;
+        this.columns = columns.clone();
+    }
+
+    public int chunkX() {
+        return chunkX;
+    }
+
+    public int chunkZ() {
+        return chunkZ;
+    }
+
+    public int surfaceYQ(int column) {
+        return (short) (columns[column * WORDS_PER_COLUMN] & 0xFFFF);
+    }
+
+    public int waterYQ(int column) {
+        return (short) ((columns[column * WORDS_PER_COLUMN] >>> 16) & 0xFFFF);
+    }
+
+    public boolean hasSurface(int column) {
+        return surfaceYQ(column) != NO_SURFACE;
+    }
+
+    public boolean hasWater(int column) {
+        return waterYQ(column) != NO_WATER;
+    }
+
+    public float surfaceY(int column) {
+        int value = surfaceYQ(column);
+        return value == NO_SURFACE ? Float.NaN : value / (float) HEIGHT_SCALE;
+    }
+
+    public float waterY(int column) {
+        int value = waterYQ(column);
+        return value == NO_WATER ? Float.NaN : value / (float) HEIGHT_SCALE;
+    }
+
+    public float topY(int column) {
+        int surface = surfaceYQ(column);
+        int water = waterYQ(column);
+        if (surface == NO_SURFACE) {
+            return water == NO_WATER ? Float.NaN : water / (float) HEIGHT_SCALE;
+        }
+        if (water == NO_WATER || surface >= water) {
+            return surface / (float) HEIGHT_SCALE;
+        }
+        return water / (float) HEIGHT_SCALE;
+    }
+
+    public int albedo(int column) {
+        return columns[column * WORDS_PER_COLUMN + 1] & ALBEDO_MASK;
+    }
+
+    public int flags(int column) {
+        return (columns[column * WORDS_PER_COLUMN + 1] >>> FLAGS_SHIFT) & 0xFF;
+    }
+
+    public int roughnessQ(int column) {
+        return columns[column * WORDS_PER_COLUMN + 2] & 0xFF;
+    }
+
+    public int metalnessQ(int column) {
+        return (columns[column * WORDS_PER_COLUMN + 2] >>> 8) & 0xFF;
+    }
+
+    public float roughness(int column) {
+        return roughnessQ(column) / 255.0f;
+    }
+
+    public float metalness(int column) {
+        return metalnessQ(column) / 255.0f;
+    }
+
+    public float albedoRed(int column) {
+        return ((albedo(column) >>> 16) & 0xFF) / 255.0f;
+    }
+
+    public float albedoGreen(int column) {
+        return ((albedo(column) >>> 8) & 0xFF) / 255.0f;
+    }
+
+    public float albedoBlue(int column) {
+        return (albedo(column) & 0xFF) / 255.0f;
+    }
+
+    /** Internal packed words for the disk codec; callers must not mutate the returned array. */
+    int[] words() {
+        return columns;
+    }
+
+    public int[] copyWords() {
+        return columns.clone();
+    }
+
+    public static int columnIndex(int localX, int localZ) {
+        return (localZ & 15) * 16 + (localX & 15);
+    }
+
+    public static long key(int chunkX, int chunkZ) {
+        return ((long) chunkX << 32) ^ (chunkZ & 0xFFFF_FFFFL);
+    }
+
+    public static int keyX(long key) {
+        return (int) (key >> 32);
+    }
+
+    public static int keyZ(long key) {
+        return (int) key;
+    }
+
+    public static int quantizeHeight(float worldY) {
+        if (!Float.isFinite(worldY)) {
+            return NO_SURFACE;
+        }
+        long value = Math.round((double) worldY * HEIGHT_SCALE);
+        if (value <= NO_SURFACE + 1L) {
+            return NO_SURFACE;
+        }
+        if (value >= Short.MAX_VALUE) {
+            return Short.MAX_VALUE;
+        }
+        return (int) value;
+    }
+
+    public static int packLinear(float red, float green, float blue) {
+        int r = quantizeUnit(red);
+        int g = quantizeUnit(green);
+        int b = quantizeUnit(blue);
+        return (r << 16) | (g << 8) | b;
+    }
+
+    public static int linearChannelFromSrgb8(int value) {
+        float srgb = (value & 0xFF) / 255.0f;
+        float linear = srgb <= 0.04045f
+                ? srgb / 12.92f
+                : (float) Math.pow((srgb + 0.055f) / 1.055f, 2.4f);
+        return quantizeUnit(linear);
+    }
+
+    public static int linearRgbFromSrgb(int rgb) {
+        return (linearChannelFromSrgb8(rgb >>> 16) << 16)
+                | (linearChannelFromSrgb8(rgb >>> 8) << 8)
+                | linearChannelFromSrgb8(rgb);
+    }
+
+    private static int quantizeUnit(float value) {
+        if (!Float.isFinite(value) || value <= 0.0f) {
+            return 0;
+        }
+        if (value >= 1.0f) {
+            return 255;
+        }
+        return Math.round(value * 255.0f);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof LodChunkSummary summary)) {
+            return false;
+        }
+        return chunkX == summary.chunkX && chunkZ == summary.chunkZ
+                && Arrays.equals(columns, summary.columns);
+    }
+
+    @Override
+    public int hashCode() {
+        return 31 * (31 * chunkX + chunkZ) + Arrays.hashCode(columns);
+    }
+
+    /** Mutable extractor-side accumulator; values are quantized exactly once when written. */
+    public static final class Builder {
+        private final int chunkX;
+        private final int chunkZ;
+        private final int[] columns = new int[WORD_COUNT];
+
+        public Builder(int chunkX, int chunkZ) {
+            this.chunkX = chunkX;
+            this.chunkZ = chunkZ;
+            for (int column = 0; column < COLUMNS; column++) {
+                setSurfaceYQ(column, NO_SURFACE);
+                setWaterYQ(column, NO_WATER);
+            }
+        }
+
+        public void setSurfaceYQ(int column, int quantizedY) {
+            int base = column * WORDS_PER_COLUMN;
+            columns[base] = (columns[base] & 0xFFFF_0000) | (quantizedY & 0xFFFF);
+        }
+
+        public void setWaterYQ(int column, int quantizedY) {
+            int base = column * WORDS_PER_COLUMN;
+            columns[base] = (columns[base] & 0x0000_FFFF) | ((quantizedY & 0xFFFF) << 16);
+        }
+
+        public void setMaterial(int column, int linearAlbedo, float roughness, float metalness, int flags) {
+            int base = column * WORDS_PER_COLUMN;
+            columns[base + 1] = (linearAlbedo & ALBEDO_MASK) | ((flags & 0xFF) << FLAGS_SHIFT);
+            columns[base + 2] = (quantizeUnit(roughness) & 0xFF)
+                    | ((quantizeUnit(metalness) & 0xFF) << 8);
+        }
+
+        public LodChunkSummary build() {
+            return new LodChunkSummary(chunkX, chunkZ, columns);
+        }
+    }
+}

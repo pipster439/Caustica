@@ -1,0 +1,66 @@
+package dev.comfyfluffy.caustica.rt.terrain.lod;
+
+import dev.comfyfluffy.caustica.rt.accel.RtAccel;
+import dev.comfyfluffy.caustica.rt.gen.WorldPushConstantsData;
+import org.junit.jupiter.api.Test;
+
+import java.nio.ByteBuffer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class LodAbiTest {
+    @Test
+    void customIndexBitsAndTableEntryWidthMatchTheShaderAbi() {
+        assertEquals(0x200000, LodTerrain.LOD_BIT);
+        assertEquals(0x1FFFFF, LodTerrain.IDX_MASK);
+        assertEquals(0, LodTerrain.LOD_BIT & LodTerrain.IDX_MASK);
+        assertEquals(16, LodSectionTable.ENTRY_BYTES);
+        assertEquals(Long.BYTES, LodSectionTable.WATER_TRI_BASE_OFFSET);
+        assertEquals(RtAccel.SBT_TERRAIN_RADIANCE_OFFSET + RtAccel.BUCKET_SOLID,
+                LodSectionTable.SBT_RECORD_BASE);
+        assertEquals(RtAccel.SBT_TERRAIN_RADIANCE_OFFSET + RtAccel.BUCKET_WATER,
+                LodSectionTable.SBT_RECORD_BASE + RtAccel.BUCKET_WATER);
+        assertEquals(RtAccel.SBT_TERRAIN_SHADOW_OFFSET + RtAccel.BUCKET_WATER,
+                LodSectionTable.SBT_RECORD_BASE + RtAccel.TERRAIN_BUCKETS + RtAccel.BUCKET_WATER);
+        assertTrue(LodTerrain.MAX_DESIRED_TILES >= LodTileLayout.desiredTiles(0, 0, 0, 256).size());
+        assertDoesNotThrow(() -> LodSectionTable.requireSlotInRange(0));
+        assertDoesNotThrow(() -> LodSectionTable.requireSlotInRange(LodTerrain.IDX_MASK));
+        assertThrows(IllegalStateException.class,
+                () -> LodSectionTable.requireSlotInRange(LodTerrain.IDX_MASK + 1));
+        assertThrows(IllegalStateException.class, () -> LodSectionTable.requireSlotInRange(-1));
+    }
+
+    @Test
+    void lodPrimAndDiskRecordWidthsRemainStable() {
+        assertEquals(3, LodChunkSummary.WORDS_PER_COLUMN);
+        assertEquals(LodChunkSummary.COLUMNS * LodChunkSummary.WORDS_PER_COLUMN,
+                LodChunkSummary.WORD_COUNT);
+        assertEquals(LodChunkSummary.WORD_COUNT * Integer.BYTES, LodDiskCodec.PAYLOAD_BYTES);
+        assertEquals(24, LodDiskCodec.HEADER_BYTES);
+        assertEquals(LodDiskCodec.HEADER_BYTES
+                        + LodChunkSummary.WORD_COUNT * Integer.BYTES,
+                LodDiskCodec.FILE_BYTES);
+        assertEquals(1, LodChunkSummary.FLAG_WATER);
+    }
+
+    @Test
+    void lodTableAddressRemainsAtPushConstantOffset96() {
+        ByteBuffer pushConstants = ByteBuffer.allocate(WorldPushConstantsData.BYTE_SIZE);
+        new WorldPushConstantsData(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11, 12L, 0x1234_5678_9ABC_DEF0L)
+                .write(pushConstants);
+
+        assertEquals(104, WorldPushConstantsData.BYTE_SIZE);
+        assertEquals(0x1234_5678_9ABC_DEF0L, pushConstants.getLong(96));
+    }
+
+    @Test
+    void tileKeysRoundTripIncludingNegativeCoordinates() {
+        LodTileKey key = new LodTileKey(-17, 23);
+        assertEquals(key, LodTileKey.fromPacked(key.packed()));
+        assertEquals(new LodTileKey(-1, 0), LodTileKey.containingChunk(-1, 0));
+        assertEquals(new LodTileKey(-2, -1), LodTileKey.containingChunk(-5, -1));
+    }
+}

@@ -102,6 +102,31 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         return;
     }
 
+    // Far-terrain LOD instances use the same four fixed terrain geometries, but their custom index
+    // selects pc.terrainLodAddr instead of the near Section table. Only the water bucket reaches this
+    // shader; mirror near water's shadow contract by tinting transmission and recording the crossing
+    // distance used by the underwater caustic. Decode the LOD table before touching Section so a
+    // LOD_BIT custom index is never interpreted as a section slot.
+    if ((InstanceID() & LOD_BIT) != 0u) {
+        if (pc.terrainLodAddr == 0) {
+            // A stale LOD instance must not dereference address zero; water still transmits.
+            IgnoreHit();
+            return;
+        }
+        uint lodIndex = InstanceID() & IDX_MASK;
+        LodSection lod = ConstPtr<LodSection>(pc.terrainLodAddr)[lodIndex];
+        uint lodBucket = GeometryIndex();
+        if (lodBucket == BUCKET_WATER) {
+            uint primIndex = PrimitiveIndex() + lod.waterTriBase;
+            LodPrim pr = ConstPtr<LodPrim>(lod.primAddr)[primIndex];
+            float3 tint = bt709ToAcesCg(max(pr.albedo, float3(0.0)));
+            packAlbedo(payload, unpackAlbedo(payload) * lerp(float3(1.0), tint, WATER_SHADOW_TINT));
+            payload.hitT = payload.hitT < 0.0 ? RayTCurrent() : min(payload.hitT, RayTCurrent());
+        }
+        IgnoreHit();
+        return;
+    }
+
     Section sec = ConstPtr<Section>(pc.tableAddr)[InstanceID()];
     uint bucket = GeometryIndex();
     uint tri = pid + sec.triBase[bucket];

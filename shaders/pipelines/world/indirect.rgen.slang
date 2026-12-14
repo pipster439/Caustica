@@ -25,6 +25,7 @@ import medium;
 import segment;
 import water;
 import trace;
+import dynamic_lights;
 #ifdef CAUSTICA_ENABLE_EXT_SER
 import trace_ser;
 #endif
@@ -33,10 +34,16 @@ import sky;
 import bindings;
 import weather;
 
+// The moon enters through a narrow refracted cone and is multiply scattered before it reaches a
+// submerged receiver. The single-scatter hemisphere conversion omits that concentration and the
+// multiple-scattering tail, so the direct term uses a bounded gain to keep the water ambient visible.
+static const float WATER_MOON_AMBIENT_GAIN = 8.0;
+
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
 // to colour the NEE sun/moonlight, the miss shader reads it to tint the visible discs and stars.
 public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState pathSky,
-                        CelestialLight pathCelestialLight, float3 prefixRadiance,
+                        CelestialLight pathCelestialLight, float3 waterSkyRadiance,
+                        float3 prefixRadiance,
                         float prefixTransmittance) {
     // The primary pass consumes the camera-to-dielectric interface and queues the post-interface
     // branches. The media in front of that interface is therefore not part of any segment traced here,
@@ -100,8 +107,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
         if (payload.hitT < 0.0) {
             // A ray still in water should leave through a water interface. A miss instead means the
             // streamed/open volume has no known exit; do not reinterpret that unknown region as air
-            // and reveal sky.
+            // and reveal sky. Fill the unknown depth with the same bounded in-scatter the visible
+            // medium uses, so deep water stays blue-green instead of collapsing to black.
             if (medium.current.water) {
+                L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                                                waterDepthAtMidpoint(ro, rd, WATER_MISS_SCATTER_DISTANCE),
+                                                WATER_MISS_SCATTER_DISTANCE);
                 break;
             }
 
@@ -113,6 +124,13 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
             break;
         }
 
+        // A segment inside water gains isotropic in-scattered sky light before its throughput is
+        // attenuated. This is the term that keeps unlit underwater geometry readable; it is bounded by
+        // the ambient radiance and disappears outside a participating medium.
+        if (medium.current.water) {
+            L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                    waterDepthAtMidpoint(ro, rd, payload.hitT), payload.hitT);
+        }
         // Beer–Lambert: attenuate along the segment just travelled by the medium it lay inside. Applies
         // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
         // lies within it), shifting the transmitted radiance with distance. Air's extinction is zero, so
@@ -138,6 +156,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
         rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0), RAY_CONE_MIN_WIDTH);
         uint material = payloadMaterial();
         int hitDepth = indirectDepth++;
+        bool farLod = payloadFarLod();
 
         // ---- Dielectric interface: water, stained glass, ice. ONE handler and one behaviour — every
         // dielectric is a volume. Fresnel from the relative index across the face, then reflect or
@@ -180,6 +199,16 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
             float cosI = clamp(dot(-rd, n), 0.0, 1.0);
             float F = fresnelDielectric(cosI, etaI, etaT);
             float3 transmittedDir = refract(rd, n, etaI / etaT);
+            // A dielectric still reflects nearby point emitters. NEE is evaluated once at the
+            // interface, before the stochastic reflection/transmission branch, so the reflected
+            // highlight does not depend on which continuation was sampled. The finite GGX width
+            // keeps a smooth water surface from producing a delta-light firefly. Far LOD water skips
+            // this local-light pass and keeps only celestial/sky/weather lighting.
+            if (!farLod && dynamicLightsActive()) {
+                float specularRoughness = max(isWater ? 0.03 : payloadRoughness(), 0.02);
+                L += throughput * shadeDynamicLightsNee(hitPos, n, -rd,
+                        float3(0.0), float3(F), specularRoughness, false, seed);
+            }
             // The translucent terrain layer is recessed by TRANSLUCENT_INSET (RtTerrainMesher), so a
             // glass/ice face touching a slab or stair sits a hair behind that neighbour's surface. A full
             // SURF_BIAS would restart the transmitted ray past the neighbour and see through it. Water
@@ -250,6 +279,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
                 L += throughput * shadeReservoir(r, hitPos, n, v, rd, albedo, float3(0.0, 0.0, 0.0), 1.0,
                                                  true, 0.0);
             }
+            L += throughput * shadeDynamicLights(hitPos, n, -rd, albedo,
+                    float3(0.0, 0.0, 0.0), 1.0, true, seed);
 
             if (bounce >= maxBounces) {
                 break;
@@ -292,7 +323,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
         // One gate drives both the RIS call below and the direct-hit emission suppression here. They must
         // agree: gateEmitter exists only because RIS already accounted for this emitter, so a bounce where
         // RIS is skipped must also gather emission directly or that light is lost outright.
-        bool gateEmitter = risOn && payloadEmitterInList();
+        bool localRisOn = risOn && !farLod;
+        bool gateEmitter = localRisOn && payloadEmitterInList();
         if (emission > 0.0 && (!gateEmitter || showCelestial)) {
             L += throughput * albedo * emission;
         }
@@ -318,6 +350,13 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
             if (medium.current.water && waterWaves && shadow.waterHitT > 0.0) {
                 vis *= waterCaustic(p + lightDir * shadow.waterHitT, lightDir, shadow.waterHitT);
             }
+            // Beer-Lambert over the part of the shadow ray still inside the water column. The
+            // surface tint in the any-hit shader carries the biome colour; this carries the depth
+            // attenuation that prevents a shallow sunlit seabed from receiving full top-of-atmosphere
+            // sunlight.
+            if (medium.current.water && shadow.waterHitT > 0.0) {
+                vis *= exp(-medium.current.extinction * shadow.waterHitT);
+            }
             // Cloud shadows belong only to the celestial NEE term. RIS/local emitters are sampled below
             // with their own visibility and are intentionally unaffected.
             vis *= weatherCelestialTransmittance(p, lightDir, worldPush);
@@ -341,12 +380,18 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
         // only be in front of n or behind it, never both, so combining them into one target function is
         // exact, not an approximation. The SSS term is gated off past MAX_SSS_INDIRECT_DEPTH by passing
         // sss=0 there (falls back to plain front-only RIS).
-        if (risOn) {
+        if (localRisOn) {
             float activeSss = hitDepth <= MAX_SSS_INDIRECT_DEPTH ? sss : 0.0;
             Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
                                      seed, proposalSeed);
             L += throughput * shadeReservoir(r, hitPos, n, v, rd, diffAlb, F0, rough, false,
                                              activeSss);
+        }
+        // Dynamic point lights use the same Cook–Torrance split as celestial NEE, with one uniformly
+        // selected light per vertex and a finite support radius. Their shadow rays go through the same
+        // TLAS, so held items and burning mobs cast real ray-traced shadows.
+        if (!farLod) {
+            L += throughput * shadeDynamicLights(hitPos, n, v, diffAlb, F0, rough, false, seed);
         }
 
         // Thin-surface SSS transmission. Light entering from the back face scatters through toward the
@@ -354,7 +399,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
         // through them toward the light source). Shadow ray fires from the back face to avoid
         // self-occlusion. cosT = dot(lightDir, rd): rd tracks the ray toward the sun when the sun is
         // behind the slab, giving cosT ≈ 1 → forward-scatter peak.
-        if (sss > 0.0 && hitDepth <= MAX_SSS_INDIRECT_DEPTH) {
+        if (sss > 0.0 && !farLod && hitDepth <= MAX_SSS_INDIRECT_DEPTH) {
             float backNdl = max(0.0, dot(-n, lightDir));
             if (backNdl > 0.0) {
                 VisibilityResult shadowBack = visibility(hitPos - n * SURF_BIAS, lightDir, 10000.0);
@@ -364,6 +409,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex, SkyState p
                 if (medium.current.water && waterWaves && shadowBack.waterHitT > 0.0) {
                     visB *= waterCaustic(hitPos + lightDir * shadowBack.waterHitT,
                                          lightDir, shadowBack.waterHitT);
+                }
+                if (medium.current.water && shadowBack.waterHitT > 0.0) {
+                    visB *= exp(-medium.current.extinction * shadowBack.waterHitT);
                 }
                 visB *= weatherCelestialTransmittance(hitPos - n * SURF_BIAS, lightDir, worldPush);
                 visB *= radianceWeight;
@@ -437,6 +485,24 @@ void main() {
     celestialLight = pathCelestialLight;
     // The path integral is ACEScg end to end; sky.slang works in linear BT.709, so this is the one seam.
     celestialLight.illuminance = bt709ToAcesCg(celestialLight.illuminance);
+    // Water in-scatter uses the same storm-dimmed upper-hemisphere radiance as the visible sky. Sampling
+    // the LUT once per dispatch keeps the fill consistent across every segment of the path.
+    float3 waterSkyRadiance = bt709ToAcesCg(
+            (skyViewRadiance(skyViewLut, float3(0.0, 1.0, 0.0), pathSky)
+                    + pathSky.airglowLuminance) * weatherStormSkyScale(worldPush));
+    // The sky LUT contains scattered moonlight but not the moon's direct irradiance. Underwater
+    // geometry receives that irradiance through the surface, and its scattered fill is what keeps a
+    // moonlit water column blue-green instead of taking the warm direct-light colour of the surfaces
+    // around it. The water extinction still supplies the depth-dependent colour shift.
+    if (pathCelestialLight.isMoon) {
+        waterSkyRadiance += bt709ToAcesCg(pathCelestialLight.illuminance)
+                * (WATER_MOON_AMBIENT_GAIN * INV_PI);
+    }
+    // Starlight and airglow are present even at new moon, when the dominant-light branch has no
+    // direct moon term. Treat the look package's star anchor as a weak hemispherical ambient so the
+    // water column retains a readable blue-green floor instead of collapsing to black.
+    waterSkyRadiance += bt709ToAcesCg(
+            float3(pathSky.starLuminance * 0.25 + pathSky.airglowLuminance));
     uint2 dispatchIndex = DispatchRaysIndex().xy;
     uint2 dimensions = DispatchRaysDimensions().xy;
     int2 pix = int2(dispatchIndex);
@@ -458,26 +524,31 @@ void main() {
         bool hasPrefix = segment.bounce == 1;
         if (hasPrefix && !prefixComputed) {
             prefixComputed = true;
-            if ((worldPush.flags & 1u) == 0u
-                    && (weatherCloudsEnabled(worldPush) || weatherFogEnabled(worldPush))) {
-                float2 size = float2(dimensions);
-                float2 uv = (float2(dispatchIndex) + 0.5) / size;
-                float2 ndc = (uv + worldPush.jitter / size) * 2.0 - 1.0;
-                float3 camOrigin = primaryRayOrigin(ndc);
-                float3 camDir = primaryRayDir(ndc);
-                float prefixDistance = max(dot(segment.ro - camOrigin, camDir), 0.0);
-                if (prefixDistance > 0.0) {
+            float2 size = float2(dimensions);
+            float2 uv = (float2(dispatchIndex) + 0.5) / size;
+            float2 ndc = (uv + worldPush.jitter / size) * 2.0 - 1.0;
+            float3 camOrigin = primaryRayOrigin(ndc);
+            float3 camDir = primaryRayDir(ndc);
+            float prefixDistance = max(dot(segment.ro - camOrigin, camDir), 0.0);
+            if (prefixDistance > 0.0) {
+                bool submerged = (worldPush.flags & 1u) != 0u;
+                if (!submerged && (weatherCloudsEnabled(worldPush) || weatherFogEnabled(worldPush))) {
                     WeatherMediaSample prefix = weatherCompositeSegment(
                             camOrigin, camDir, prefixDistance, worldPush, pathSky,
                             pathCelestialLight, segment.rayConeSpread);
                     prefixRadiance = bt709ToAcesCg(prefix.color);
                     prefixTransmittance = prefix.transmittance;
                 }
+                if (submerged) {
+                    prefixRadiance += waterInScatter(waterSkyRadiance,
+                            waterExtinction(worldPush.waterParams.xyz),
+                            waterDepthAtMidpoint(camOrigin, camDir, prefixDistance), prefixDistance);
+                }
             }
         }
         for (uint s = 0u; s < spp; ++s) {
             frameRadiance += tracePath(segment, uint2(pix), s + leaf * spp,
-                    pathSky, pathCelestialLight,
+                    pathSky, pathCelestialLight, waterSkyRadiance,
                     hasPrefix ? prefixRadiance : float3(0.0),
                     hasPrefix ? prefixTransmittance : 1.0);
         }

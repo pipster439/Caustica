@@ -22,6 +22,21 @@ import segment;
 import water;
 import trace;
 import guides;
+import rain;
+
+// Pass A only needs the primary hit for guides. Mark the trace as a rain probe so closest-hit leaves
+// the raw material in the payload; this stage applies the wet response exactly once after it knows the
+// hit position and can cast the upward sky-visibility ray.
+void tracePrimaryRadiance(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
+                          bool showCelestial, float rayConeWidth, float rayConeSpread) {
+    rainBeginPrimaryExposure();
+    payload = makeRadiancePayload(showCelestial ? PAYLOAD_SHOW_CELESTIAL : 0u,
+            packHalf2(float2(rayConeWidth, rayConeSpread)));
+    payload.flags |= PAYLOAD_RAIN_PROBE;
+    TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask,
+            SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
+            makeRay(ro, tmin, rd, tmax), payload);
+}
 
 public PathSegment tracePrimary(PathSegment seg,
                                 DevicePtr<PackedPathSegment> queue,
@@ -43,8 +58,8 @@ public PathSegment tracePrimary(PathSegment seg,
         PathSegment terminal = makePathSegment(ro, rd, throughput, medium,
                                                rayConeWidth, rayConeSpread, seed, bounce,
                                                showCelestial);
-        traceRadiance(CULL_PRIMARY, ro, 0.0, rd, 10000.0,
-                      showCelestial, rayConeWidth, rayConeSpread);
+        tracePrimaryRadiance(CULL_PRIMARY, ro, 0.0, rd, 10000.0,
+                             showCelestial, rayConeWidth, rayConeSpread);
 
         if (payload.hitT < 0.0) {
             if (bounce == 0) {
@@ -64,6 +79,12 @@ public PathSegment tracePrimary(PathSegment seg,
         float3 n = payloadNormal();
         float3 hitPos = ro + rd * payload.hitT;
         uint material = payloadMaterial();
+        RainState primaryRain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
+        float primarySkyExposure = 1.0;
+        if (rainExposureActive(primaryRain)) {
+            primarySkyExposure = rainSkyExposureFromPosition(hitPos);
+        }
+        rainStorePrimaryExposure(primarySkyExposure);
         if (material != MATERIAL_WATER && material != MATERIAL_DIELECTRIC) {
             float rough = material == MATERIAL_PARTICLE
                     ? 1.0 : clamp(payloadRoughness(), 0.0, 1.0);
@@ -72,10 +93,24 @@ public PathSegment tracePrimary(PathSegment seg,
             float metal = material == MATERIAL_PARTICLE
                     ? 0.0 : clamp(payloadMetalness(), 0.0, 1.0);
             float3 hitAlbedo = payloadAlbedo();
+            float3 hitF0 = float3(payload.f0);
+            float3 geometricNormal = n;
+            RainSurface rainSurface;
+            rainSurface.albedo = hitAlbedo;
+            rainSurface.f0 = hitF0;
+            rainSurface.roughness = rough;
+            rainSurface.normal = n;
+            rainSurface.previousNormal = n;
+            rainSurface.wetness = 0.0;
+            rainSurface.puddle = 0.0;
+            if (material == MATERIAL_OPAQUE && rainWetnessActive(primaryRain)) {
+                rainSurface = rainApplySurfaceWetness(primaryRain, material, hitAlbedo, hitF0, rough,
+                        metal, n, geometricNormal, hitPos, primarySkyExposure);
+            }
             float3 diffAlb = material == MATERIAL_PARTICLE
-                    ? hitAlbedo : hitAlbedo * (1.0 - metal);
+                    ? rainSurface.albedo : rainSurface.albedo * (1.0 - metal);
             if (bounce == 0) {
-                gv_normal = n;
+                gv_normal = rainSurface.normal;
                 gv_hitCamRel = hitPos - worldPush.camOffset;
                 gv_motionUseRefracted = false;
                 gv_isSky = false;
@@ -84,14 +119,19 @@ public PathSegment tracePrimary(PathSegment seg,
                 if (material == MATERIAL_PARTICLE) {
                     gv_albedo = hitAlbedo;
                     gv_rough = 1.0;
-                    gv_spec = makeSpecSurface(gv_hitCamRel, n, 1.0,
+                    gv_spec = makeSpecSurface(gv_hitCamRel, rainSurface.normal, 1.0,
                                               float3(0.0, 0.0, 0.0));
                 } else {
                     float3 v = -rd;
                     gv_albedo = diffAlb;
-                    gv_rough = rough;
-                    gv_spec = makeSpecSurface(gv_hitCamRel, n, float3(payload.motionPrev), rough,
-                                              rrSpecularAlbedo(payload.f0, rough, dot(n, v)));
+                    bool exactSpecular = isDeltaAlpha(rainSurface.roughness);
+                    float guideRoughness = exactSpecular ? 0.0 : rainSurface.roughness;
+                    gv_rough = guideRoughness;
+                    gv_spec = makeSpecSurface(gv_hitCamRel, rainSurface.normal,
+                            rainSurface.previousNormal, geometricNormal,
+                            float3(payload.motionPrev), guideRoughness,
+                            rrSpecularAlbedo(rainSurface.f0, guideRoughness,
+                                    dot(rainSurface.normal, v)));
                 }
             }
 

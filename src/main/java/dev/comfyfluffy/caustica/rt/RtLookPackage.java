@@ -254,6 +254,12 @@ public record RtLookPackage(
         }
     }
 
+    /**
+     * Absolute exposure-multiplier bounds in EV, not scene EV100. {@code minEv} bounds how dark the
+     * display multiplier may go for bright scenes; {@code maxEv} bounds how much dark adaptation the
+     * controller may apply. A host-composed scene bias is added before these bounds, so it cannot
+     * escape them. {@code curve} is the four-point scene-EV:compensation-EV curve.
+     */
     public record Exposure(float minEv, float maxEv, String curve) {
     }
 

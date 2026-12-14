@@ -1,0 +1,131 @@
+package dev.comfyfluffy.caustica.rt.light.dynamic;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class DynamicLightAccumulatorTest {
+    private static final float EPSILON = 1.0e-3f;
+    private static final DynamicLightProfile TEST_PROFILE =
+            new DynamicLightProfile(100.0f, 10.0f, 1.0f, 0.5f, 0.2f, true);
+
+    @Test
+    void capKeepsNearestSourcesAndWritesThemInDistanceOrder() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(2, 1.0f, 1.0f, 0.0, 0.0, 0.0, 10.0, 20.0, 30.0);
+
+        assertTrue(accumulator.offer(10L, 5.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_DROPPED));
+        assertTrue(accumulator.offer(11L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_DROPPED));
+        assertTrue(accumulator.offer(12L, 3.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_DROPPED));
+        assertEquals(2, accumulator.count());
+
+        ByteBuffer buffer = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        accumulator.writeTo(buffer);
+        assertEquals(-9.0f, buffer.getFloat(0), EPSILON);
+        assertEquals(-7.0f, buffer.getFloat(DynamicLightPacker.BYTES), EPSILON);
+    }
+
+    @Test
+    void brightnessRangeAndColourLuminanceAreClampedAndNormalised() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(1, 4.0f, 4.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        DynamicLightProfile bright = new DynamicLightProfile(
+                30_000.0f, 20.0f, 1.0f, 0.5f, 0.2f, false);
+
+        assertTrue(accumulator.offer(1L, 1.0, 0.0, 0.0, bright, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+        ByteBuffer buffer = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+        accumulator.writeTo(buffer);
+
+        assertEquals(DynamicLightAccumulator.MAX_RADIUS,
+                buffer.getFloat(DynamicLightPacker.RADIUS_OFFSET), EPSILON);
+        float r = buffer.getFloat(DynamicLightPacker.INTENSITY_OFFSET);
+        float g = buffer.getFloat(DynamicLightPacker.INTENSITY_OFFSET + 4);
+        float b = buffer.getFloat(DynamicLightPacker.INTENSITY_OFFSET + 8);
+        float luminance = 0.27222872f * r + 0.67408177f * g + 0.05368952f * b;
+        assertEquals(DynamicLightAccumulator.MAX_INTENSITY_CD, luminance, 0.01f);
+    }
+
+    @Test
+    void waterFadeMarksTheRecordAndThePublishedState() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(1, 1.0f, 1.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        assertTrue(accumulator.offer(1L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 0.5f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+        assertTrue(accumulator.fadeActive());
+
+        ByteBuffer buffer = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+        accumulator.writeTo(buffer);
+        int flags = buffer.getInt(DynamicLightPacker.FLAGS_OFFSET);
+        assertTrue((flags & DynamicLightFlags.ACTIVE) != 0);
+        assertTrue((flags & DynamicLightFlags.WATER_SENSITIVE) != 0);
+        assertTrue((flags & DynamicLightFlags.FADING) != 0);
+    }
+
+    @Test
+    void duplicateStableIdsDoNotPublishTwoLights() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(4, 1.0f, 1.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        assertTrue(accumulator.offer(7L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+        assertFalse(accumulator.offer(7L, 2.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+        assertEquals(1, accumulator.count());
+    }
+
+    @Test
+    void nonFiniteFramesAndSourcesAreRejected() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(4, 1.0f, 1.0f, Double.NaN, 0.0, 0.0, 0.0, 0.0, 0.0);
+        assertFalse(accumulator.offer(1L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+
+        accumulator.begin(4, 1.0f, 1.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        assertFalse(accumulator.offer(1L, Double.NaN, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                0.65f, DynamicLightFlags.SOURCE_HELD));
+        assertEquals(0, accumulator.count());
+    }
+
+    @Test
+    void sourceExclusionRadiusRoundTripsThroughTheFlagsHighByte() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(1, 1.0f, 1.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        assertTrue(accumulator.offer(1L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 0.5f,
+                0.654f, DynamicLightFlags.SOURCE_HELD));
+
+        ByteBuffer buffer = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+        accumulator.writeTo(buffer);
+        int flags = buffer.getInt(DynamicLightPacker.FLAGS_OFFSET);
+
+        assertEquals(0.65f, DynamicLightFlags.unpackSourceRadius(flags), EPSILON);
+        assertTrue((flags & DynamicLightFlags.ACTIVE) != 0);
+        assertTrue((flags & DynamicLightFlags.WATER_SENSITIVE) != 0);
+        assertTrue((flags & DynamicLightFlags.FADING) != 0);
+        assertEquals(DynamicLightFlags.SOURCE_HELD | DynamicLightFlags.ACTIVE
+                        | DynamicLightFlags.WATER_SENSITIVE | DynamicLightFlags.FADING,
+                flags & 0xFF);
+    }
+
+    @Test
+    void invalidSourceExclusionRadiusIsRejected() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(1, 1.0f, 1.0f, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        assertFalse(accumulator.offer(1L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                -0.01f, DynamicLightFlags.SOURCE_HELD));
+        assertFalse(accumulator.offer(1L, 1.0, 0.0, 0.0, TEST_PROFILE, 1.0f, 1.0f,
+                Float.NaN, DynamicLightFlags.SOURCE_HELD));
+        assertEquals(0, accumulator.count());
+    }
+}

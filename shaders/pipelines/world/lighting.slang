@@ -8,6 +8,7 @@ import world_core;
 import bindings;
 import math;
 import trace;
+import dynamic_lights;
 
 public struct Reservoir {
     public float3 pos;  // light sample point (rebased world space)
@@ -318,6 +319,15 @@ public float3 shadeReservoir(Reservoir s, float3 hitPos, float3 n, float3 v, flo
     VisibilityResult shadow = visibility(origin, toL / dist, dist * 0.999);
     float3 vis = shadow.transmittance;
     return contrib * vis * s.W;
+}
+
+// Dynamic point-light NEE. The one sample is uniformly selected from the published set and the
+// implementation multiplies by that set's count, so this is unbiased even when the selected light's
+// finite radius excludes the receiver.
+public float3 shadeDynamicLights(float3 hitPos, float3 n, float3 v,
+                                 float3 diffAlb, float3 F0, float rough,
+                                 bool twoSided, inout uint seed) {
+    return shadeDynamicLightsNee(hitPos, n, v, diffAlb, F0, rough, twoSided, seed);
 }
 
 // TLAS instance-mask bits (set on the Java side, ANDed against these per-ray cull masks):

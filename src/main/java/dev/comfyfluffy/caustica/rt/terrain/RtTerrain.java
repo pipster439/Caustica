@@ -67,6 +67,9 @@ import dev.comfyfluffy.caustica.rt.terrain.RtTerrainMesher.WorkerTessState;
 import dev.comfyfluffy.caustica.rt.terrain.RtSectionBuilder.PreparedSection;
 import dev.comfyfluffy.caustica.rt.terrain.RtSectionTable.Generation;
 import dev.comfyfluffy.caustica.rt.terrain.RtSectionTable.SectionGeom;
+import dev.comfyfluffy.caustica.rt.weather.RtRainHeightmap;
+import dev.comfyfluffy.caustica.rt.terrain.lod.LodTerrain;
+import dev.comfyfluffy.caustica.rt.terrain.lod.LodTileLayout;
 /**
  * Per-section terrain residency synced to vanilla's loaded chunks. A singleton manager
  * keeps a map of resident 16³ sections. The 20 TPS tick maintains the desired window around the player
@@ -168,6 +171,7 @@ public final class RtTerrain {
     private long buildToken;
     private long dirtyGroupSeq;
     private final RtSectionTable table = new RtSectionTable();
+    private final LodTerrain lodTerrain = new LodTerrain();
     private boolean ready;
     // Full-residency invalidation requested off the render thread. Wired to Fabric's
     // InvalidateRenderStateCallback = vanilla LevelExtractor.allChanged() (dimension change via setLevel,
@@ -221,18 +225,40 @@ public final class RtTerrain {
     }
 
     /**
-     * The static section instances to put in this frame's TLAS (BLAS address + sectionOrigin−rebase
-     * transform). {@code instanceCustomIndex} is the list position, which {@link RtAccel#prepareTlas}
-     * assigns and which the hit shaders use to index the section table. The list is stable between
-     * residency rebuilds, so the per-frame TLAS rebuild just re-references the same BLAS each frame.
+     * The static instances to put in this frame's TLAS: full-detail section instances followed by
+     * far-terrain LOD instances. Near sections use their slot as the custom index and therefore index
+     * {@link #tableAddress()}; LOD instances carry {@link LodTerrain#LOD_BIT} and index
+     * {@link #lodTableAddress()}. The returned list is ordered and safe to consume for this frame's TLAS
+     * build, but it is not a long-lived residency collection.
      */
     public List<RtAccel.Instance> staticInstances() {
-        return table.instances;
+        List<RtAccel.Instance> near = table.instances;
+        List<RtAccel.Instance> lod = lodTerrain.instances();
+        if (lodTerrain.tableAddress() == 0L) {
+            return near == null ? List.of() : near;
+        }
+        if (near == null || near.isEmpty()) {
+            return lod.isEmpty() ? List.of() : lod;
+        }
+        ArrayList<RtAccel.Instance> combined = new ArrayList<>(near.size() + lod.size());
+        combined.addAll(near);
+        combined.addAll(lod);
+        return combined;
     }
 
     /** Section table device address: {@code {u64 primAddr, u64 uvAddr, u32 triBase[4]}} per section, indexed by gl_InstanceCustomIndexEXT. */
     public long tableAddress() {
         return table.address();
+    }
+
+    /** Far-terrain LOD table device address, or zero while LOD is disabled or has no published table. */
+    public long lodTableAddress() {
+        return lodTerrain.tableAddress();
+    }
+
+    /** Current far-terrain LOD counters for diagnostics/frame statistics. */
+    public LodTerrain.Stats lodStats() {
+        return lodTerrain.stats();
     }
 
     /** RIS-sampled global light buffer device address, or 0 while no lights are published. */
@@ -315,7 +341,10 @@ public final class RtTerrain {
      * and dispatch immutable snapshots to workers, bounded by configured per-pass counts.
      */
     public static void frame(RtContext ctx) {
-        if (RtMaterialRegistry.INSTANCE.isReady()) INSTANCE.frameStream(ctx);
+        if (RtMaterialRegistry.INSTANCE.isReady()) {
+            INSTANCE.frameStream(ctx);
+            INSTANCE.frameLod(ctx);
+        }
     }
 
     public static void shutdown(RtContext ctx) {
@@ -355,6 +384,8 @@ public final class RtTerrain {
                 terrain.dirtyPending = true;
             }
         }
+        terrain.lodTerrain.markBlocksDirty(minX, minY, minZ, maxX, maxY, maxZ);
+        RtRainHeightmap.INSTANCE.markDirty();
     }
 
     /**
@@ -365,6 +396,7 @@ public final class RtTerrain {
      */
     public static void requestFullClear() {
         RtTerrainOmm.clearCache();
+        RtRainHeightmap.INSTANCE.markDirty();
         INSTANCE.fullClearRequested = true;
     }
 
@@ -430,6 +462,7 @@ public final class RtTerrain {
         // bounded fallback pass so the world still fills.
         if (System.nanoTime() - lastFrameStreamNanos > STREAM_FALLBACK_AFTER_NANOS) {
             stream(ctx);
+            frameLod(ctx);
         }
     }
 
@@ -441,6 +474,21 @@ public final class RtTerrain {
         }
         lastFrameStreamNanos = System.nanoTime();
         stream(ctx);
+    }
+
+    /**
+     * Drive far-terrain LOD independently of near-section work. The LOD manager owns its own in-flight
+     * budget and can publish/drain even when the near section queues are empty.
+     */
+    private void frameLod(RtContext ctx) {
+        ClientLevel level = Minecraft.getInstance().level;
+        if (level == null) {
+            return;
+        }
+        // Keep LOD instances aligned with the near terrain's current rebase even when no near build
+        // changed this frame.
+        lodTerrain.setRebase(blockX, blockY, blockZ);
+        lodTerrain.frame(ctx, level);
     }
 
     /**
@@ -848,7 +896,10 @@ public final class RtTerrain {
     }
 
     private int horizontalChunks(Minecraft mc) {
-        return Math.max(1, mc.options.getEffectiveRenderDistance());
+        return LodTileLayout.fullDetailRadius(
+                Math.max(1, mc.options.getEffectiveRenderDistance()),
+                CausticaConfig.Rt.Terrain.LOD_ENABLED.value(),
+                CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.value());
     }
 
     private void drainDirty() {
@@ -1579,6 +1630,7 @@ public final class RtTerrain {
             blockX = rbx;
             blockY = rby;
             blockZ = rbz;
+            lodTerrain.setRebase(baseX, baseY, baseZ);
         }
         table.instances = table.instanceList;
         if (lightsChanged || rebase) {
@@ -1674,6 +1726,8 @@ public final class RtTerrain {
             return;
         }
 
+        lodTerrain.beginShutdown(ctx);
+
         // Device teardown is the one path that must prove every worker and GPU callback has relinquished
         // its resources before the executor, allocator, and VkDevice disappear.
         terrainEpoch++;
@@ -1682,6 +1736,9 @@ public final class RtTerrain {
         cancelAllDirtyGroups();
         ctx.waitIdle();
         ctx.gpuExecutor().flushDestroysAfterDeviceIdle();
+        // LOD table generations retired through the executor are now in LodSectionTable's recycle queue;
+        // destroyAfterIdle can release both that queue and the current table/geometry with the device idle.
+        lodTerrain.destroyAfterIdle();
         table.destroyRecycledGenerations();
         snapshots.clear();
         synchronized (dirtyLock) {
@@ -1756,7 +1813,9 @@ public final class RtTerrain {
      */
     private void clearAsync(RtContext ctx) {
         ctx.gpuExecutor().throwIfFailed();
+        RtRainHeightmap.INSTANCE.markDirty();
         terrainEpoch++;
+        lodTerrain.clearAsync(ctx);
 
         // Token maps are render-thread ownership, so clearing them makes every old completion unpublishable
         // even in the narrow race where it observed the previous epoch immediately before this increment.

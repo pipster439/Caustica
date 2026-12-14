@@ -31,6 +31,9 @@ public final class CausticaClient implements ClientModInitializer {
 
 		CausticaKeyMappings.register();
 		ClientTickEvents.START_CLIENT_TICK.register(CausticaKeyMappings::handleClientTick);
+		if (VisualTestDriver.enabled()) {
+			VisualTestDriver.register();
+		}
 
 		// The GpuDevice exists well before the first tick, so a one-shot at tick start
 		// runs on the render thread with the device idle between frames.

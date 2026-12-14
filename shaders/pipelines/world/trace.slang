@@ -6,15 +6,39 @@
 import world_common;
 import world_core;
 import bindings;
+import rain;
 
-public static const uint CULL_SECONDARY = 0x01u;
+// The local first-person body carries only CULL_SELF (bit 2). CULL_SECONDARY includes it for ordinary
+// shadows, GI and reflections; CULL_SECONDARY_NO_SELF omits it for held-light NEE.
+public static const uint CULL_SECONDARY = 0x05u;
 public static const uint CULL_PRIMARY = 0x02u;
+public static const uint CULL_SECONDARY_NO_SELF = 0x01u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
 public static const uint SBT_SHADOW = TERRAIN_BUCKETS;
 public static const uint SBT_STRIDE_BUCKET = 1u;
 public static const uint MISS_RADIANCE = 0u;
 public static const uint MISS_GUIDE = 1u;
+static const float RAIN_EXPOSURE_BIAS = 0.005;
+// A cave ceiling can be hundreds of blocks above its floor. The upward probe must reach the actual
+// opening, not a fixed near-roof distance, or deep interiors would incorrectly accumulate wetness.
+static const float RAIN_EXPOSURE_MAX_DISTANCE = 256.0;
+
+// The rain response needs one upward visibility value per primary pixel. The ray-generation stage is
+// the only place that can issue that trace without recursive traversal, so it is resolved lazily on
+// the first radiance/guide payload for the invocation and then reused by every trace in that pixel.
+static float rainTraceExposureCache = -1.0;
+
+// Pass A calls this before its first payload so makeRadiancePayload never reconstructs the previous
+// frame's guide depth. Once the primary hit is known, the raygen stage stores that surface's exact
+// exposure here for the auxiliary guide traces that follow in the same invocation.
+public void rainBeginPrimaryExposure() {
+    rainTraceExposureCache = 1.0;
+}
+
+public void rainStorePrimaryExposure(float exposure) {
+    rainTraceExposureCache = clamp(exposure, 0.0, 1.0);
+}
 
 public RayDesc makeRay(float3 origin, float tmin, float3 dir, float tmax) {
     RayDesc r;
@@ -36,6 +60,48 @@ public float3 offsetSurfaceOrigin(float3 position, float3 surfaceNormal,
 // (show-celestial gate, consumed by world.rmiss) and the packed ray cone (consumed by world.rchit for
 // texture LOD). Every other member is an OUTPUT that world.rchit/world.rmiss write, so it carries no
 // information into a trace and is initialized to a neutral value here.
+public float rainSkyExposureFromPosition(float3 rebasedPosition) {
+    RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
+    if (!rainExposureActive(rain)) {
+        return 1.0;
+    }
+    VisibilityResult sky = visibility(rebasedPosition + float3(0.0, RAIN_EXPOSURE_BIAS, 0.0),
+            float3(0.0, 1.0, 0.0), RAIN_EXPOSURE_MAX_DISTANCE);
+    float visibility = clamp(dot(sky.transmittance, float3(1.0 / 3.0)), 0.0, 1.0);
+    return clamp(lerp(1.0, visibility, clamp(rain.occlusion.w, 0.0, 1.0)), 0.0, 1.0);
+}
+
+float rainSkyExposureFromGuideDepth() {
+    if (rainTraceExposureCache >= 0.0) {
+        return rainTraceExposureCache;
+    }
+    rainTraceExposureCache = 1.0;
+
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
+    if (!rainExposureActive(rain)) {
+        return rainTraceExposureCache;
+    }
+
+    uint2 dimensions = DispatchRaysDimensions().xy;
+    int2 pixel = int2(DispatchRaysIndex().xy);
+    float depth = gDepth[pixel];
+    // Reversed-Z far is zero. A miss has no surface from which to cast the upward ray.
+    if (!(depth > 1.0e-6)) {
+        return rainTraceExposureCache;
+    }
+
+    float2 uv = (float2(pixel) + 0.5) / float2(dimensions);
+    float2 ndc = (uv + push.jitter / float2(dimensions)) * 2.0 - 1.0;
+    float4 homogeneous = mul(push.invViewProj, float4(ndc, depth, 1.0));
+    if (abs(homogeneous.w) <= 1.0e-8) {
+        return rainTraceExposureCache;
+    }
+    float3 cameraRelative = homogeneous.xyz / homogeneous.w;
+    rainTraceExposureCache = rainSkyExposureFromPosition(cameraRelative + push.camOffset);
+    return rainTraceExposureCache;
+}
+
 public Payload makeRadiancePayload(uint flags, uint rayCone) {
     Payload p;
     // Zeroes the packed albedo/normal words directly: both the hit and the miss view read zero out of
@@ -45,8 +111,9 @@ public Payload makeRadiancePayload(uint flags, uint rayCone) {
     p.surface2 = 0u;
     p.hitT = -1.0; // miss sentinel: world.rmiss writes only the surface words, so a miss leaves this negative
     p.motionPrev = half3(0.0h, 0.0h, 0.0h);
-    p.f0 = half3(0.0h, 0.0h, 0.0h);
-    p.flags = flags;
+    float rainExposure = rainSkyExposureFromGuideDepth();
+    p.f0 = half3(half(rainExposure), 0.0h, 0.0h);
+    p.flags = flags | PAYLOAD_RAIN_EXPOSURE;
     p.roughMetal = 0u;
     p.emissionSss = 0u;
     p.iorTransmission = 0u;
@@ -97,6 +164,10 @@ public Payload makeShadowPayload() {
 }
 
 public VisibilityResult visibility(float3 origin, float3 dir, float tmax) {
+    return visibility(origin, dir, tmax, CULL_SECONDARY);
+}
+
+public VisibilityResult visibility(float3 origin, float3 dir, float tmax, uint cullMask) {
     // Vulkan requires an identical payload structure for every stage reachable by this trace. The shadow
     // path uses only the albedo view as accumulated transmittance and hitT as the nearest-water crossing.
     Payload shadowPayload = makeShadowPayload();
@@ -106,7 +177,7 @@ public VisibilityResult visibility(float3 origin, float3 dir, float tmax) {
     // needs only ordinary TraceRay and no invocation-reorder capability.
     TraceRay(topLevelAS,
             RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
-            CULL_SECONDARY, SBT_SHADOW, SBT_STRIDE_BUCKET, MISS_GUIDE,
+            cullMask, SBT_SHADOW, SBT_STRIDE_BUCKET, MISS_GUIDE,
             makeRay(origin, RAY_TMIN, dir, tmax), shadowPayload);
     VisibilityResult result;
     result.transmittance = shadowPayload.flags == 0u

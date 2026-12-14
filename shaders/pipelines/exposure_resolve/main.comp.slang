@@ -128,8 +128,12 @@ void main() {
     float effectiveSlope = curveEffectiveSlope(evScene);
     // Residual: what the display pass must still multiply the stored (already pre-exposed) value by.
     // Deriving it from avgLogLum rather than evScene is deliberate and exact -- stored * residual =
-    // key * 2^(evBias + compensation) regardless of preExposure, so the pre-exposure cancels.
-    float residualTarget = pc.key * exp2(pc.evBias - avgLogLum + compensation);
+    // key * 2^(evBias + sceneEvBias + compensation) regardless of preExposure, so the pre-exposure cancels.
+    // sceneEvBias is the host-composed submerged/night bias. Applying it here, before the absolute
+    // clamp, keeps the package's minEv/maxEv as the final bound on the multiplier: a scene bias can
+    // make a dark frame brighter, but it cannot escape the controller's guard rails. Manual mode
+    // never dispatches this pass; its exposure is written directly by the host.
+    float residualTarget = pc.key * exp2(pc.evBias + pc.sceneEvBias - avgLogLum + compensation);
     // Clamp and smooth in ABSOLUTE exposure space. The residual is near 1.0 by construction (it is
     // whatever preExposure failed to anticipate), so clamping or smoothing it would bound the wrong
     // quantity and would fight preExposure drifting between frames.

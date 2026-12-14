@@ -339,9 +339,10 @@ public abstract class VulkanGpuSurfaceMixin {
 			ci.cancel();
 			return;
 		}
-		// Non-RT frame (menu, title panorama, loading screen) on a PQ swapchain: vanilla's raw SDR blit would
-		// misdisplay (SDR bytes reinterpreted as PQ codes). Convert sRGB -> PQ at paper white instead. Falls
-		// through to vanilla SDR if conversion resources aren't ready or the source view is not a Vulkan view.
+		// Non-RT frame (menu, title panorama, loading screen) or an RT frame whose vanilla-rain fallback
+		// suppressed HDR presentation: vanilla's raw SDR blit would misdisplay (SDR bytes reinterpreted as
+		// PQ codes). Convert sRGB -> PQ at paper white instead. Falls through to vanilla SDR if conversion
+		// resources aren't ready or the source view is not a Vulkan view.
 		if (rt.isPqSdrPresentActive()) {
 			long sdrView = caustica$vkImageView(textureView);
 			if (sdrView != 0L && rt.presentSdrToPq((VulkanCommandEncoder) commandEncoder, swapchainImage,

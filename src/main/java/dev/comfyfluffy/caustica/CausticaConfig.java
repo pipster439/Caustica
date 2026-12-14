@@ -74,7 +74,10 @@ public final class CausticaConfig {
             Rt.Entities.ENABLED, Rt.Entities.GLOW_ENABLED, Rt.EntityTextures.MAX_TEXTURES, Rt.DlssRr.ENABLED, Rt.Fg.ENABLED,
             Rt.Reflex.ENABLED, Rt.Exposure.MODE, Rt.Tonemap.GAMMA, Rt.FrameStats.ENABLED,
             Rt.Screenshots.EXR_ENABLED, Rt.Hdr.ENABLED, Rt.Weather.MODE,
-            Rt.Lights.RIS_CANDIDATES, Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
+            Rt.Weather.REALISTIC_RAIN, Rt.Weather.RAIN_WETNESS,
+            Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
+            Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
+            Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
         };
     }
@@ -815,6 +818,21 @@ public final class CausticaConfig {
                     intAtLeast("caustica.rt.rebaseDistanceBlocks", "terrain.rebase-distance-blocks", 128, 0);
             public static final BooleanSetting BLAS_COMPACTION =
                     bool("caustica.rt.blasCompaction", "terrain.blas-compaction", true);
+            public static final BooleanSetting LOD_ENABLED =
+                    bool("caustica.rt.terrainLod", "terrain.lod.enabled", true);
+            /** Full-detail radius in chunks; zero anchors it to the effective vanilla render distance. */
+            public static final IntSetting LOD_FULL_DETAIL_CHUNKS =
+                    clampedInt("caustica.rt.terrainLodFullDetailChunks",
+                            "terrain.lod.full-detail-chunks", 0, 0, 256);
+            public static final IntSetting LOD_MAX_DISTANCE_CHUNKS =
+                    clampedInt("caustica.rt.terrainLodMaxDistanceChunks",
+                            "terrain.lod.max-distance-chunks", 64, 16, 256);
+            public static final BooleanSetting LOD_DISK_CACHE =
+                    bool("caustica.rt.terrainLodDiskCache", "terrain.lod.disk-cache.enabled", true);
+            public static final IntSetting LOD_BUILD_BUDGET_PER_PASS =
+                    clampedInt("caustica.rt.terrainLodBuildBudget", "terrain.lod.build-budget-per-pass", 4, 0, 64);
+            public static final IntSetting LOD_MAX_INFLIGHT =
+                    clampedInt("caustica.rt.terrainLodMaxInflight", "terrain.lod.max-inflight", 8, 0, 64);
 
             private Terrain() {
             }
@@ -840,6 +858,44 @@ public final class CausticaConfig {
             public static final FloatSetting STORM_SKY_DARKENING =
                     clampedFloat("caustica.rt.weather.stormSkyDarkening", "weather.storm-sky-darkening",
                             0.72f, 0.0f, 1.0f);
+            public static final BooleanSetting REALISTIC_RAIN =
+                    bool("caustica.rt.weather.realisticRain", "weather.realistic-rain", true);
+            public static final BooleanSetting RAIN_WETNESS =
+                    bool("caustica.rt.weather.rainWetness", "weather.rain-wetness", true);
+            public static final FloatSetting RAIN_DENSITY =
+                    clampedFloat("caustica.rt.weather.rainDensity", "weather.rain-density", 1.0f, 0.0f, 2.0f);
+            public static final FloatSetting RAIN_SPEED =
+                    clampedFloat("caustica.rt.weather.rainSpeed", "weather.rain-speed", 18.0f, 4.0f, 64.0f);
+            public static final FloatSetting RAIN_STREAK_LENGTH =
+                    clampedFloat("caustica.rt.weather.rainStreakLength",
+                            "weather.rain-streak-length", 1.5f, 0.1f, 8.0f);
+            public static final FloatSetting RAIN_SPLASH_STRENGTH =
+                    clampedFloat("caustica.rt.weather.rainSplashStrength",
+                            "weather.rain-splash-strength", 0.5f, 0.0f, 1.0f);
+            public static final FloatSetting RAIN_SPLASH_RADIUS =
+                    clampedFloat("caustica.rt.weather.rainSplashRadius",
+                            "weather.rain-splash-radius", 0.35f, 0.05f, 1.0f);
+            public static final FloatSetting RAIN_MAX_DISTANCE =
+                    clampedFloat("caustica.rt.weather.rainMaxDistance",
+                            "weather.rain-max-distance", 64.0f, 8.0f, 128.0f);
+            public static final FloatSetting WETNESS_STRENGTH =
+                    clampedFloat("caustica.rt.weather.wetnessStrength",
+                            "weather.wetness-strength", 0.8f, 0.0f, 1.0f);
+            public static final FloatSetting WETNESS_ROUGHNESS =
+                    clampedFloat("caustica.rt.weather.wetnessRoughness",
+                            "weather.wetness-roughness", 0.35f, 0.05f, 1.0f);
+            public static final FloatSetting WETNESS_BUILD_SECONDS =
+                    clampedFloat("caustica.rt.weather.wetnessBuildSeconds",
+                            "weather.wetness-build-seconds", 3.0f, 0.0f, 60.0f);
+            public static final FloatSetting WETNESS_DRY_SECONDS =
+                    clampedFloat("caustica.rt.weather.wetnessDrySeconds",
+                            "weather.wetness-dry-seconds", 90.0f, 1.0f, 600.0f);
+            public static final FloatSetting PUDDLE_COVERAGE =
+                    clampedFloat("caustica.rt.weather.puddleCoverage",
+                            "weather.puddle-coverage", 0.35f, 0.0f, 1.0f);
+            public static final FloatSetting PUDDLE_RIPPLE_STRENGTH =
+                    clampedFloat("caustica.rt.weather.puddleRippleStrength",
+                            "weather.puddle-ripple-strength", 0.5f, 0.0f, 1.0f);
 
             public static final BooleanSetting CLOUDS_ENABLED =
                     bool("caustica.rt.weather.clouds.enabled", "clouds.enabled", true);
@@ -915,6 +971,20 @@ public final class CausticaConfig {
         public static final class Lights {
             public static final IntSetting RIS_CANDIDATES =
                     intAtLeast("caustica.rt.risCandidates", "lights.ris-candidates", 8, 0);
+            public static final BooleanSetting DYNAMIC_LIGHTS =
+                    bool("caustica.rt.dynamicLights", "lights.dynamic.enabled", true);
+            public static final FloatSetting DYNAMIC_LIGHT_BRIGHTNESS =
+                    clampedFloat("caustica.rt.dynamicLightBrightness",
+                            "lights.dynamic.brightness", 1.0f, 0.0f, 4.0f);
+            public static final IntSetting DYNAMIC_LIGHT_MAX_COUNT =
+                    clampedInt("caustica.rt.dynamicLightMaxCount",
+                            "lights.dynamic.max-lights", 64, 0, 256);
+            public static final FloatSetting DYNAMIC_LIGHT_RANGE_MULTIPLIER =
+                    clampedFloat("caustica.rt.dynamicLightRangeMultiplier",
+                            "lights.dynamic.range-multiplier", 1.0f, 0.25f, 4.0f);
+            public static final BooleanSetting DYNAMIC_LIGHT_UNDERWATER_EXTINGUISH =
+                    bool("caustica.rt.dynamicLightUnderwaterExtinguish",
+                            "lights.dynamic.underwater-extinguish", true);
             public static final FloatSetting MIN_FILL_RATIO =
                     finiteFloat("caustica.rt.lightMinFillRatio", "lights.min-fill-ratio", 0.25f);
             public static final BooleanSetting STATS = bool("caustica.rt.lightStats", "lights.stats", false);
@@ -1062,18 +1132,10 @@ public final class CausticaConfig {
                     clampedFloat("caustica.rt.exposure.manualEv", "exposure.manual-ev",
                             0.0f, -15.0f, 15.0f);
             public static final FloatSetting KEY = exposureScale("caustica.rt.exposure.key", "exposure.key", 0.18f);
-            // Bounds on the ABSOLUTE exposure multiplier. Sized from what the curve above actually asks
-            // for at the measured scene extremes: -16.9 EV at noon sand, +3.5 EV at the starlit-sky
-            // floor. A clamp should be a guard rail, not the controller, so these sit just outside that.
-            //
-            // max-ev was +10 and blew out the frame: with 13 EV of headroom above what the curve wants,
-            // exposure ran away whenever the camera held something very dark, and anything bright
-            // entering the frame then arrived pre-blown. +5 keeps 1.5 EV over the curve's own demand.
-            //
-            // min-ev deliberately does NOT cover a zoomed-in sun (which asks for about -20.8): letting
-            // the whole frame go black because the sun is in shot is worse than clamping it. The sky
-            // metering cap already bounds the sun's share, so in practice this only engages on a
-            // near-full-screen sun.
+            // Exposure bounds are part of the immutable look package. The default package uses -18 EV
+            // for dark-adapted night, cave, and underwater scenes, and +3 EV for highlight headroom.
+            // The sky metering cap bounds the sun's contribution, so the upper clamp is a guard rail
+            // rather than the controller's normal operating point.
             /**
              * Adaptation time constants in seconds, applied in EV space by the resolve. Named for what
              * the SCENE did: walking into a dark cave is "darken" (exposure has to rise), stepping back
@@ -1106,6 +1168,22 @@ public final class CausticaConfig {
             public static final FloatSetting EMISSIVE_WEIGHT_CAP =
                     clampedFloat("caustica.rt.exposure.emissiveWeightCap",
                             "exposure.emissive-weight-cap", 0.10f, 0.0f, 1.0f);
+            /**
+             * Extra EV applied when the camera is submerged, on top of the look-package curve. Zero
+             * preserves daylight highlight headroom; positive values are an optional lift for dark
+             * water, while night exposure is handled by the separate night bias.
+             */
+            public static final FloatSetting UNDERWATER_EV_BIAS =
+                    clampedFloat("caustica.rt.exposure.underwaterEvBias",
+                            "exposure.underwater-ev-bias", -1.0f, -4.0f, 4.0f);
+            /** Extra EV applied only when the camera is both submerged and at night. */
+            public static final FloatSetting UNDERWATER_NIGHT_EV_BIAS =
+                    clampedFloat("caustica.rt.exposure.underwaterNightEvBias",
+                            "exposure.underwater-night-ev-bias", 3.0f, -4.0f, 4.0f);
+            /** Extra EV applied at night so dark-adapted vision remains readable without flattening caves. */
+            public static final FloatSetting NIGHT_EV_BIAS =
+                    clampedFloat("caustica.rt.exposure.nightEvBias",
+                            "exposure.night-ev-bias", 0.5f, -4.0f, 4.0f);
             /**
              * Pre-exposure: raygen multiplies scene radiance by the previous frame's exposure before
              * the fp16 write, and the display pass divides it back out, so stored values sit near

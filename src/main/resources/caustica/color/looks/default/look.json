@@ -1,10 +1,10 @@
 {
   "schemaVersion": 5,
   "id": "default",
-  "packageVersion": 5,
+  "packageVersion": 6,
   "exposure": {
-    "minEv": -15.0,
-    "maxEv": -2.0,
+    "minEv": -18.0,
+    "maxEv": 3.0,
     "curve": "-2:-3, 2:-2.0, 8:0.0, 15:1.0"
   },
   "lmt": {

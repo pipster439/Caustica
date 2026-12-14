@@ -28,6 +28,8 @@ public struct WorldPushConstants {
     public uint64_t lightGridSpanAddr;   // packed weighted section spans referenced by cell headers
     public uint64_t pathQueueAddr;       // packed primary -> indirect continuation records
     public uint frameIndex;
+    public uint64_t dynamicLightAddr;    // packed DynamicLight records (0 = dynamic lights disabled)
+    public uint64_t terrainLodAddr;      // packed Section records for far-LOD instances (0 = no LOD)
 };
 
 // Minimal push block for the compute passes that only need to dereference the frame's WorldPush: the sky
@@ -53,7 +55,9 @@ public struct WorldPush {
     public float3   camDelta;
     public uint     spp;
     public float2   jitter;
-    public uint     flags;            // bit0 submerged, bit4 waves, bit8 clouds, bit9 fog, bit10 snow
+    // bit0 submerged, bit4 waves, bit8 clouds, bit9 fog, bit10 snow, bit11 realistic rain,
+    // bit12 rain wetness, bit13 dynamic lights, bit14 terrain LOD, bit15 dynamic-light fade active.
+    public uint     flags;
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
     // 26.2 timeline drives them through a cubic-bezier ease and a datapack may replace the track, so
@@ -86,7 +90,9 @@ public struct WorldPush {
     public float4   weatherHighClouds; // x coverage 0..1, y density 0..1, z base relative camera blocks, w thickness blocks
     public float4   weatherStorm;      // x storm sun transmittance 0..1, y storm sky luminance scale 0..1, z high-cloud detail, w reserved
     public float4   waterParams;      // xyz linear ACEScg camera-biome water tint, w wave time (s)
-    public float4   waterAnchor;      // xy world-stable wave-domain anchor, z previous wave time
+    // xy world-stable wave-domain anchor, z previous wave time, w camera depth below the water surface
+    // in blocks (0 when the camera is not submerged).
+    public float4   waterAnchor;
     public float4x4 curViewProj;      // forward camera-relative view-projection
     public uint     breakCount;
     public BreakEntry breaking[8];    // Java capacity and breakCount serialization are generated from this
@@ -100,7 +106,32 @@ public struct WorldPush {
     // near mid-grey at any scene brightness; the display pass divides it back out, so the two cancel
     // exactly and this cannot change the image. 1.0 disables it.
     public float    preExposure;
+
+    // Realistic rain and wetness. rainParams.w is the current animation time and rainLimits.w the
+    // previous sample time, so puddle ripples can produce a temporal normal for DLSS-RR.
+    public float4   rainParams;       // x intensity 0..1, y wetness 0..1, z puddle coverage 0..1, w time (s)
+    public float4   rainWind;         // x wind x blocks/s, y wind z blocks/s, z fall speed, w streak length
+    public float4   rainResponse;     // x albedo darkening, y roughness multiplier, z splash strength, w ripple strength
+    public float4   rainOcclusion;    // x/z world-stable XZ anchor, y terrain rebase Y, w sky-visibility strength
+    public float4   rainLimits;       // x density scale, y max distance, z splash radius, w previous time (s)
+    public uint4    dynamicLightState; // x count, y capacity, z flags, w generation
 };
+
+// Dynamic point light emitted by a held/dropped item, burning entity, or emissive mob. Positions are
+// rebased into the same space as world hit positions. intensity is luminous intensity (cd) in ACEScg;
+// radius is the finite support used by the NEE estimator.
+public struct DynamicLight {
+    public float3 pos;
+    public float  radius;
+    public float3 intensity;
+    public uint   flags;
+};
+
+public static const uint WORLD_FLAG_REALISTIC_RAIN = 1u << 11u;
+public static const uint WORLD_FLAG_RAIN_WETNESS = 1u << 12u;
+public static const uint WORLD_FLAG_DYNAMIC_LIGHTS = 1u << 13u;
+public static const uint WORLD_FLAG_TERRAIN_LOD = 1u << 14u;
+public static const uint WORLD_FLAG_DYNAMIC_LIGHT_FADE = 1u << 15u;
 
 // 32-byte hot area-light record. Linear ACEScg radiance uses packed R11G11B10; the
 // grid-relative owner section uses three unsigned 10-bit coordinates; the geometric normal is
@@ -191,6 +222,9 @@ public static const uint PAYLOAD_SHOW_CELESTIAL = 4u;
 // Set by world.rchit on a terrain hit whose prim carries TERRAIN_PRIM_IN_LIGHT_BUFFER: this emitter is
 // RIS-sampled, so raygen gates its direct-hit emission on diffuse continuation rays (no double count).
 public static const uint PAYLOAD_EMITTER_IN_LIST = 128u;
+// Set by the far-LOD hit path. Far tiles deliberately skip local light-grid RIS, dynamic-light NEE,
+// and SSS; celestial NEE, sky fill, and weather remain so the tile still sits in the same atmosphere.
+public static const uint PAYLOAD_FAR_LOD = 256u;
 // Set by world.rchit on any dielectric hit (water or glass/ice): true when the incoming ray travels
 // against the prim's outward face normal (entering the volume), false when it exits. Derived from face
 // orientation rather than toggled, so a stray or missing face cannot corrupt the medium for the rest of
@@ -275,6 +309,30 @@ public struct Section {
     public uint triBase[4]; // fixed bucket order: solid/cutout/translucent/water
 };
 
+// Far-terrain LOD records. The TLAS custom-index LOD_BIT selects this table instead of Section; the
+// table entry points at a packed array of LodPrim records for one coarse tile. The tile uses the same
+// fixed geometry order as near terrain: solid geometry 0 is opaque, water geometry 3 carries the water
+// any-hit for shadow transmission, and the water triangles begin at waterTriBase in the packed prim array.
+public struct LodSection {
+    public uint64_t primAddr;
+    public uint waterTriBase;
+    public uint reserved;
+};
+
+// One coarse terrain triangle. albedo is linear BT.709 (converted to ACEScg in the hit shader).
+// flags bits 0..7 carry LOD material flags (bit 0 marks water); bits 8..15 carry metalness quantized
+// to 0..255. The hit shader expands the high byte back to [0,1] for F0 and payload shading.
+public struct LodPrim {
+    public float3 normal;
+    public float  roughness;
+    public float3 albedo;
+    public uint   flags;
+};
+
+public static const uint LOD_PRIM_WATER = 1u;
+public static const uint LOD_PRIM_METALNESS_SHIFT = 8u;
+public static const uint LOD_PRIM_METALNESS_MASK = 0x0000FF00u;
+
 // Entity geometry record: packed buffer addresses, motion, and per-geometry triangle bases. Entity BLAS
 // geometry order is opaque/any-hit; PrimitiveIndex restarts at zero for each geometry.
 public struct EntityGeom {
@@ -290,7 +348,8 @@ public struct EntityGeom {
 // TLAS instance-custom-index encoding + terrain geometry buckets (shared by rahit/rchit).
 public static const uint ENTITY_BIT = 0x800000u;
 public static const uint PARTICLE_BIT = 0x400000u; // particles share the entity cutout path
-public static const uint IDX_MASK = 0x3FFFFFu;     // low 22 bits = geom-table index
+public static const uint LOD_BIT = 0x200000u;      // far-LOD instance; low bits index pc.terrainLodAddr
+public static const uint IDX_MASK = 0x1FFFFFu;     // low 21 bits = geometry/table index
 public static const uint BUCKET_CUTOUT = 1u;
 public static const uint BUCKET_TRANSLUCENT = 2u;
 public static const uint BUCKET_WATER = 3u;

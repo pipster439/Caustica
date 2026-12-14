@@ -38,6 +38,7 @@ public final class RtFrameStats {
                     "terrain.drainCompletion",
                     "terrain.snapshotDispatch",
                     "terrain.publish",
+                    "terrain.lightGridPublish",
                     "entity.capture",
                     "entity.capture.extract",
                     "entity.capture.submit",
@@ -69,6 +70,7 @@ public final class RtFrameStats {
                     "frame.tracePrimary",
                     "frame.traceIndirect",
                     "frame.exposure",
+                    "frame.rain",
                     "frame.dlssRr",
                     "frame.upscale",
                     "frame.bloom",
@@ -350,6 +352,10 @@ public final class RtFrameStats {
                 throw new IllegalArgumentException("Unknown RtFrameStats name: " + name);
             }
             return index;
+        }
+
+        boolean hasStage(String stageName) {
+            return stageIndices.containsKey(stageName);
         }
     }
 }

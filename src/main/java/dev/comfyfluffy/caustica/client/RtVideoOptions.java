@@ -49,6 +49,11 @@ public final class RtVideoOptions {
             entities(),
             particles(),
             waterWaves(),
+            realisticRain(),
+            rainWetness(),
+            dynamicLights(),
+            dynamicLightBrightness(),
+            terrainLod(),
             dlssQuality()
         ));
         if (CausticaConfig.Rt.Hdr.swapchainPqAvailable()) {
@@ -134,6 +139,35 @@ public final class RtVideoOptions {
 
     private static OptionInstance<Boolean> waterWaves() {
         return bool("caustica.options.rt.waterWaves", CausticaConfig.Rt.Composite.WATER_WAVES);
+    }
+
+    private static OptionInstance<Boolean> realisticRain() {
+        return bool("caustica.options.rt.realisticRain", CausticaConfig.Rt.Weather.REALISTIC_RAIN);
+    }
+
+    private static OptionInstance<Boolean> rainWetness() {
+        return bool("caustica.options.rt.rainWetness", CausticaConfig.Rt.Weather.RAIN_WETNESS);
+    }
+
+    private static OptionInstance<Boolean> dynamicLights() {
+        return bool("caustica.options.rt.dynamicLights", CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS);
+    }
+
+    private static OptionInstance<Integer> dynamicLightBrightness() {
+        FloatSetting setting = CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS;
+        return new OptionInstance<>(
+            "caustica.options.rt.dynamicLightBrightness",
+            OptionInstance.cachedConstantTooltip(
+                    Component.translatable("caustica.options.rt.dynamicLightBrightness.tooltip")),
+            (caption, hundredths) -> Options.genericValueLabel(caption,
+                    Component.literal(String.format(Locale.ROOT, "%.2fx", hundredths / 100.0f))),
+            new OptionInstance.IntRange(0, 400),
+            Math.clamp(Math.round(setting.value() * 100.0f), 0, 400),
+            hundredths -> setting.set(hundredths / 100.0f));
+    }
+
+    private static OptionInstance<Boolean> terrainLod() {
+        return bool("caustica.options.rt.terrainLod", CausticaConfig.Rt.Terrain.LOD_ENABLED);
     }
 
     private static OptionInstance<Integer> dlssQuality() {

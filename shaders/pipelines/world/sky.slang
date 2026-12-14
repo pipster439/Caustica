@@ -576,6 +576,19 @@ public SkyState skyState(WorldPush push) {
     return s;
 }
 
+/**
+ * Atmosphere radiance in one direction from the two celestial slices of this frame's sky-view LUT.
+ * The caller supplies the sampler so the miss shader, weather ambient, and the underwater fill can
+ * share one fetch pattern without binding the LUT into this module.
+ */
+public float3 skyViewRadiance(Sampler2D lut, float3 dir, SkyState state) {
+    float2 sunUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
+            lightViewCosine(dir, state.sunDir), SKY_VIEW_BODY_SUN);
+    float2 moonUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
+            lightViewCosine(dir, state.moonDir), SKY_VIEW_BODY_MOON);
+    return lut.SampleLevel(sunUv, 0.0).rgb + lut.SampleLevel(moonUv, 0.0).rgb;
+}
+
 public struct CelestialLight {
     public float3 dir;
     public float3 illuminance;  // linear BT.709, lux at the viewer

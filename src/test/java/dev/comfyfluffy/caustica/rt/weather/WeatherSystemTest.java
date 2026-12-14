@@ -207,6 +207,101 @@ final class WeatherSystemTest {
     }
 
     @Test
+    void snowSuppressesRainStreaksAndWetness() {
+        WeatherState snow = compute("vanilla", 0.8f, 0.2f, true);
+        WeatherState rain = compute("vanilla", 0.8f, 0.2f, false);
+
+        assertTrue(snow.snow());
+        assertEquals(0.0f, snow.rainIntensity());
+        assertEquals(0.0f, snow.wetness());
+        assertEquals(0.0f, snow.puddleCoverage());
+        assertEquals(0.8f, rain.rainIntensity(), EPSILON);
+        assertEquals(0.8f, rain.wetness(), EPSILON);
+    }
+
+    @Test
+    void wetnessBuildsAndDriesAtTheConfiguredLinearRates() {
+        assertEquals(0.25f, WeatherSystem.stepWetness(0.0f, 1.0f, 2.5f, 10.0f, 90.0f),
+                EPSILON);
+        assertEquals(0.25f, WeatherSystem.stepWetness(1.0f, 0.0f, 7.5f, 10.0f, 10.0f),
+                EPSILON);
+        assertEquals(0.50f, WeatherSystem.stepWetness(0.25f, 1.0f, 2.5f, 10.0f, 90.0f),
+                EPSILON);
+        assertEquals(0.95f, WeatherSystem.stepWetness(1.0f, 0.0f, 0.5f, 10.0f, 10.0f),
+                EPSILON);
+        assertEquals(0.0f, WeatherSystem.stepWetness(0.0f, 1.0f, 0.0f, 10.0f, 90.0f),
+                EPSILON);
+        assertEquals(1.0f, WeatherSystem.stepWetness(0.0f, 1.0f, 100.0f, 10.0f, 90.0f),
+                EPSILON);
+    }
+
+    @Test
+    void rainAndWetnessTogglesAreIndependent() {
+        Tuning streaksOnly = tuning().rainWetness(false).build();
+        WeatherState dryRain = compute("vanilla", 0.7f, 0.0f, false, streaksOnly);
+        assertEquals(0.7f, dryRain.rainIntensity(), EPSILON);
+        assertEquals(0.0f, dryRain.wetness());
+        assertEquals(0.0f, dryRain.puddleCoverage());
+
+        Tuning wetnessOnly = tuning().realisticRain(false).build();
+        WeatherState rainlessWetness = compute("vanilla", 0.7f, 0.0f, false, wetnessOnly);
+        assertEquals(0.0f, rainlessWetness.rainIntensity());
+        assertEquals(0.7f, rainlessWetness.wetness(), EPSILON);
+        assertTrue(rainlessWetness.puddleCoverage() > 0.0f);
+
+        Tuning bothOff = tuning().realisticRain(false).rainWetness(false).build();
+        WeatherState none = compute("vanilla", 0.7f, 0.0f, false, bothOff);
+        assertEquals(0.0f, none.rainIntensity());
+        assertEquals(0.0f, none.wetness());
+        assertEquals(0.0f, none.puddleCoverage());
+    }
+
+    @Test
+    void puddleCoverageScalesWithWetnessAndConfiguredCoverage() {
+        Tuning tuning = tuning().puddleCoverage(0.40f).build();
+        WeatherState light = compute("vanilla", 0.25f, 0.0f, false, tuning);
+        WeatherState heavy = compute("vanilla", 0.75f, 0.0f, false, tuning);
+
+        assertEquals(0.10f, light.puddleCoverage(), EPSILON);
+        assertEquals(0.30f, heavy.puddleCoverage(), EPSILON);
+        assertTrue(heavy.puddleCoverage() > light.puddleCoverage());
+
+        WeatherState noWetness = compute("vanilla", 1.0f, 0.0f, false,
+                tuning().rainWetness(false).puddleCoverage(1.0f).build());
+        assertEquals(0.0f, noWetness.puddleCoverage());
+    }
+
+    @Test
+    void rainTimeAndPreviousTimeTrackWorldTicks() {
+        WeatherState state = compute("vanilla", 0.5f, 0.0f, false, 12_345L, 0L,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, Tuning.defaults());
+
+        assertEquals(617.25f, state.rainTime(), EPSILON);
+        assertEquals(state.rainTime(), state.previousRainTime(), EPSILON);
+    }
+
+    @Test
+    void rainConfigIsClamped() {
+        Tuning tuning = tuning()
+                .rain(-1.0f, 1_000.0f, 100.0f, -2.0f, 10.0f, 1.0e6f)
+                .wetness(-1.0f, 0.0f, -10.0f, 0.0f, 2.0f, 2.0f)
+                .build();
+
+        assertEquals(0.0f, tuning.rainDensity());
+        assertEquals(64.0f, tuning.rainSpeed());
+        assertEquals(8.0f, tuning.rainStreakLength());
+        assertEquals(0.0f, tuning.rainSplashStrength());
+        assertEquals(1.0f, tuning.rainSplashRadius());
+        assertEquals(128.0f, tuning.rainMaxDistance());
+        assertEquals(0.0f, tuning.wetnessStrength());
+        assertEquals(0.05f, tuning.wetnessRoughness());
+        assertEquals(0.0f, tuning.wetnessBuildSeconds());
+        assertEquals(1.0f, tuning.wetnessDrySeconds());
+        assertEquals(1.0f, tuning.puddleCoverage());
+        assertEquals(1.0f, tuning.puddleRippleStrength());
+    }
+
+    @Test
     void highCloudDeckUsesItsOwnCoverageHeightThicknessAndDetail() {
         Tuning defaults = Tuning.defaults();
         WeatherState state = compute("vanilla", 0.0f, 0.0f, false, defaults);
@@ -417,7 +512,10 @@ final class WeatherSystemTest {
                 1.0f, Float.NaN, -1.0f, 1.0e6f,
                 2.0f, -1.0f, 2.0f, false,
                 8_193.5f, -1.5f,
-                true, -1.0f, 2.0f, Float.NaN, -5.0f, 99.0f, 2.0f, -1.0f);
+                true, -1.0f, 2.0f, Float.NaN, -5.0f, 99.0f, 2.0f, -1.0f,
+                new WeatherState.Rain(true, true, 2.0f, -1.0f, 2.0f, Float.NaN,
+                        -5.0f, 99.0f, 100.0f, 100.0f, -1.0f, 9.0f, 1.0e6f,
+                        2.0f, -1.0f, 2.0f));
 
         assertEquals(0.0f, state.cloudCoverage());
         assertEquals(1.0f, state.cloudDensity());
@@ -445,6 +543,20 @@ final class WeatherSystemTest {
         assertEquals(4.0f, state.highCloudDetailScale());
         assertEquals(1.0f, state.stormSunTransmittance());
         assertEquals(0.0f, state.stormSkyScale());
+        assertEquals(1.0f, state.rainIntensity());
+        assertEquals(0.0f, state.wetness());
+        assertEquals(0.0f, state.puddleCoverage());
+        assertEquals(0.0f, state.rainTime());
+        assertEquals(0.0f, state.previousRainTime());
+        assertEquals(2.0f, state.rainDensity());
+        assertEquals(64.0f, state.rainSpeed());
+        assertEquals(8.0f, state.rainStreakLength());
+        assertEquals(0.0f, state.rainSplashStrength());
+        assertEquals(1.0f, state.rainSplashRadius());
+        assertEquals(128.0f, state.rainMaxDistance());
+        assertEquals(1.0f, state.wetnessStrength());
+        assertEquals(0.05f, state.wetnessRoughness());
+        assertEquals(1.0f, state.puddleRippleStrength());
     }
 
     @Test
@@ -527,6 +639,24 @@ final class WeatherSystemTest {
         assertTrue(state.highCloudDetailScale() >= 0.25f && state.highCloudDetailScale() <= 4.0f);
         assertTrue(state.stormSunTransmittance() >= 0.0f && state.stormSunTransmittance() <= 1.0f);
         assertTrue(state.stormSkyScale() >= 0.0f && state.stormSkyScale() <= 1.0f);
+        assertTrue(state.rainIntensity() >= 0.0f && state.rainIntensity() <= 1.0f);
+        assertTrue(state.wetness() >= 0.0f && state.wetness() <= 1.0f);
+        assertTrue(state.puddleCoverage() >= 0.0f && state.puddleCoverage() <= 1.0f);
+        assertTrue(state.puddleCoverage() <= state.wetness() + EPSILON);
+        assertTrue(Float.isFinite(state.rainTime()) && state.rainTime() >= 0.0f);
+        assertTrue(Float.isFinite(state.previousRainTime())
+                && state.previousRainTime() >= 0.0f
+                && state.previousRainTime() <= state.rainTime());
+        assertTrue(state.rainDensity() >= 0.0f && state.rainDensity() <= 2.0f);
+        assertTrue(state.rainSpeed() >= 4.0f && state.rainSpeed() <= 64.0f);
+        assertTrue(state.rainStreakLength() >= 0.1f && state.rainStreakLength() <= 8.0f);
+        assertTrue(state.rainSplashStrength() >= 0.0f && state.rainSplashStrength() <= 1.0f);
+        assertTrue(state.rainSplashRadius() >= 0.05f && state.rainSplashRadius() <= 1.0f);
+        assertTrue(state.rainMaxDistance() >= 8.0f && state.rainMaxDistance() <= 128.0f);
+        assertTrue(state.wetnessStrength() >= 0.0f && state.wetnessStrength() <= 1.0f);
+        assertTrue(state.wetnessRoughness() >= 0.05f && state.wetnessRoughness() <= 1.0f);
+        assertTrue(state.puddleRippleStrength() >= 0.0f
+                && state.puddleRippleStrength() <= 1.0f);
     }
 
     private static TuningBuilder tuning() {
@@ -557,6 +687,20 @@ final class WeatherSystemTest {
         private float highCloudDetail = 1.7f;
         private float stormLightStrength = 0.85f;
         private float stormSkyDarkening = 0.72f;
+        private boolean realisticRainEnabled = true;
+        private boolean rainWetnessEnabled = true;
+        private float rainDensity = 1.0f;
+        private float rainSpeed = 18.0f;
+        private float rainStreakLength = 1.5f;
+        private float rainSplashStrength = 0.5f;
+        private float rainSplashRadius = 0.35f;
+        private float rainMaxDistance = 64.0f;
+        private float wetnessStrength = 0.8f;
+        private float wetnessRoughness = 0.35f;
+        private float wetnessBuildSeconds = 3.0f;
+        private float wetnessDrySeconds = 90.0f;
+        private float puddleCoverage = 0.35f;
+        private float puddleRippleStrength = 0.5f;
 
         private TuningBuilder manual(float rain, float thunder) {
             this.manualRain = rain;
@@ -631,6 +775,44 @@ final class WeatherSystemTest {
             return this;
         }
 
+        private TuningBuilder realisticRain(boolean enabled) {
+            this.realisticRainEnabled = enabled;
+            return this;
+        }
+
+        private TuningBuilder rainWetness(boolean enabled) {
+            this.rainWetnessEnabled = enabled;
+            return this;
+        }
+
+        private TuningBuilder rain(float density, float speed, float streakLength,
+                                   float splashStrength, float splashRadius, float maxDistance) {
+            this.rainDensity = density;
+            this.rainSpeed = speed;
+            this.rainStreakLength = streakLength;
+            this.rainSplashStrength = splashStrength;
+            this.rainSplashRadius = splashRadius;
+            this.rainMaxDistance = maxDistance;
+            return this;
+        }
+
+        private TuningBuilder wetness(float strength, float roughness, float buildSeconds,
+                                      float drySeconds, float puddleCoverage,
+                                      float puddleRippleStrength) {
+            this.wetnessStrength = strength;
+            this.wetnessRoughness = roughness;
+            this.wetnessBuildSeconds = buildSeconds;
+            this.wetnessDrySeconds = drySeconds;
+            this.puddleCoverage = puddleCoverage;
+            this.puddleRippleStrength = puddleRippleStrength;
+            return this;
+        }
+
+        private TuningBuilder puddleCoverage(float coverage) {
+            this.puddleCoverage = coverage;
+            return this;
+        }
+
         private Tuning build() {
             return new Tuning(
                     manualRain,
@@ -659,7 +841,21 @@ final class WeatherSystemTest {
                     highCloudThickness,
                     highCloudDetail,
                     stormLightStrength,
-                    stormSkyDarkening);
+                    stormSkyDarkening,
+                    realisticRainEnabled,
+                    rainWetnessEnabled,
+                    rainDensity,
+                    rainSpeed,
+                    rainStreakLength,
+                    rainSplashStrength,
+                    rainSplashRadius,
+                    rainMaxDistance,
+                    wetnessStrength,
+                    wetnessRoughness,
+                    wetnessBuildSeconds,
+                    wetnessDrySeconds,
+                    puddleCoverage,
+                    puddleRippleStrength);
         }
     }
 }

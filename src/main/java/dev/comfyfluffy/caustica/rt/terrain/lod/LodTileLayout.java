@@ -1,0 +1,163 @@
+package dev.comfyfluffy.caustica.rt.terrain.lod;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Fixed tile partition and distance-band rules for far terrain.
+ *
+ * <p>Every LOD tile covers four chunks (64 blocks) in each horizontal direction. This single partition
+ * makes tiles non-overlapping regardless of distance; only the sampling stride changes between the
+ * near, middle, and far bands. The near full-detail window remains a square, matching
+ * {@code RtTerrain}'s desired-window shape.
+ */
+public final class LodTileLayout {
+    public static final int TILE_CHUNKS = 4;
+    public static final int TILE_BLOCKS = TILE_CHUNKS * 16;
+    public static final int NEAR_BAND_CHUNKS = 24;
+    public static final int MID_BAND_CHUNKS = 64;
+
+    private LodTileLayout() {
+    }
+
+    /** Effective near radius; zero configured full-detail means the vanilla effective render distance. */
+    public static int fullDetailRadius(int effectiveRenderDistance, boolean lodEnabled, int configuredFullDetail) {
+        int effective = Math.max(1, effectiveRenderDistance);
+        if (!lodEnabled || configuredFullDetail <= 0) {
+            return effective;
+        }
+        return Math.min(effective, configuredFullDetail);
+    }
+
+    public static int sampleStride(int nearestChunkDistance, int nearRadius) {
+        if (nearestChunkDistance <= nearRadius + NEAR_BAND_CHUNKS) {
+            return 2;
+        }
+        if (nearestChunkDistance <= nearRadius + MID_BAND_CHUNKS) {
+            return 4;
+        }
+        return 8;
+    }
+
+    public static int sampleCells(int stride) {
+        if (stride <= 0 || TILE_BLOCKS % stride != 0) {
+            throw new IllegalArgumentException("LOD stride must divide " + TILE_BLOCKS + ": " + stride);
+        }
+        return TILE_BLOCKS / stride;
+    }
+
+    /**
+     * Enumerate the tiles whose chunk rectangles intersect the annulus
+     * {@code nearRadius < distance <= maxDistance}. Tiles fully inside the near square are omitted;
+     * tiles that straddle its boundary are kept and the mesher skips their near-owned cells.
+     */
+    public static List<DesiredTile> desiredTiles(int playerChunkX, int playerChunkZ,
+                                                 int nearRadius, int maxDistance) {
+        if (maxDistance <= nearRadius) {
+            return List.of();
+        }
+        @SuppressWarnings("unchecked")
+        ArrayList<DesiredTile>[] buckets = new ArrayList[maxDistance + 1];
+        int minTileX = Math.floorDiv(playerChunkX - maxDistance, TILE_CHUNKS) - 1;
+        int maxTileX = Math.floorDiv(playerChunkX + maxDistance, TILE_CHUNKS) + 1;
+        int minTileZ = Math.floorDiv(playerChunkZ - maxDistance, TILE_CHUNKS) - 1;
+        int maxTileZ = Math.floorDiv(playerChunkZ + maxDistance, TILE_CHUNKS) + 1;
+        for (int tileX = minTileX; tileX <= maxTileX; tileX++) {
+            int minChunkX = tileX * TILE_CHUNKS;
+            int maxChunkX = minChunkX + TILE_CHUNKS - 1;
+            for (int tileZ = minTileZ; tileZ <= maxTileZ; tileZ++) {
+                int minChunkZ = tileZ * TILE_CHUNKS;
+                int maxChunkZ = minChunkZ + TILE_CHUNKS - 1;
+                int nearest = nearestChebyshev(playerChunkX, playerChunkZ,
+                        minChunkX, maxChunkX, minChunkZ, maxChunkZ);
+                int farthest = farthestChebyshev(playerChunkX, playerChunkZ,
+                        minChunkX, maxChunkX, minChunkZ, maxChunkZ);
+                if (nearest > maxDistance || farthest <= nearRadius) {
+                    continue;
+                }
+                ArrayList<DesiredTile> bucket = buckets[nearest];
+                if (bucket == null) {
+                    bucket = new ArrayList<>();
+                    buckets[nearest] = bucket;
+                }
+                bucket.add(new DesiredTile(new LodTileKey(tileX, tileZ), nearest, farthest));
+            }
+        }
+        ArrayList<DesiredTile> result = new ArrayList<>();
+        for (ArrayList<DesiredTile> bucket : buckets) {
+            if (bucket != null) {
+                result.addAll(bucket);
+            }
+        }
+        return result;
+    }
+
+    public static NearOwnership nearSquare(int playerChunkX, int playerChunkZ, int radius) {
+        return (chunkX, chunkZ) -> Math.abs(chunkX - playerChunkX) <= radius
+                && Math.abs(chunkZ - playerChunkZ) <= radius;
+    }
+
+    public static int nearestChebyshev(int px, int pz, int minX, int maxX, int minZ, int maxZ) {
+        int dx = px < minX ? minX - px : px > maxX ? px - maxX : 0;
+        int dz = pz < minZ ? minZ - pz : pz > maxZ ? pz - maxZ : 0;
+        return Math.max(dx, dz);
+    }
+
+    public static int farthestChebyshev(int px, int pz, int minX, int maxX, int minZ, int maxZ) {
+        int dx = Math.max(Math.abs(px - minX), Math.abs(px - maxX));
+        int dz = Math.max(Math.abs(pz - minZ), Math.abs(pz - maxZ));
+        return Math.max(dx, dz);
+    }
+
+    /** True when a moving near window can change ownership inside this tile. */
+    public static boolean mayOverlapNearBoundary(DesiredTile tile, int nearRadius) {
+        int margin = 2;
+        return tile.nearestChunkDistance() <= nearRadius + margin
+                && tile.farthestChunkDistance() >= nearRadius - margin;
+    }
+
+    /**
+     * True when the tile's chunk rectangle touches the near-owned square. A tile that touched the
+     * previous near window may contain cells skipped by {@link LodMesher}, so movement or a near-radius
+     * change must rebuild it even when it is no longer near the new boundary.
+     */
+    public static boolean tileIntersectsNearSquare(LodTileKey tile, int playerChunkX, int playerChunkZ,
+                                                   int nearRadius) {
+        if (nearRadius < 0) {
+            return false;
+        }
+        int minChunkX = tile.x() * TILE_CHUNKS;
+        int minChunkZ = tile.z() * TILE_CHUNKS;
+        return nearestChebyshev(playerChunkX, playerChunkZ,
+                minChunkX, minChunkX + TILE_CHUNKS - 1,
+                minChunkZ, minChunkZ + TILE_CHUNKS - 1) <= nearRadius;
+    }
+
+    /**
+     * True when the tile's rectangle reaches beyond the configured maximum distance, meaning at least
+     * one sampled cell can be clipped. The check is used against both the previous and new player
+     * position so a moved maximum-distance boundary also rebuilds a partially clipped tile.
+     */
+    public static boolean tileMayBeDistanceClipped(LodTileKey tile, int playerChunkX, int playerChunkZ,
+                                                   int maxDistance) {
+        if (maxDistance < 0) {
+            return false;
+        }
+        int minChunkX = tile.x() * TILE_CHUNKS;
+        int minChunkZ = tile.z() * TILE_CHUNKS;
+        return farthestChebyshev(playerChunkX, playerChunkZ,
+                minChunkX, minChunkX + TILE_CHUNKS - 1,
+                minChunkZ, minChunkZ + TILE_CHUNKS - 1) > maxDistance;
+    }
+
+    public record DesiredTile(LodTileKey key, int nearestChunkDistance, int farthestChunkDistance) {
+        public int sampleStride(int nearRadius) {
+            return LodTileLayout.sampleStride(nearestChunkDistance, nearRadius);
+        }
+    }
+
+    @FunctionalInterface
+    public interface NearOwnership {
+        boolean nearOwned(int chunkX, int chunkZ);
+    }
+}

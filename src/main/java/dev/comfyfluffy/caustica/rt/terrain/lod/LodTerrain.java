@@ -1,0 +1,1446 @@
+package dev.comfyfluffy.caustica.rt.terrain.lod;
+
+import dev.comfyfluffy.caustica.CausticaConfig;
+import dev.comfyfluffy.caustica.rt.RtContext;
+import dev.comfyfluffy.caustica.rt.RtFrameStats;
+import dev.comfyfluffy.caustica.rt.RtGpuExecutor;
+import dev.comfyfluffy.caustica.rt.RtGpuExecutor.GraphicsUse;
+import dev.comfyfluffy.caustica.rt.accel.RtAccel;
+import dev.comfyfluffy.caustica.rt.terrain.RtWorkerPool;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientChunkCache;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.level.storage.LevelResource;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+/**
+ * Asynchronous far-terrain LOD manager.
+ *
+ * <p>Summaries are extracted only on the render thread from loaded client chunks. Coarse tile meshes
+ * are built on {@link RtWorkerPool}; their uploads and BLAS builds are submitted to
+ * {@link RtGpuExecutor}. Completed tiles are published on the render thread into a copy-on-write
+ * {@link LodSectionTable}, and the TLAS instance list is rebuilt from that table when ownership or the
+ * near rebase changes. Disk loads are strictly asynchronous; a far chunk with neither a loaded column
+ * nor a cached summary is a hole until the player visits it or a cache entry becomes available.
+ * A tile with any available summaries is meshed with its missing cells left open. Tiles with summary,
+ * resident, partial, empty, disk-backed, or in-flight state are tracked for chunk-load transitions;
+ * loading a chunk supersedes a disk summary with a live extraction, while unloading removes live
+ * summaries. Both transitions invalidate the tile revision so a stale in-flight build cannot publish.
+ *
+ * <p>Near full-detail terrain always owns the square of chunks returned by
+ * {@link LodTileLayout#fullDetailRadius}; LOD tiles start outside that square. A tile that straddles
+ * the boundary is kept, and {@link LodMesher} skips the cells overlapping the near-owned chunks. Tile
+ * geometry is tile-local and the TLAS instance carries only {@code tileOrigin - rebase}, so a rebase
+ * never rebuilds a mesh.
+ */
+public final class LodTerrain {
+    /** TLAS custom-index bit selecting the LOD section table instead of the near terrain table. */
+    public static final int LOD_BIT = 0x200000;
+    /** Low bits of a TLAS custom index; LOD table slots must stay below this limit. */
+    public static final int IDX_MASK = 0x1FFFFF;
+
+    private static final int MAX_SUMMARIES = 8192;
+    /**
+     * Safety bound for the desired-tile list. At the configured maximum distance of 256 chunks the
+     * fixed 4-chunk tile grid contains fewer than 32K tiles, so this bound does not truncate a valid
+     * LOD window; it only protects the render-thread bookkeeping from an invalid configuration.
+     */
+    static final int MAX_DESIRED_TILES = 32768;
+    private static final int MAX_DISK_LOADS_PER_PASS = 32;
+    private static final int MAX_SUMMARY_EXTRACTIONS_PER_PASS = 12;
+    private static final long NO_TOKEN = Long.MIN_VALUE;
+
+    private final LodSectionTable table = new LodSectionTable();
+    private final Long2ObjectLinkedOpenHashMap<LodChunkSummary> summaries = new Long2ObjectLinkedOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<LodSectionTable.LodTileGeom> resident = new Long2ObjectOpenHashMap<>();
+    private final Long2LongOpenHashMap inFlight = new Long2LongOpenHashMap();
+    private final Long2ObjectOpenHashMap<BuildTask> inFlightTasks = new Long2ObjectOpenHashMap<>();
+    private final LongOpenHashSet emptyTiles = new LongOpenHashSet();
+    private final LongOpenHashSet partialTiles = new LongOpenHashSet();
+    private final LongOpenHashSet trackedTiles = new LongOpenHashSet();
+    private final LongOpenHashSet loadedChunks = new LongOpenHashSet();
+    private final LongOpenHashSet diskSummaries = new LongOpenHashSet();
+    private final Long2IntOpenHashMap diskSummaryTiles = new Long2IntOpenHashMap();
+    private final LongOpenHashSet pendingExtractions = new LongOpenHashSet();
+    private final LongOpenHashSet diskLoading = new LongOpenHashSet();
+    private final LongOpenHashSet diskMisses = new LongOpenHashSet();
+    private final LongOpenHashSet pendingInvalidations = new LongOpenHashSet();
+    private final LongOpenHashSet scheduledInvalidations = new LongOpenHashSet();
+    private final Long2ObjectLinkedOpenHashMap<LodChunkSummary> pendingDiskWrites =
+            new Long2ObjectLinkedOpenHashMap<>();
+    private final LongOpenHashSet diskWritesInFlight = new LongOpenHashSet();
+    private final Long2LongOpenHashMap diskLoadTokens = new Long2LongOpenHashMap();
+    private final Object dirtyLock = new Object();
+    private final LongOpenHashSet dirtyChunks = new LongOpenHashSet();
+    private final ConcurrentLinkedQueue<BuildResult> completedBuilds = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<DiskResult> diskResults = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<DiskWriteResult> diskWriteResults = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<InvalidationResult> invalidationResults =
+            new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<Long, Long> tileRevisions = new ConcurrentHashMap<>();
+    private final Object activeTaskLock = new Object();
+    private final Long2IntOpenHashMap activeTileTasks = new Long2IntOpenHashMap();
+    private int activeTasks;
+    private volatile long epoch = 1L;
+    private volatile long summaryEpoch = 1L;
+    private long buildToken;
+    private long diskLoadToken;
+    private volatile Settings settings = Settings.DISABLED;
+    private String dimension = "";
+    private String namespace = "";
+    private LodDiskCache diskCache;
+    private int rebaseX;
+    private int rebaseY;
+    private int rebaseZ;
+    private long instanceRevision;
+    private int playerChunkX = Integer.MIN_VALUE;
+    private int playerChunkZ = Integer.MIN_VALUE;
+    private int nearRadius = -1;
+    private int maxDistance = -1;
+    private List<LodTileLayout.DesiredTile> desiredTiles = List.of();
+    private LongOpenHashSet desiredKeys = new LongOpenHashSet();
+    private Long2ObjectOpenHashMap<LodTileLayout.DesiredTile> desiredByKey = new Long2ObjectOpenHashMap<>();
+    private long publishedBuilds;
+    private long diskLoadsCompleted;
+    private long summaryExtractions;
+    private final ArrayList<LodTileBuilder.PreparedTile> shutdownPrepared = new ArrayList<>();
+    private final ArrayList<LodSectionTable.Generation> pendingGenerationRetirements =
+            new ArrayList<>();
+
+    public LodTerrain() {
+        inFlight.defaultReturnValue(NO_TOKEN);
+        diskLoadTokens.defaultReturnValue(-1L);
+    }
+
+    /**
+     * One render-thread update. Called even when near terrain has no work so LOD can drain completions
+     * and make progress independently of near section streaming.
+     */
+    public void frame(RtContext ctx, ClientLevel level) {
+        Minecraft mc = Minecraft.getInstance();
+        if (level == null || mc.player == null) {
+            return;
+        }
+        Settings next = new Settings(
+                CausticaConfig.Rt.Terrain.LOD_ENABLED.value(),
+                CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.value(),
+                CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.value(),
+                CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.value());
+        String nextDimension = level.dimension().identifier().toString();
+        String nextNamespace = cacheNamespace(mc, nextDimension);
+        boolean cacheIdentityChanged = !namespace.isEmpty()
+                && (!nextNamespace.equals(namespace) || !nextDimension.equals(dimension));
+        if (!next.equals(settings) || cacheIdentityChanged) {
+            clearState(ctx, !cacheIdentityChanged);
+            settings = next;
+            dimension = nextDimension;
+            namespace = nextNamespace;
+        }
+        if (settings.enabled && settings.diskCache && diskCache == null) {
+            diskCache = new LodDiskCache(FabricLoader.getInstance().getGameDir(), namespace, dimension);
+        }
+        if (!settings.enabled) {
+            drainDirty(ctx);
+            return;
+        }
+
+        int pcx = mc.player.getBlockX() >> 4;
+        int pcz = mc.player.getBlockZ() >> 4;
+        int effective = Math.max(1, mc.options.getEffectiveRenderDistance());
+        int near = LodTileLayout.fullDetailRadius(effective, true, settings.fullDetailChunks);
+        int max = settings.maxDistanceChunks;
+        boolean ownershipChanged = pcx != playerChunkX || pcz != playerChunkZ
+                || near != nearRadius || max != maxDistance;
+        if (ownershipChanged) {
+            updateDesired(ctx, pcx, pcz, near, max, true);
+            playerChunkX = pcx;
+            playerChunkZ = pcz;
+            nearRadius = near;
+            maxDistance = max;
+        } else if (desiredTiles.isEmpty() && near < max) {
+            updateDesired(ctx, pcx, pcz, near, max, false);
+        }
+
+        drainDirty(ctx);
+        drainDiskResults(ctx);
+        drainDiskWriteResults();
+        drainInvalidationResults();
+        retryPendingInvalidations();
+        flushPendingDiskWrites();
+        retryPendingGenerationRetirements(ctx);
+        try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("terrain.publish")) {
+            publishCompleted(ctx);
+        }
+        try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("terrain.snapshotDispatch")) {
+            dispatchTiles(ctx, level, mc, pcx, pcz, near, max);
+        }
+    }
+
+    public void markBlocksDirty(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        synchronized (dirtyLock) {
+            for (int cx = minX >> 4; cx <= maxX >> 4; cx++) {
+                for (int cz = minZ >> 4; cz <= maxZ >> 4; cz++) {
+                    dirtyChunks.add(LodChunkSummary.key(cx, cz));
+                }
+            }
+            summaryEpoch++;
+        }
+    }
+
+    /** Update all resident instance translations after the near terrain rebase changes. */
+    public void setRebase(int x, int y, int z) {
+        if (rebaseX == x && rebaseY == y && rebaseZ == z) {
+            return;
+        }
+        rebaseX = x;
+        rebaseY = y;
+        rebaseZ = z;
+        if (resident.isEmpty()) {
+            return;
+        }
+        for (LodSectionTable.LodTileGeom geom : resident.values()) {
+            if (geom.instanceIndex >= 0) {
+                table.instances().set(geom.instanceIndex, table.instanceFor(geom, x, y, z));
+            }
+        }
+        instanceRevision++;
+    }
+
+    public List<RtAccel.Instance> instances() {
+        return table.instances();
+    }
+
+    public long instanceRevision() {
+        return instanceRevision;
+    }
+
+    /** LOD table device address, or zero when LOD is disabled or no table has been published. */
+    public long tableAddress() {
+        return settings.enabled && table.instanceCount() > 0 ? table.address() : 0L;
+    }
+
+    public Stats stats() {
+        return new Stats(settings.enabled, resident.size(), inFlight.size(), diskLoading.size(),
+                emptyTiles.size(), summaries.size(), publishedBuilds, diskLoadsCompleted,
+                summaryExtractions, instanceRevision);
+    }
+
+    /**
+     * Invalidate all LOD state without joining old worker/GPU tasks. Old completions observe the epoch
+     * change and retire their prepared resources instead of entering the new table.
+     */
+    public void clearAsync(RtContext ctx) {
+        clearState(ctx, true);
+    }
+
+    /** Wait for all LOD worker/GPU/disk work before the device is made idle. */
+    public void beginShutdown(RtContext ctx) {
+        settings = Settings.DISABLED;
+        dimension = "";
+        namespace = "";
+        epoch++;
+        summaryEpoch++;
+        synchronized (dirtyLock) {
+            dirtyChunks.clear();
+        }
+        if (diskCache != null) {
+            diskCache.close(true);
+            diskCache = null;
+        }
+        awaitActiveTasks();
+        activeTileTasks.clear();
+        tileRevisions.clear();
+        BuildResult result;
+        while ((result = completedBuilds.poll()) != null) {
+            if (result.prepared != null) {
+                shutdownPrepared.add(result.prepared);
+            }
+        }
+        diskResults.clear();
+        diskWriteResults.clear();
+        invalidationResults.clear();
+        inFlight.clear();
+        inFlightTasks.clear();
+        diskLoading.clear();
+        diskLoadTokens.clear();
+        diskWritesInFlight.clear();
+        diskMisses.clear();
+        pendingInvalidations.clear();
+        scheduledInvalidations.clear();
+        pendingDiskWrites.clear();
+        desiredTiles = List.of();
+        desiredKeys.clear();
+        desiredByKey.clear();
+        emptyTiles.clear();
+        partialTiles.clear();
+        trackedTiles.clear();
+        loadedChunks.clear();
+        diskSummaries.clear();
+        diskSummaryTiles.clear();
+        pendingExtractions.clear();
+        summaries.clear();
+        tileRevisions.clear();
+    }
+
+    /** Destroy current LOD GPU resources after {@code vkDeviceWaitIdle}. */
+    public void destroyAfterIdle() {
+        for (LodSectionTable.LodTileGeom geom : resident.values()) {
+            geom.destroy();
+        }
+        resident.clear();
+        for (LodTileBuilder.PreparedTile prepared : shutdownPrepared) {
+            prepared.destroy();
+        }
+        shutdownPrepared.clear();
+        table.destroyAfterIdle();
+        table.clearSlots();
+        for (LodSectionTable.Generation generation : pendingGenerationRetirements) {
+            generation.buffer().destroy();
+        }
+        pendingGenerationRetirements.clear();
+        settings = Settings.DISABLED;
+        dimension = "";
+        namespace = "";
+        instanceRevision++;
+    }
+
+    private void updateDesired(RtContext ctx, int pcx, int pcz, int near, int max, boolean ownershipChanged) {
+        int previousPlayerChunkX = playerChunkX;
+        int previousPlayerChunkZ = playerChunkZ;
+        int previousNearRadius = nearRadius;
+        int previousMaxDistance = maxDistance;
+        boolean playerMoved = previousPlayerChunkX != Integer.MIN_VALUE
+                && (previousPlayerChunkX != pcx || previousPlayerChunkZ != pcz);
+        boolean nearChanged = previousNearRadius >= 0 && previousNearRadius != near;
+        boolean maxChanged = previousMaxDistance >= 0 && previousMaxDistance != max;
+        List<LodTileLayout.DesiredTile> next = LodTileLayout.desiredTiles(pcx, pcz, near, max);
+        if (next.size() > MAX_DESIRED_TILES) {
+            next = new ArrayList<>(next.subList(0, MAX_DESIRED_TILES));
+        }
+        desiredTiles = next;
+        desiredKeys = new LongOpenHashSet(next.size());
+        desiredByKey = new Long2ObjectOpenHashMap<>(Math.max(16, next.size()));
+        for (LodTileLayout.DesiredTile tile : next) {
+            long key = tile.key().packed();
+            desiredKeys.add(key);
+            desiredByKey.put(key, tile);
+        }
+
+        LongOpenHashSet summaryTiles = new LongOpenHashSet();
+        for (LongIterator it = summaries.keySet().iterator(); it.hasNext(); ) {
+            long chunkKey = it.nextLong();
+            summaryTiles.add(LodTileKey.containingChunk(
+                    LodChunkSummary.keyX(chunkKey), LodChunkSummary.keyZ(chunkKey)).packed());
+        }
+
+        LongOpenHashSet staleTiles = new LongOpenHashSet();
+        for (LodSectionTable.LodTileGeom geom : resident.values()) {
+            LodTileLayout.DesiredTile desired = desiredByKey.get(geom.key.packed());
+            if (desired == null
+                    || desired.sampleStride(near) != geom.stride
+                    || (ownershipChanged && (maxChanged
+                    || (playerMoved || nearChanged)
+                    && (LodTileLayout.tileIntersectsNearSquare(geom.key, previousPlayerChunkX,
+                    previousPlayerChunkZ, previousNearRadius)
+                    || LodTileLayout.tileIntersectsNearSquare(geom.key, pcx, pcz, near))
+                    || (playerMoved
+                    && (LodTileLayout.tileMayBeDistanceClipped(geom.key, previousPlayerChunkX,
+                    previousPlayerChunkZ, previousMaxDistance)
+                    || LodTileLayout.tileMayBeDistanceClipped(geom.key, pcx, pcz, max)))))) {
+                staleTiles.add(geom.key.packed());
+            }
+        }
+
+        for (LongIterator it = inFlight.keySet().iterator(); it.hasNext(); ) {
+            long tileKey = it.nextLong();
+            BuildTask task = inFlightTasks.get(tileKey);
+            LodTileLayout.DesiredTile desired = desiredByKey.get(tileKey);
+            if (desired == null || task == null
+                    || desired.sampleStride(near) != task.stride
+                    || (ownershipChanged && (maxChanged || task.maxDistance != max
+                    || (playerMoved || nearChanged)
+                    && (LodTileLayout.tileIntersectsNearSquare(task.tile, task.playerChunkX,
+                    task.playerChunkZ, task.nearRadius)
+                    || LodTileLayout.tileIntersectsNearSquare(task.tile, pcx, pcz, near))
+                    || (playerMoved
+                    && (LodTileLayout.tileMayBeDistanceClipped(task.tile, task.playerChunkX,
+                    task.playerChunkZ, task.maxDistance)
+                    || LodTileLayout.tileMayBeDistanceClipped(task.tile, pcx, pcz, max)))))) {
+                staleTiles.add(tileKey);
+            }
+        }
+        for (LongIterator it = staleTiles.iterator(); it.hasNext(); ) {
+            invalidateTile(ctx, it.nextLong());
+        }
+        if (ownershipChanged) {
+            emptyTiles.clear();
+        } else {
+            LongIterator it = emptyTiles.iterator();
+            while (it.hasNext()) {
+                if (!desiredKeys.contains(it.nextLong())) {
+                    it.remove();
+                }
+            }
+        }
+        LongIterator partialIt = partialTiles.iterator();
+        while (partialIt.hasNext()) {
+            if (!desiredKeys.contains(partialIt.nextLong())) {
+                partialIt.remove();
+            }
+        }
+        LongIterator trackedIt = trackedTiles.iterator();
+        while (trackedIt.hasNext()) {
+            long tileKey = trackedIt.nextLong();
+            if (!summaryTiles.contains(tileKey)
+                    && !resident.containsKey(tileKey) && !partialTiles.contains(tileKey)
+                    && !emptyTiles.contains(tileKey) && !inFlight.containsKey(tileKey)
+                    && diskSummaryTiles.get(tileKey) <= 0) {
+                trackedIt.remove();
+            }
+        }
+        pruneChunkBookkeeping();
+        pruneTileRevisions();
+    }
+
+    private void pruneChunkBookkeeping() {
+        LongIterator loadedIt = loadedChunks.iterator();
+        while (loadedIt.hasNext()) {
+            long chunkKey = loadedIt.nextLong();
+            long tileKey = LodTileKey.containingChunk(
+                    LodChunkSummary.keyX(chunkKey), LodChunkSummary.keyZ(chunkKey)).packed();
+            if (!desiredKeys.contains(tileKey) && !trackedTiles.contains(tileKey)) {
+                loadedIt.remove();
+            }
+        }
+        LongIterator missIt = diskMisses.iterator();
+        while (missIt.hasNext()) {
+            long chunkKey = missIt.nextLong();
+            long tileKey = LodTileKey.containingChunk(
+                    LodChunkSummary.keyX(chunkKey), LodChunkSummary.keyZ(chunkKey)).packed();
+            if (!desiredKeys.contains(tileKey) && !trackedTiles.contains(tileKey)
+                    && !pendingInvalidations.contains(chunkKey)
+                    && !scheduledInvalidations.contains(chunkKey)
+                    && !pendingDiskWrites.containsKey(chunkKey)) {
+                missIt.remove();
+            }
+        }
+    }
+
+    private void pruneTileRevisions() {
+        LongArrayList removable = new LongArrayList();
+        for (long tileKey : tileRevisions.keySet()) {
+            if (desiredKeys.contains(tileKey) || resident.containsKey(tileKey)
+                    || partialTiles.contains(tileKey) || emptyTiles.contains(tileKey)
+                    || inFlight.containsKey(tileKey)) {
+                continue;
+            }
+            synchronized (activeTaskLock) {
+                if (activeTileTasks.get(tileKey) > 0) {
+                    continue;
+                }
+            }
+            removable.add(tileKey);
+        }
+        for (LongIterator it = removable.iterator(); it.hasNext(); ) {
+            tileRevisions.remove(it.nextLong());
+        }
+    }
+
+    private void drainDirty(RtContext ctx) {
+        LongArrayList dirty = new LongArrayList();
+        synchronized (dirtyLock) {
+            if (dirtyChunks.isEmpty()) {
+                return;
+            }
+            for (LongIterator it = dirtyChunks.iterator(); it.hasNext(); ) {
+                dirty.add(it.nextLong());
+            }
+            dirtyChunks.clear();
+        }
+        for (LongIterator it = dirty.iterator(); it.hasNext(); ) {
+            long chunkKey = it.nextLong();
+            removeSummary(chunkKey);
+            diskMisses.add(chunkKey);
+            pendingInvalidations.add(chunkKey);
+            pendingDiskWrites.remove(chunkKey);
+            int cx = LodChunkSummary.keyX(chunkKey);
+            int cz = LodChunkSummary.keyZ(chunkKey);
+            invalidateTile(ctx, LodTileKey.containingChunk(cx, cz).packed());
+            queueInvalidation(chunkKey);
+        }
+    }
+
+    private void drainDiskResults(RtContext ctx) {
+        DiskResult result;
+        while ((result = diskResults.poll()) != null) {
+            long chunkKey = LodChunkSummary.key(result.chunkX, result.chunkZ);
+            long currentToken = diskLoadTokens.get(chunkKey);
+            if (currentToken != result.token) {
+                continue;
+            }
+            diskLoading.remove(chunkKey);
+            diskLoadTokens.remove(chunkKey);
+            if (result.epoch != epoch || result.summaryEpoch != summaryEpoch) {
+                continue;
+            }
+            if (result.result.failure() != null) {
+                diskMisses.add(chunkKey);
+                queueInvalidation(chunkKey);
+                continue;
+            }
+            if (result.result.summary() == null) {
+                diskMisses.add(chunkKey);
+                continue;
+            }
+            if (pendingInvalidations.contains(chunkKey)
+                    || scheduledInvalidations.contains(chunkKey)
+                    || pendingDiskWrites.containsKey(chunkKey)
+                    || diskWritesInFlight.contains(chunkKey)) {
+                diskMisses.add(chunkKey);
+                continue;
+            }
+            if (!summaries.containsKey(chunkKey)) {
+                putSummary(ctx, result.result.summary(), true);
+                diskLoadsCompleted++;
+            } else {
+                clearDiskMissIfSafe(chunkKey);
+            }
+        }
+    }
+
+    private void publishCompleted(RtContext ctx) {
+        GraphicsUse lastGraphicsUse = ctx.gpuExecutor().latestGraphicsUse();
+        ArrayList<LodSectionTable.LodTileGeom> writes = new ArrayList<>();
+        ArrayList<RtGpuExecutor.Build> buildsToPublish = new ArrayList<>();
+        boolean instancesChanged = false;
+        BuildResult result;
+        while ((result = completedBuilds.poll()) != null) {
+            BuildTask task = result.task;
+            long tileKey = task.tile.packed();
+            long expected = inFlight.get(tileKey);
+            boolean tokenValid = expected == task.token;
+            boolean revisionValid = task.tileRevision == currentTileRevision(tileKey);
+            boolean current = tokenValid && revisionValid && task.epoch == epoch
+                    && desiredKeys.contains(tileKey);
+            boolean valid = current && result.failure == null;
+            if (!valid) {
+                if (tokenValid) {
+                    inFlight.remove(tileKey);
+                    inFlightTasks.remove(tileKey);
+                    RtFrameStats.FRAME.count("terrainMaterialEpochRejects", 1);
+                }
+                if (result.prepared != null) {
+                    destroyPrepared(ctx, result.prepared);
+                }
+                if (result.failure != null && current) {
+                    throw new RuntimeException("RT terrain LOD build failed for tile "
+                            + task.tile.x() + "," + task.tile.z(), result.failure);
+                }
+                continue;
+            }
+            inFlight.remove(tileKey);
+            inFlightTasks.remove(tileKey);
+            if (result.empty) {
+                LodSectionTable.LodTileGeom previous = resident.remove(tileKey);
+                if (previous != null) {
+                    table.removeInstance(previous);
+                    table.freeSlot(previous);
+                    ctx.gpuExecutor().retireAfterGraphics(lastGraphicsUse, previous::destroy);
+                    instancesChanged = true;
+                }
+                emptyTiles.add(tileKey);
+                partialTiles.remove(tileKey);
+                continue;
+            }
+            if (result.prepared == null) {
+                continue;
+            }
+            LodSectionTable.LodTileGeom previous = resident.remove(tileKey);
+            if (previous != null) {
+                table.removeInstance(previous);
+                table.freeSlot(previous);
+                ctx.gpuExecutor().retireAfterGraphics(lastGraphicsUse, previous::destroy);
+                instancesChanged = true;
+            }
+            LodSectionTable.LodTileGeom geom = new LodSectionTable.LodTileGeom(task.tile,
+                    result.prepared.blas.accel, result.prepared.prims,
+                    result.prepared.baseX, result.prepared.baseY, result.prepared.baseZ, task.stride,
+                    result.prepared.waterTriBase);
+            geom.slot = table.allocateSlot();
+            table.addInstance(geom, rebaseX, rebaseY, rebaseZ);
+            resident.put(tileKey, geom);
+            emptyTiles.remove(tileKey);
+            writes.add(geom);
+            buildsToPublish.add(result.build);
+            instancesChanged = true;
+            publishedBuilds++;
+            RtFrameStats.FRAME.count("terrainBuildsCompleted", 1);
+        }
+        if (!writes.isEmpty()) {
+            LodSectionTable.Generation old = null;
+            try {
+                old = table.beginWrite(ctx, table.slotCount());
+                for (LodSectionTable.LodTileGeom geom : writes) {
+                    table.write(geom);
+                }
+                table.flushWrites();
+                if (old != null) {
+                    retireGeneration(ctx, lastGraphicsUse, old);
+                    old = null;
+                }
+                for (RtGpuExecutor.Build build : buildsToPublish) {
+                    ctx.gpuExecutor().markPublished(build);
+                }
+            } catch (Throwable t) {
+                if (old != null) {
+                    retireGeneration(ctx, lastGraphicsUse, old);
+                    old = null;
+                }
+                for (LodSectionTable.LodTileGeom geom : writes) {
+                    if (resident.remove(geom.key.packed()) == geom) {
+                        table.removeInstance(geom);
+                        table.freeSlot(geom);
+                        geom.destroy();
+                    }
+                }
+                throw t;
+            }
+        }
+        if (instancesChanged) {
+            instanceRevision++;
+        }
+    }
+
+    private void dispatchTiles(RtContext ctx, ClientLevel level, Minecraft mc,
+                               int pcx, int pcz, int near, int max) {
+        int buildBudget = CausticaConfig.Rt.Terrain.LOD_BUILD_BUDGET_PER_PASS.value();
+        int maxInflight = CausticaConfig.Rt.Terrain.LOD_MAX_INFLIGHT.value();
+        if (buildBudget <= 0 || maxInflight <= 0) {
+            return;
+        }
+        ClientChunkCache chunkSource = level.getChunkSource();
+        int[] extractionBudget = {MAX_SUMMARY_EXTRACTIONS_PER_PASS};
+        processPendingExtractions(ctx, level, chunkSource, mc.getBlockColors(), extractionBudget);
+        pollLoadedTransitions(ctx, chunkSource);
+        if (activeTaskCount() >= maxInflight) {
+            return;
+        }
+        int[] diskBudget = {MAX_DISK_LOADS_PER_PASS};
+        int worldMinY = level.getMinY();
+        for (LodTileLayout.DesiredTile desired : desiredTiles) {
+            if (buildBudget <= 0 || activeTaskCount() >= maxInflight) {
+                break;
+            }
+            long tileKey = desired.key().packed();
+            if (resident.containsKey(tileKey) || emptyTiles.contains(tileKey)
+                    || partialTiles.contains(tileKey) || inFlight.containsKey(tileKey)
+                    || diskSummaryTiles.get(tileKey) > 0) {
+                trackedTiles.add(tileKey);
+            }
+            if (resident.containsKey(tileKey) || emptyTiles.contains(tileKey)
+                    || inFlight.containsKey(tileKey)) {
+                continue;
+            }
+            int stride = desired.sampleStride(near);
+            LodChunkSummary[] tileSummaries = new LodChunkSummary[16];
+            int available = 0;
+            for (int localZ = 0; localZ < 4; localZ++) {
+                for (int localX = 0; localX < 4; localX++) {
+                    int chunkX = desired.key().x() * LodTileLayout.TILE_CHUNKS + localX;
+                    int chunkZ = desired.key().z() * LodTileLayout.TILE_CHUNKS + localZ;
+                    LodChunkSummary summary = summaryFor(ctx, level, chunkSource, chunkX, chunkZ,
+                            mc.getBlockColors(), extractionBudget, diskBudget);
+                    if (summary != null) {
+                        tileSummaries[localZ * 4 + localX] = summary;
+                        available++;
+                    }
+                }
+            }
+            if (available == 0) {
+                continue;
+            }
+            trackedTiles.add(tileKey);
+            if (available < LodTileLayout.TILE_CHUNKS * LodTileLayout.TILE_CHUNKS) {
+                partialTiles.add(tileKey);
+            } else {
+                partialTiles.remove(tileKey);
+            }
+            dispatchBuild(ctx, desired, stride, tileSummaries, pcx, pcz, near, max, worldMinY);
+            buildBudget--;
+        }
+    }
+
+    private LodChunkSummary summaryFor(RtContext ctx, ClientLevel level, ClientChunkCache chunkSource,
+                                       int chunkX, int chunkZ, net.minecraft.client.color.block.BlockColors colors,
+                                       int[] extractionBudget, int[] diskBudget) {
+        long key = LodChunkSummary.key(chunkX, chunkZ);
+        long tileKey = LodTileKey.containingChunk(chunkX, chunkZ).packed();
+        boolean loaded = chunkSource.hasChunk(chunkX, chunkZ);
+        observeChunkLoadState(ctx, key, tileKey, loaded);
+        LodChunkSummary cached = summaries.get(key);
+        if (cached != null) {
+            if (loaded && diskSummaries.contains(key)) {
+                if (extractionBudget[0] <= 0) {
+                    pendingExtractions.add(key);
+                    return cached;
+                }
+                extractionBudget[0]--;
+                LodChunkSummary extracted = LodSummaryExtractor.extract(level, chunkX, chunkZ, colors);
+                if (extracted != null) {
+                    putSummary(ctx, extracted, false);
+                    pendingExtractions.remove(key);
+                    summaryExtractions++;
+                    scheduleDiskWrite(extracted);
+                    return extracted;
+                }
+            }
+            return cached;
+        }
+        if (loaded && extractionBudget[0] <= 0) {
+            pendingExtractions.add(key);
+        } else if (loaded) {
+            extractionBudget[0]--;
+            LodChunkSummary extracted = LodSummaryExtractor.extract(level, chunkX, chunkZ, colors);
+            if (extracted != null) {
+                putSummary(ctx, extracted, false);
+                pendingExtractions.remove(key);
+                summaryExtractions++;
+                scheduleDiskWrite(extracted);
+                return extracted;
+            }
+        }
+        if (diskMisses.contains(key) || diskCache == null || diskBudget[0] <= 0
+                || diskLoading.contains(key) || pendingInvalidations.contains(key)
+                || scheduledInvalidations.contains(key) || pendingDiskWrites.containsKey(key)
+                || diskWritesInFlight.contains(key)) {
+            return null;
+        }
+        diskBudget[0]--;
+        long requestEpoch = epoch;
+        long requestSummaryEpoch = summaryEpoch;
+        long requestToken = ++diskLoadToken;
+        if (diskCache.tryLoadAsync(chunkX, chunkZ, result ->
+                diskResults.add(new DiskResult(requestEpoch, requestSummaryEpoch, requestToken,
+                        result.chunkX(), result.chunkZ(), result)))) {
+            diskLoading.add(key);
+            diskLoadTokens.put(key, requestToken);
+        } else {
+            diskBudget[0]++;
+        }
+        return null;
+    }
+
+    private void dispatchBuild(RtContext ctx, LodTileLayout.DesiredTile desired, int stride,
+                               LodChunkSummary[] summaries, int pcx, int pcz, int near, int max,
+                               int worldMinY) {
+        long token = ++buildToken;
+        long tileKey = desired.key().packed();
+        trackedTiles.add(tileKey);
+        long tileRevision = currentTileRevision(tileKey);
+        BuildTask task = new BuildTask(desired.key(), token, tileRevision, epoch, stride,
+                pcx, pcz, near, max, ctx);
+        inFlight.put(tileKey, token);
+        inFlightTasks.put(tileKey, task);
+        beginActiveTask(tileKey);
+        try {
+            RtWorkerPool.INSTANCE.submit(() -> {
+                LodTileBuilder.PreparedTile prepared = null;
+                try {
+                    if (!isCurrent(task)) {
+                        finishBuild(task, null, null, null, true);
+                        return;
+                    }
+                    LodTileLayout.NearOwnership ownership =
+                            LodTileLayout.nearSquare(task.playerChunkX, task.playerChunkZ, task.nearRadius);
+                    LodMesher.LodTileMesh mesh = LodMesher.build(task.tile, task.stride,
+                            summaries, ownership, task.playerChunkX, task.playerChunkZ, task.maxDistance,
+                            worldMinY);
+                    if (!isCurrent(task)) {
+                        finishBuild(task, null, null, null, true);
+                        return;
+                    }
+                    if (mesh.isEmpty()) {
+                        finishBuild(task, null, null, null, true);
+                        return;
+                    }
+                    prepared = LodTileBuilder.prepare(ctx, task.tile, mesh,
+                            "terrain LOD tile " + task.tile.x() + "," + task.tile.z());
+                    if (!isCurrent(task)) {
+                        destroyPrepared(ctx, prepared);
+                        finishBuild(task, null, null, null, true);
+                        return;
+                    }
+                    submitGpuBuild(ctx, task, prepared);
+                } catch (Throwable t) {
+                    if (prepared != null) {
+                        destroyPrepared(ctx, prepared);
+                    }
+                    finishBuild(task, null, null, t, false);
+                }
+            });
+        } catch (Throwable t) {
+            inFlight.remove(tileKey);
+            inFlightTasks.remove(tileKey);
+            finishActiveTask(tileKey);
+            throw t;
+        }
+    }
+
+    private void submitGpuBuild(RtContext ctx, BuildTask task, LodTileBuilder.PreparedTile prepared) {
+        try {
+            ctx.gpuExecutor().submit(
+                    () -> !isCurrent(task),
+                    cmd -> {
+                        LodTileBuilder.recordUpload(cmd, prepared);
+                        RtAccel.recordBlasBuilds(ctx, cmd, List.of(prepared.blas));
+                    },
+                    () -> {
+                        prepared.releaseBuildInputs();
+                    },
+                    (build, failure) -> {
+                        if (failure != null || !isCurrent(task)) {
+                            destroyPrepared(ctx, prepared);
+                            finishBuild(task, null, null, failure, false);
+                        } else {
+                            finishBuild(task, prepared, build, null, false);
+                        }
+                    });
+        } catch (Throwable t) {
+            destroyPrepared(ctx, prepared);
+            finishBuild(task, null, null, t, false);
+        }
+    }
+
+    private void finishBuild(BuildTask task, LodTileBuilder.PreparedTile prepared,
+                             RtGpuExecutor.Build build, Throwable failure, boolean empty) {
+        try {
+            if (!isCurrent(task)) {
+                if (prepared != null) {
+                    destroyPrepared(task.ctx, prepared);
+                }
+                return;
+            }
+            completedBuilds.add(new BuildResult(task, prepared, build, failure, empty));
+        } finally {
+            finishActiveTask(task.tile.packed());
+        }
+    }
+
+    private boolean isCurrent(BuildTask task) {
+        return task.epoch == epoch
+                && task.tileRevision == currentTileRevision(task.tile.packed());
+    }
+
+    private void beginActiveTask(long tileKey) {
+        synchronized (activeTaskLock) {
+            activeTasks++;
+            activeTileTasks.addTo(tileKey, 1);
+        }
+    }
+
+    private void finishActiveTask(long tileKey) {
+        synchronized (activeTaskLock) {
+            if (--activeTasks < 0) {
+                throw new IllegalStateException("RT terrain LOD active-task underflow");
+            }
+            int tileTasks = activeTileTasks.get(tileKey) - 1;
+            if (tileTasks <= 0) {
+                activeTileTasks.remove(tileKey);
+            } else {
+                activeTileTasks.put(tileKey, tileTasks);
+            }
+            if (activeTasks == 0) {
+                activeTaskLock.notifyAll();
+            }
+        }
+    }
+
+    private void awaitActiveTasks() {
+        synchronized (activeTaskLock) {
+            while (activeTasks != 0) {
+                try {
+                    activeTaskLock.wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Interrupted while joining RT terrain LOD tasks", e);
+                }
+            }
+        }
+    }
+
+    private int activeTaskCount() {
+        synchronized (activeTaskLock) {
+            return activeTasks;
+        }
+    }
+
+    private long currentTileRevision(long tileKey) {
+        return tileRevisions.getOrDefault(tileKey, 0L);
+    }
+
+    private void bumpTileRevision(long tileKey) {
+        tileRevisions.merge(tileKey, 1L, Long::sum);
+    }
+
+    /**
+     * Reject every worker/GPU task for {@code tileKey} and drop its published and pending state. The
+     * revision bump is the cancellation token observed by tasks that are already running.
+     */
+    private void invalidateTile(RtContext ctx, long tileKey) {
+        bumpTileRevision(tileKey);
+        LodSectionTable.LodTileGeom geom = resident.get(tileKey);
+        if (geom != null) {
+            removeResident(ctx, geom);
+        }
+        inFlight.remove(tileKey);
+        inFlightTasks.remove(tileKey);
+        emptyTiles.remove(tileKey);
+        partialTiles.remove(tileKey);
+    }
+
+    private void processPendingExtractions(RtContext ctx, ClientLevel level,
+                                           ClientChunkCache chunkSource,
+                                           net.minecraft.client.color.block.BlockColors colors,
+                                           int[] extractionBudget) {
+        if (pendingExtractions.isEmpty()) {
+            return;
+        }
+        LongArrayList pending = new LongArrayList(pendingExtractions.size());
+        for (LongIterator it = pendingExtractions.iterator(); it.hasNext(); ) {
+            pending.add(it.nextLong());
+        }
+        for (LongIterator it = pending.iterator(); it.hasNext(); ) {
+            if (extractionBudget[0] <= 0) {
+                break;
+            }
+            long chunkKey = it.nextLong();
+            int chunkX = LodChunkSummary.keyX(chunkKey);
+            int chunkZ = LodChunkSummary.keyZ(chunkKey);
+            long tileKey = LodTileKey.containingChunk(chunkX, chunkZ).packed();
+            boolean loadedNow = chunkSource.hasChunk(chunkX, chunkZ);
+            observeChunkLoadState(ctx, chunkKey, tileKey, loadedNow);
+            if (!desiredKeys.contains(tileKey) || !loadedNow) {
+                pendingExtractions.remove(chunkKey);
+                continue;
+            }
+            LodChunkSummary existing = summaries.get(chunkKey);
+            if (existing != null && !diskSummaries.contains(chunkKey)) {
+                pendingExtractions.remove(chunkKey);
+                continue;
+            }
+            extractionBudget[0]--;
+            LodChunkSummary extracted = LodSummaryExtractor.extract(level, chunkX, chunkZ, colors);
+            pendingExtractions.remove(chunkKey);
+            if (extracted != null) {
+                putSummary(ctx, extracted, false);
+                summaryExtractions++;
+                scheduleDiskWrite(extracted);
+            }
+        }
+    }
+
+    private void pollLoadedTransitions(RtContext ctx, ClientChunkCache chunkSource) {
+        if (trackedTiles.isEmpty()) {
+            return;
+        }
+        LongArrayList tracked = new LongArrayList(trackedTiles.size());
+        for (LongIterator it = trackedTiles.iterator(); it.hasNext(); ) {
+            tracked.add(it.nextLong());
+        }
+        for (LongIterator it = tracked.iterator(); it.hasNext(); ) {
+            long tileKey = it.nextLong();
+            pollTileLoadTransitions(ctx, LodTileKey.fromPacked(tileKey), chunkSource);
+        }
+    }
+
+    private void pollTileLoadTransitions(RtContext ctx, LodTileKey tile,
+                                         ClientChunkCache chunkSource) {
+        long tileKey = tile.packed();
+        int firstChunkX = tile.x() * LodTileLayout.TILE_CHUNKS;
+        int firstChunkZ = tile.z() * LodTileLayout.TILE_CHUNKS;
+        for (int localZ = 0; localZ < LodTileLayout.TILE_CHUNKS; localZ++) {
+            for (int localX = 0; localX < LodTileLayout.TILE_CHUNKS; localX++) {
+                int chunkX = firstChunkX + localX;
+                int chunkZ = firstChunkZ + localZ;
+                long chunkKey = LodChunkSummary.key(chunkX, chunkZ);
+                boolean loaded = chunkSource.hasChunk(chunkX, chunkZ);
+                observeChunkLoadState(ctx, chunkKey, tileKey, loaded);
+            }
+        }
+    }
+
+    /**
+     * Reconcile one chunk's loaded state with the cached summary and tile state. Loading a chunk
+     * invalidates any disk-backed geometry and forces live extraction; unloading removes live summaries
+     * but keeps disk summaries as fallback data. The containing tile is invalidated whenever its
+     * geometry or pending build could contain the changed column.
+     */
+    private void observeChunkLoadState(RtContext ctx, long chunkKey, long tileKey, boolean loaded) {
+        boolean wasLoaded = loadedChunks.contains(chunkKey);
+        if (loaded == wasLoaded) {
+            return;
+        }
+        if (loaded) {
+            loadedChunks.add(chunkKey);
+            boolean hadSummary = summaries.containsKey(chunkKey);
+            if (hadSummary) {
+                removeSummary(chunkKey);
+            }
+            clearDiskMissIfSafe(chunkKey);
+            if (hadSummary || tileHasLoadSensitiveState(tileKey)) {
+                invalidateTile(ctx, tileKey);
+                trackedTiles.add(tileKey);
+            }
+        } else {
+            loadedChunks.remove(chunkKey);
+            pendingExtractions.remove(chunkKey);
+            boolean hadLiveSummary = summaries.containsKey(chunkKey)
+                    && !diskSummaries.contains(chunkKey);
+            if (hadLiveSummary) {
+                removeSummary(chunkKey);
+            }
+            if (hadLiveSummary || diskSummaries.contains(chunkKey)
+                    || tileHasLoadSensitiveState(tileKey)) {
+                invalidateTile(ctx, tileKey);
+                trackedTiles.add(tileKey);
+            }
+        }
+    }
+
+    private boolean tileHasLoadSensitiveState(long tileKey) {
+        return resident.containsKey(tileKey) || inFlight.containsKey(tileKey)
+                || partialTiles.contains(tileKey) || emptyTiles.contains(tileKey);
+    }
+
+    private void retryPendingGenerationRetirements(RtContext ctx) {
+        if (pendingGenerationRetirements.isEmpty()) {
+            return;
+        }
+        GraphicsUse lastGraphicsUse = ctx.gpuExecutor().latestGraphicsUse();
+        for (int i = 0; i < pendingGenerationRetirements.size(); ) {
+            LodSectionTable.Generation generation = pendingGenerationRetirements.get(i);
+            try {
+                ctx.gpuExecutor().retireAfterGraphics(lastGraphicsUse,
+                        () -> table.recycleGeneration(generation));
+                pendingGenerationRetirements.remove(i);
+            } catch (Throwable ignored) {
+                break;
+            }
+        }
+    }
+
+    private boolean retireGeneration(RtContext ctx, GraphicsUse lastGraphicsUse,
+                                     LodSectionTable.Generation generation) {
+        try {
+            ctx.gpuExecutor().retireAfterGraphics(lastGraphicsUse,
+                    () -> table.recycleGeneration(generation));
+            return true;
+        } catch (Throwable ignored) {
+            pendingGenerationRetirements.add(generation);
+            return false;
+        }
+    }
+
+    private void removeResident(RtContext ctx, LodSectionTable.LodTileGeom geom) {
+        if (resident.remove(geom.key.packed()) != geom) {
+            return;
+        }
+        table.removeInstance(geom);
+        table.freeSlot(geom);
+        ctx.gpuExecutor().retireAfterGraphics(ctx.gpuExecutor().latestGraphicsUse(), geom::destroy);
+        instanceRevision++;
+    }
+
+    private void destroyPrepared(RtContext ctx, LodTileBuilder.PreparedTile prepared) {
+        if (prepared == null) {
+            return;
+        }
+        if (ctx == null) {
+            prepared.destroy();
+            return;
+        }
+        try {
+            ctx.gpuExecutor().retireUnpublished(prepared::destroy);
+        } catch (Throwable t) {
+            prepared.destroy();
+        }
+    }
+
+    private void putSummary(RtContext ctx, LodChunkSummary summary, boolean fromDisk) {
+        long chunkKey = LodChunkSummary.key(summary.chunkX(), summary.chunkZ());
+        long tileKey = LodTileKey.containingChunk(summary.chunkX(), summary.chunkZ()).packed();
+        trackedTiles.add(tileKey);
+        if (fromDisk) {
+            addDiskSummary(chunkKey);
+        } else if (diskSummaries.remove(chunkKey)) {
+            removeDiskSummaryTile(chunkKey);
+        }
+        summaries.putAndMoveToLast(chunkKey, summary);
+        while (summaries.size() > MAX_SUMMARIES) {
+            long evictedKey = summaries.firstLongKey();
+            removeSummary(evictedKey);
+            invalidateTile(ctx, LodTileKey.containingChunk(
+                    LodChunkSummary.keyX(evictedKey), LodChunkSummary.keyZ(evictedKey)).packed());
+        }
+        if (fromDisk) {
+            clearDiskMissIfSafe(chunkKey);
+        }
+        pendingDiskWrites.remove(chunkKey);
+        invalidateTile(ctx, tileKey);
+    }
+
+    private void removeSummary(long chunkKey) {
+        summaries.remove(chunkKey);
+        if (diskSummaries.remove(chunkKey)) {
+            removeDiskSummaryTile(chunkKey);
+        }
+    }
+
+    private void clearDiskMissIfSafe(long chunkKey) {
+        if (!pendingInvalidations.contains(chunkKey)
+                && !scheduledInvalidations.contains(chunkKey)
+                && !pendingDiskWrites.containsKey(chunkKey)
+                && !diskWritesInFlight.contains(chunkKey)) {
+            diskMisses.remove(chunkKey);
+        }
+    }
+
+    private void addDiskSummary(long chunkKey) {
+        if (!diskSummaries.add(chunkKey)) {
+            return;
+        }
+        long tileKey = LodTileKey.containingChunk(
+                LodChunkSummary.keyX(chunkKey), LodChunkSummary.keyZ(chunkKey)).packed();
+        diskSummaryTiles.addTo(tileKey, 1);
+    }
+
+    private void removeDiskSummaryTile(long chunkKey) {
+        long tileKey = LodTileKey.containingChunk(
+                LodChunkSummary.keyX(chunkKey), LodChunkSummary.keyZ(chunkKey)).packed();
+        int remaining = diskSummaryTiles.get(tileKey) - 1;
+        if (remaining <= 0) {
+            diskSummaryTiles.remove(tileKey);
+        } else {
+            diskSummaryTiles.put(tileKey, remaining);
+        }
+    }
+
+    private void queueInvalidation(long chunkKey) {
+        pendingInvalidations.add(chunkKey);
+        if (diskCache == null) {
+            return;
+        }
+        tryScheduleInvalidation(chunkKey);
+    }
+
+    private void retryPendingInvalidations() {
+        if (pendingInvalidations.isEmpty() || diskCache == null) {
+            return;
+        }
+        LongArrayList pending = new LongArrayList(pendingInvalidations.size());
+        for (LongIterator it = pendingInvalidations.iterator(); it.hasNext(); ) {
+            pending.add(it.nextLong());
+        }
+        for (LongIterator it = pending.iterator(); it.hasNext(); ) {
+            tryScheduleInvalidation(it.nextLong());
+        }
+    }
+
+    private boolean tryScheduleInvalidation(long chunkKey) {
+        if (diskCache == null || scheduledInvalidations.contains(chunkKey)) {
+            return diskCache != null;
+        }
+        int chunkX = LodChunkSummary.keyX(chunkKey);
+        int chunkZ = LodChunkSummary.keyZ(chunkKey);
+        long requestEpoch = epoch;
+        if (!diskCache.invalidateAsync(chunkX, chunkZ,
+                success -> invalidationResults.add(
+                        new InvalidationResult(requestEpoch, chunkKey, success)))) {
+            return false;
+        }
+        pendingInvalidations.remove(chunkKey);
+        scheduledInvalidations.add(chunkKey);
+        return true;
+    }
+
+    private void drainInvalidationResults() {
+        InvalidationResult result;
+        while ((result = invalidationResults.poll()) != null) {
+            if (result.epoch != epoch) {
+                continue;
+            }
+            scheduledInvalidations.remove(result.chunkKey);
+            if (result.success) {
+                // A newer dirty edit may have arrived while this deletion was queued. Keep that
+                // tombstone and let the retry path handle it instead of clearing the miss early.
+                if (!pendingInvalidations.contains(result.chunkKey)) {
+                    LodChunkSummary pending = pendingDiskWrites.get(result.chunkKey);
+                    if (pending != null) {
+                        scheduleDiskWrite(pending);
+                    } else {
+                        clearDiskMissIfSafe(result.chunkKey);
+                    }
+                }
+            } else {
+                pendingInvalidations.add(result.chunkKey);
+            }
+        }
+    }
+
+    private void scheduleDiskWrite(LodChunkSummary summary) {
+        long chunkKey = LodChunkSummary.key(summary.chunkX(), summary.chunkZ());
+        if (diskCache == null) {
+            diskMisses.add(chunkKey);
+            queuePendingDiskWrite(chunkKey, summary);
+            return;
+        }
+        if (pendingInvalidations.contains(chunkKey) || scheduledInvalidations.contains(chunkKey)) {
+            queuePendingDiskWrite(chunkKey, summary);
+            return;
+        }
+        if (diskWritesInFlight.contains(chunkKey)) {
+            queuePendingDiskWrite(chunkKey, summary);
+            return;
+        }
+        if (diskCache.tryWriteAsync(summary, success -> diskWriteResults.add(
+                new DiskWriteResult(epoch, chunkKey, summary, success)))) {
+            diskWritesInFlight.add(chunkKey);
+            pendingDiskWrites.putAndMoveToLast(chunkKey, summary);
+        } else {
+            diskMisses.add(chunkKey);
+            queuePendingDiskWrite(chunkKey, summary);
+        }
+    }
+
+    private void queuePendingDiskWrite(long chunkKey, LodChunkSummary summary) {
+        pendingDiskWrites.putAndMoveToLast(chunkKey, summary);
+        while (pendingDiskWrites.size() > MAX_SUMMARIES) {
+            long evictedKey = pendingDiskWrites.firstLongKey();
+            pendingDiskWrites.removeFirst();
+            diskMisses.add(evictedKey);
+            pendingInvalidations.add(evictedKey);
+            if (diskCache != null) {
+                tryScheduleInvalidation(evictedKey);
+            }
+        }
+    }
+
+    private void drainDiskWriteResults() {
+        DiskWriteResult result;
+        while ((result = diskWriteResults.poll()) != null) {
+            if (result.epoch != epoch) {
+                continue;
+            }
+            diskWritesInFlight.remove(result.chunkKey);
+            if (result.success) {
+                if (pendingDiskWrites.get(result.chunkKey) == result.summary) {
+                    pendingDiskWrites.remove(result.chunkKey);
+                }
+                if (!pendingDiskWrites.containsKey(result.chunkKey)
+                        && (!summaries.containsKey(result.chunkKey)
+                        || summaries.get(result.chunkKey) == result.summary)) {
+                    clearDiskMissIfSafe(result.chunkKey);
+                }
+            } else {
+                diskMisses.add(result.chunkKey);
+                pendingInvalidations.add(result.chunkKey);
+                queueInvalidation(result.chunkKey);
+                if (pendingDiskWrites.get(result.chunkKey) == null
+                        && summaries.get(result.chunkKey) == result.summary) {
+                    queuePendingDiskWrite(result.chunkKey, result.summary);
+                }
+            }
+        }
+    }
+
+    private void flushPendingDiskWrites() {
+        if (pendingDiskWrites.isEmpty() || diskCache == null) {
+            return;
+        }
+        LongArrayList pending = new LongArrayList(pendingDiskWrites.size());
+        for (LongIterator it = pendingDiskWrites.keySet().iterator(); it.hasNext(); ) {
+            pending.add(it.nextLong());
+        }
+        for (LongIterator it = pending.iterator(); it.hasNext(); ) {
+            long chunkKey = it.nextLong();
+            if (pendingInvalidations.contains(chunkKey) || scheduledInvalidations.contains(chunkKey)) {
+                continue;
+            }
+            LodChunkSummary summary = pendingDiskWrites.get(chunkKey);
+            if (summary == null) {
+                continue;
+            }
+            scheduleDiskWrite(summary);
+        }
+    }
+
+    private void clearState(RtContext ctx, boolean preserveDiskState) {
+        LongOpenHashSet retainedDirty = new LongOpenHashSet();
+        LongOpenHashSet retainedInvalidations = new LongOpenHashSet();
+        LongOpenHashSet retainedMisses = new LongOpenHashSet();
+        Long2ObjectLinkedOpenHashMap<LodChunkSummary> retainedWrites =
+                new Long2ObjectLinkedOpenHashMap<>();
+        if (preserveDiskState) {
+            synchronized (dirtyLock) {
+                retainedDirty.addAll(dirtyChunks);
+            }
+            retainedInvalidations.addAll(pendingInvalidations);
+            retainedMisses.addAll(diskMisses);
+            retainedWrites.putAll(pendingDiskWrites);
+        }
+        epoch++;
+        summaryEpoch++;
+        synchronized (dirtyLock) {
+            dirtyChunks.clear();
+        }
+        if (diskCache != null) {
+            Set<Long> failedInvalidations = diskCache.close(false);
+            diskCache = null;
+            if (preserveDiskState) {
+                for (Long key : failedInvalidations) {
+                    retainedInvalidations.add(key.longValue());
+                    retainedMisses.add(key.longValue());
+                }
+            }
+        }
+        BuildResult result;
+        while ((result = completedBuilds.poll()) != null) {
+            if (result.prepared != null) {
+                destroyPrepared(ctx, result.prepared);
+            }
+        }
+        diskResults.clear();
+        diskWriteResults.clear();
+        invalidationResults.clear();
+        GraphicsUse lastGraphicsUse = ctx == null ? null : ctx.gpuExecutor().latestGraphicsUse();
+        for (LodSectionTable.LodTileGeom geom : resident.values()) {
+            if (lastGraphicsUse == null) {
+                geom.destroy();
+            } else {
+                ctx.gpuExecutor().retireAfterGraphics(lastGraphicsUse, geom::destroy);
+            }
+        }
+        resident.clear();
+        LodSectionTable.Generation generation = table.detachGeneration();
+        if (generation != null) {
+            if (lastGraphicsUse == null) {
+                generation.buffer().destroy();
+            } else {
+                retireGeneration(ctx, lastGraphicsUse, generation);
+            }
+        }
+        table.clearSlots();
+        inFlight.clear();
+        inFlightTasks.clear();
+        emptyTiles.clear();
+        partialTiles.clear();
+        trackedTiles.clear();
+        loadedChunks.clear();
+        diskSummaries.clear();
+        diskSummaryTiles.clear();
+        pendingExtractions.clear();
+        pendingInvalidations.clear();
+        scheduledInvalidations.clear();
+        pendingDiskWrites.clear();
+        diskWritesInFlight.clear();
+        diskLoadTokens.clear();
+        summaries.clear();
+        diskLoading.clear();
+        diskMisses.clear();
+        desiredTiles = List.of();
+        desiredKeys.clear();
+        desiredByKey.clear();
+        playerChunkX = Integer.MIN_VALUE;
+        playerChunkZ = Integer.MIN_VALUE;
+        nearRadius = -1;
+        maxDistance = -1;
+        instanceRevision++;
+        tileRevisions.clear();
+        if (preserveDiskState) {
+            synchronized (dirtyLock) {
+                dirtyChunks.addAll(retainedDirty);
+            }
+            pendingInvalidations.addAll(retainedInvalidations);
+            diskMisses.addAll(retainedMisses);
+            pendingDiskWrites.putAll(retainedWrites);
+        }
+    }
+
+    public record Stats(boolean enabled, int tiles, int inFlight, int diskLoads, int emptyTiles,
+                        int summaries, long publishedBuilds, long diskLoadsCompleted,
+                        long summaryExtractions, long instanceRevision) {
+    }
+
+    private record Settings(boolean enabled, int fullDetailChunks, int maxDistanceChunks, boolean diskCache) {
+        private static final Settings DISABLED = new Settings(false, 0, 0, false);
+    }
+
+    private record BuildTask(LodTileKey tile, long token, long tileRevision, long epoch, int stride,
+                             int playerChunkX, int playerChunkZ, int nearRadius, int maxDistance,
+                             RtContext ctx) {
+    }
+
+    private record BuildResult(BuildTask task, LodTileBuilder.PreparedTile prepared,
+                               RtGpuExecutor.Build build, Throwable failure, boolean empty) {
+    }
+
+    private record DiskResult(long epoch, long summaryEpoch, long token, int chunkX, int chunkZ,
+                              LodDiskCache.LoadResult result) {
+    }
+
+    private record DiskWriteResult(long epoch, long chunkKey, LodChunkSummary summary,
+                                   boolean success) {
+    }
+
+    private record InvalidationResult(long epoch, long chunkKey, boolean success) {
+    }
+
+    /** Stable 16-hex directory component for the current world/server identity and dimension. */
+    private static String cacheNamespace(Minecraft mc, String dimension) {
+        String identity;
+        String user = mc.getUser() == null ? "unknown-user" : mc.getUser().getProfileId().toString();
+        if (mc.hasSingleplayerServer()) {
+            var server = mc.getSingleplayerServer();
+            if (server != null) {
+                Path root = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+                identity = "singleplayer\0" + root;
+            } else {
+                identity = "singleplayer\0" + user;
+            }
+        } else {
+            var currentServer = mc.getCurrentServer();
+            if (currentServer == null) {
+                identity = "multiplayer\0" + user;
+            } else {
+                String ip = currentServer.ip == null ? "" : currentServer.ip;
+                identity = "multiplayer\0" + (ip.isBlank() ? "unknown-server\0" + user : ip);
+            }
+        }
+        identity += "\0" + dimension;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(identity.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest).substring(0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+}

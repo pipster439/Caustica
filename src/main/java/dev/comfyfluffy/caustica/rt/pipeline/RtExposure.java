@@ -26,6 +26,17 @@ import java.util.Objects;
 
 /** Owns the display exposure value shared by the RT compositor's display-mapping passes. */
 public final class RtExposure {
+    /** {@link #setSceneState(float, int)} bit 0: the camera is submerged. */
+    public static final int SCENE_FLAG_SUBMERGED = 1;
+    /** {@link #setSceneState(float, int)} bit 1: the scene is at night. */
+    public static final int SCENE_FLAG_NIGHT = 1 << 1;
+    /** {@link #setSceneState(float, int)} bit 2: night vision is active. */
+    public static final int SCENE_FLAG_NIGHT_VISION = 1 << 2;
+    /** {@link #setSceneState(float, int)} bit 3: conduit power is active. */
+    public static final int SCENE_FLAG_CONDUIT_POWER = 1 << 3;
+    /** {@link #setSceneState(float, int)} bit 4: water breathing is active. */
+    public static final int SCENE_FLAG_WATER_BREATHING = 1 << 4;
+
     private RtImage image;
     private RtBuffer histogram;
     private RtBuffer state;
@@ -43,6 +54,9 @@ public final class RtExposure {
     private int resetSequence;
     /** This frame's latched pre-exposure; see {@link #beginFrame(RtGpuExecutor.GraphicsUseWaiter)}. */
     private float framePreExposure = 1.0f;
+    private float frameSceneEvBias;
+    private int frameSceneFlags;
+    private Mode previousMode;
 
     private static final long DIAG_LOG_INTERVAL_NANOS = 1_000_000_000L;
     private static final int STATE_READBACK_RING = 6;
@@ -201,6 +215,9 @@ public final class RtExposure {
         pendingStateReadback = null;
         completedState = null;
         framePreExposure = 1.0f;
+        frameSceneEvBias = 0.0f;
+        frameSceneFlags = 0;
+        previousMode = null;
     }
 
     // Manual mode's exposure scale, also used as the auto-history seed (resetAutoHistory) so the very
@@ -413,7 +430,23 @@ public final class RtExposure {
                 CausticaConfig.Rt.Exposure.EMISSIVE_WEIGHT_CAP.value(),
                 curveConfig(),
                 preExposure(),
-                resetSequence);
+                resetSequence,
+                sceneEvBias(),
+                sceneFlags());
+    }
+
+    /**
+     * CPU mirror of the resolve's absolute-exposure clamp, used by tests to pin the bias and clamp
+     * contract. Keep it in lock-step with {@code exposure_resolve/main.comp.slang}: the scene bias is
+     * added before the multiplier is clamped to {@code [2^minEv, 2^maxEv]}.
+     */
+    static float resolveTargetEv(float key, float evBias, float sceneEvBias, float avgLogLum,
+                                 float compensation, float preExposure, float minEv, float maxEv) {
+        float residualTarget = key * (float) Math.pow(2.0,
+                evBias + sceneEvBias - avgLogLum + compensation);
+        double target = Math.clamp((double) residualTarget * preExposure,
+                Math.pow(2.0, minEv), Math.pow(2.0, maxEv));
+        return (float) (Math.log(target) / Math.log(2.0));
     }
 
     /**
@@ -427,6 +460,9 @@ public final class RtExposure {
      */
     public void beginFrame(RtGpuExecutor.GraphicsUseWaiter graphicsUseWaiter) {
         Mode currentMode = mode();
+        if (shouldResetForModeTransition(previousMode, currentMode)) {
+            resetRequested = true;
+        }
         boolean reset = currentMode == Mode.AUTO && resetRequested;
         if (reset) {
             resetSequence++;
@@ -451,11 +487,54 @@ public final class RtExposure {
         // On a reset frame the previous world's exposure is a poor storage-scale prediction. Unity is
         // neutral and the resolve removes it exactly; subsequent frames resume last-frame prediction.
         framePreExposure = reset ? 1.0f : computePreExposure();
+        previousMode = currentMode;
+    }
+
+    /** Only a manual-to-auto transition invalidates the auto-exposure history. */
+    static boolean shouldResetForModeTransition(Mode previousMode, Mode currentMode) {
+        return previousMode == Mode.MANUAL && currentMode == Mode.AUTO;
+    }
+
+    /**
+     * Latches this frame's pre-exposure after setting the scene state, equivalent to
+     * {@link #setSceneState(float, int)} followed by
+     * {@link #beginFrame(RtGpuExecutor.GraphicsUseWaiter)}. The two-argument form keeps the state
+     * explicit at the frame boundary so a skipped update cannot carry a stale bias into the resolve.
+     */
+    public void beginFrame(RtGpuExecutor.GraphicsUseWaiter graphicsUseWaiter, float sceneEvBias,
+                           int sceneFlags) {
+        setSceneState(sceneEvBias, sceneFlags);
+        beginFrame(graphicsUseWaiter);
     }
 
     /** Request a GPU-side history reset on the next auto-exposure frame. */
     public void requestReset() {
         resetRequested = true;
+    }
+
+    /**
+     * Sets the host-composed EV bias and scene flags consumed by the next auto-exposure resolve.
+     *
+     * <p>{@code evBias} is added to the package's {@code evBias} before the absolute
+     * {@code minEv}/{@code maxEv} clamp, so it can lift a dark night or underwater frame without
+     * escaping the controller's guard rails. Manual mode ignores both values. The flags are the
+     * ABI's scene-state bits ({@link #SCENE_FLAG_SUBMERGED}, {@link #SCENE_FLAG_NIGHT}); the host
+     * owns the composed bias, so the resolve does not derive it from the flags.
+     */
+    public void setSceneState(float evBias, int flags) {
+        if (!Float.isFinite(evBias)) {
+            throw new IllegalArgumentException("scene EV bias must be finite");
+        }
+        frameSceneEvBias = evBias;
+        frameSceneFlags = flags;
+    }
+
+    float sceneEvBias() {
+        return frameSceneEvBias;
+    }
+
+    int sceneFlags() {
+        return frameSceneFlags;
     }
 
     /**
@@ -505,7 +584,8 @@ public final class RtExposure {
                       float lowPercentile, float highPercentile, int stride,
                       float centerWeightSigma, float centerWeightFloor, float skyWeightCap,
                       float emissiveWeightCap,
-                      ExposureCurve curve, float preExposure, int resetSequence) {
+                      ExposureCurve curve, float preExposure, int resetSequence,
+                      float sceneEvBias, int sceneFlags) {
         /**
          * Offset taking the resolve's {@code log2(metered stored luminance)} to EV100. The metered
          * buffer holds {@code L * preExposure}, so the pre-exposure has to come back out before the
@@ -624,7 +704,7 @@ public final class RtExposure {
         }
     }
 
-    private enum Mode {
+    enum Mode {
         MANUAL("manual"),
         AUTO("auto");
 

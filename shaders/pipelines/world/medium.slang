@@ -84,3 +84,19 @@ public Medium makeDielectricMedium(bool isWater, float ior, float3 tint, float t
     m.water = isWater;
     return m;
 }
+
+// Isotropic single-scattering fill for one straight segment inside a participating medium. The
+// medium's extinction is the total attenuation; `scattering` is the part that redirects light toward
+// the viewer. `ambientRadiance` is the radiance incident on the segment from its surroundings, and
+// both coefficients are per block. For a constant medium under constant ambient, the analytic
+// integral is
+//   L = ambient * scattering * (1 - exp(-extinction * distance)) / extinction.
+// Clamping the scattering coefficient to the extinction keeps the result bounded by the ambient
+// radiance; a segment can never manufacture more light than the medium receives.
+public float3 mediumInScatter(float3 ambientRadiance, float3 extinction, float3 scattering,
+                              float distanceBlocks) {
+    float3 sigmaT = max(extinction, float3(1.0e-9));
+    float3 sigmaS = min(max(scattering, float3(0.0)), sigmaT);
+    float3 transmittance = exp(-sigmaT * max(distanceBlocks, 0.0));
+    return max(ambientRadiance, float3(0.0)) * sigmaS * (1.0 - transmittance) / sigmaT;
+}

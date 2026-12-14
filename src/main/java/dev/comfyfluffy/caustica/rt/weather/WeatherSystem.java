@@ -15,7 +15,9 @@ import org.jspecify.annotations.Nullable;
  * cycle derived from world time and dimension identity with the stronger of the cycle and the
  * client level's current rain/thunder; manual uses the configured precipitation and thunder values.
  * Rain and thunder are eased over the configured transition time before clouds, fog, storm dimming,
- * and direct-sun transmission are derived.
+ * and direct-sun transmission are derived. Surface wetness independently builds and dries at the
+ * configured linear rates, resets with the level/dimension, and is suppressed while precipitation is
+ * snow.
  */
 public final class WeatherSystem {
     private static final long DYNAMIC_PERIOD_TICKS = 96_000L; // four Minecraft days
@@ -28,6 +30,9 @@ public final class WeatherSystem {
     private static long lastSampleNanos;
     private static float smoothedRain;
     private static float smoothedThunder;
+    private static float smoothedWetness;
+    private static float lastRainTime;
+    private static boolean rainTimeValid;
 
     private WeatherSystem() {
     }
@@ -43,6 +48,9 @@ public final class WeatherSystem {
             hasSample = false;
             smoothedRain = 0.0f;
             smoothedThunder = 0.0f;
+            smoothedWetness = 0.0f;
+            lastRainTime = 0.0f;
+            rainTimeValid = false;
             return compute("off", 0.0f, 0.0f, false, 0L, 0L, camX, camY, camZ, 0, tuning);
         }
 
@@ -63,20 +71,53 @@ public final class WeatherSystem {
         float dtSeconds = hasSample && lastSampleNanos != 0L
                 ? (float) ((now - lastSampleNanos) / 1.0e9) : 0.0f;
         boolean dimensionChanged = hasSample && dimensionSeed != lastDimensionSeed;
-        if (!hasSample || dimensionChanged || dtSeconds < 0.0f || dtSeconds > 1.0f) {
+        boolean snowing = snowBiome && targets.precipitation() > 0.0f;
+        float targetWetness = tuning.rainWetnessEnabled() && !snowing
+                ? targets.precipitation() : 0.0f;
+        float rainTime = (float) (Math.max(worldTicks, 0L) / 20.0);
+        float previousRainTime = rainTime;
+        boolean resetWeather = !hasSample || dimensionChanged || dtSeconds < 0.0f;
+        if (resetWeather) {
             smoothedRain = targets.precipitation();
             smoothedThunder = targets.thunder();
+            // A new level or dimension starts dry; wetness then builds at WETNESS_BUILD_SECONDS instead
+            // of inheriting the previous world's water film.
+            smoothedWetness = 0.0f;
+            lastRainTime = rainTime;
+            rainTimeValid = true;
         } else if (dtSeconds > 0.0f) {
+            // A render stall must not erase a wet surface. Rain and thunder may snap to the current
+            // weather targets after a long gap, but the film advances by the bounded sample delta so
+            // its configured build/dry time remains continuous across hitches.
+            boolean longGap = dtSeconds > 1.0f;
             dtSeconds = Math.min(dtSeconds, MAX_SAMPLE_DELTA_SECONDS);
-            smoothedRain = approach(smoothedRain, targets.precipitation(), dtSeconds, tuning.transitionSeconds());
-            smoothedThunder = approach(smoothedThunder, targets.thunder(), dtSeconds, tuning.transitionSeconds());
+            if (longGap) {
+                smoothedRain = targets.precipitation();
+                smoothedThunder = targets.thunder();
+            } else {
+                smoothedRain = approach(smoothedRain, targets.precipitation(), dtSeconds,
+                        tuning.transitionSeconds());
+                smoothedThunder = approach(smoothedThunder, targets.thunder(), dtSeconds,
+                        tuning.transitionSeconds());
+            }
+            smoothedWetness = stepWetness(smoothedWetness, targetWetness, dtSeconds,
+                    tuning.wetnessBuildSeconds(), tuning.wetnessDrySeconds());
+            if (rainTimeValid && rainTime >= lastRainTime && rainTime - lastRainTime <= 0.25f) {
+                previousRainTime = lastRainTime;
+            }
+            lastRainTime = rainTime;
+        }
+        // Snow suppresses the water film immediately. This is deliberately stronger than ordinary
+        // drying: a snow-covered surface cannot remain visibly wet.
+        if (snowing) {
+            smoothedWetness = 0.0f;
         }
         hasSample = true;
         lastDimensionSeed = dimensionSeed;
         lastSampleNanos = now;
 
-        return assemble(smoothedRain, smoothedThunder, snowBiome, worldTicks, camX, camY, camZ,
-                seaLevel, tuning);
+        return assemble(smoothedRain, smoothedThunder, snowing, worldTicks, camX, camY, camZ,
+                seaLevel, smoothedWetness, rainTime, previousRainTime, tuning);
     }
 
     /**
@@ -97,23 +138,33 @@ public final class WeatherSystem {
             Tuning tuning) {
         Targets targets = targets(normalizeMode(mode), clamp01(vanillaRain), clamp01(vanillaThunder),
                 worldTicks, dimensionSeed, tuning);
-        return assemble(targets.precipitation(), targets.thunder(), snowBiome, worldTicks,
-                camX, camY, camZ, seaLevel, tuning);
+        float rain = clamp01(targets.precipitation());
+        boolean snow = snowBiome && rain > 0.0f;
+        float wetness = tuning.rainWetnessEnabled() && !snow ? rain : 0.0f;
+        float rainTime = (float) (Math.max(worldTicks, 0L) / 20.0);
+        return assemble(targets.precipitation(), targets.thunder(), snow, worldTicks,
+                camX, camY, camZ, seaLevel, wetness, rainTime, rainTime, tuning);
     }
 
     private static WeatherState assemble(
             float precipitation,
             float thunder,
-            boolean snowBiome,
+            boolean snowing,
             long worldTicks,
             double camX,
             double camY,
             double camZ,
             int seaLevel,
+            float wetness,
+            float rainTime,
+            float previousRainTime,
             Tuning tuning) {
         float rain = clamp01(precipitation);
         float storm = clamp01(thunder);
-        boolean snow = snowBiome && rain > 0.0f;
+        boolean snow = snowing;
+        float effectiveWetness = tuning.rainWetnessEnabled() && !snow ? clamp01(wetness) : 0.0f;
+        float puddleCoverage = clamp01(effectiveWetness * tuning.puddleCoverage());
+        float effectiveRain = snow ? 0.0f : rain;
 
         float coverage = 0.0f;
         float density = 0.0f;
@@ -185,7 +236,24 @@ public final class WeatherSystem {
                 tuning.highCloudThickness(),
                 tuning.highCloudDetail(),
                 stormSunTransmittance,
-                stormSkyScale);
+                stormSkyScale,
+                new WeatherState.Rain(
+                        tuning.realisticRainEnabled(),
+                        tuning.rainWetnessEnabled(),
+                        tuning.realisticRainEnabled() ? effectiveRain : 0.0f,
+                        effectiveWetness,
+                        puddleCoverage,
+                        rainTime,
+                        previousRainTime,
+                        tuning.rainDensity(),
+                        tuning.rainSpeed(),
+                        tuning.rainStreakLength(),
+                        tuning.rainSplashStrength(),
+                        tuning.rainSplashRadius(),
+                        tuning.rainMaxDistance(),
+                        tuning.wetnessStrength(),
+                        tuning.wetnessRoughness(),
+                        tuning.puddleRippleStrength()));
     }
 
     private static Targets targets(
@@ -239,6 +307,26 @@ public final class WeatherSystem {
         }
         float alpha = (float) (1.0 - Math.exp(-3.0 * dtSeconds / transitionSeconds));
         return current + (target - current) * alpha;
+    }
+
+    /**
+     * Advances the wetness film at the configured build/dry rate. The rate is linear so the configured
+     * seconds describe the time to traverse the full wet/dry interval; clamping at the target keeps a
+     * changing rain level from overshooting.
+     */
+    static float stepWetness(float current, float target, float dtSeconds,
+                             float buildSeconds, float drySeconds) {
+        current = clamp01(current);
+        target = clamp01(target);
+        if (!(dtSeconds > 0.0f)) {
+            return current;
+        }
+        float duration = target > current ? buildSeconds : drySeconds;
+        if (!(duration > 1.0e-4f)) {
+            return target;
+        }
+        float maxDelta = dtSeconds / duration;
+        return clamp01(current + Math.clamp(target - current, -maxDelta, maxDelta));
     }
 
     private static float anchor(double coordinate) {
@@ -302,7 +390,21 @@ public final class WeatherSystem {
             float highCloudThickness,
             float highCloudDetail,
             float stormLightStrength,
-            float stormSkyDarkening) {
+            float stormSkyDarkening,
+            boolean realisticRainEnabled,
+            boolean rainWetnessEnabled,
+            float rainDensity,
+            float rainSpeed,
+            float rainStreakLength,
+            float rainSplashStrength,
+            float rainSplashRadius,
+            float rainMaxDistance,
+            float wetnessStrength,
+            float wetnessRoughness,
+            float wetnessBuildSeconds,
+            float wetnessDrySeconds,
+            float puddleCoverage,
+            float puddleRippleStrength) {
 
         public Tuning {
             manualRain = clamp01(manualRain);
@@ -329,6 +431,18 @@ public final class WeatherSystem {
             highCloudDetail = clamp(highCloudDetail, 0.25f, 4.0f);
             stormLightStrength = clamp01(stormLightStrength);
             stormSkyDarkening = clamp01(stormSkyDarkening);
+            rainDensity = clamp(rainDensity, 0.0f, 2.0f);
+            rainSpeed = clamp(rainSpeed, 4.0f, 64.0f);
+            rainStreakLength = clamp(rainStreakLength, 0.1f, 8.0f);
+            rainSplashStrength = clamp01(rainSplashStrength);
+            rainSplashRadius = clamp(rainSplashRadius, 0.05f, 1.0f);
+            rainMaxDistance = clamp(rainMaxDistance, 8.0f, 128.0f);
+            wetnessStrength = clamp01(wetnessStrength);
+            wetnessRoughness = clamp(wetnessRoughness, 0.05f, 1.0f);
+            wetnessBuildSeconds = clamp(wetnessBuildSeconds, 0.0f, 60.0f);
+            wetnessDrySeconds = clamp(wetnessDrySeconds, 1.0f, 600.0f);
+            puddleCoverage = clamp01(puddleCoverage);
+            puddleRippleStrength = clamp01(puddleRippleStrength);
         }
 
         public static Tuning fromConfig() {
@@ -359,13 +473,29 @@ public final class WeatherSystem {
                     CausticaConfig.Rt.Weather.HIGH_CLOUD_THICKNESS.value(),
                     CausticaConfig.Rt.Weather.HIGH_CLOUD_DETAIL.value(),
                     CausticaConfig.Rt.Weather.STORM_LIGHT_STRENGTH.value(),
-                    CausticaConfig.Rt.Weather.STORM_SKY_DARKENING.value());
+                    CausticaConfig.Rt.Weather.STORM_SKY_DARKENING.value(),
+                    CausticaConfig.Rt.Weather.REALISTIC_RAIN.value(),
+                    CausticaConfig.Rt.Weather.RAIN_WETNESS.value(),
+                    CausticaConfig.Rt.Weather.RAIN_DENSITY.value(),
+                    CausticaConfig.Rt.Weather.RAIN_SPEED.value(),
+                    CausticaConfig.Rt.Weather.RAIN_STREAK_LENGTH.value(),
+                    CausticaConfig.Rt.Weather.RAIN_SPLASH_STRENGTH.value(),
+                    CausticaConfig.Rt.Weather.RAIN_SPLASH_RADIUS.value(),
+                    CausticaConfig.Rt.Weather.RAIN_MAX_DISTANCE.value(),
+                    CausticaConfig.Rt.Weather.WETNESS_STRENGTH.value(),
+                    CausticaConfig.Rt.Weather.WETNESS_ROUGHNESS.value(),
+                    CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.value(),
+                    CausticaConfig.Rt.Weather.WETNESS_DRY_SECONDS.value(),
+                    CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.value(),
+                    CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.value());
         }
 
         public static Tuning defaults() {
             return new Tuning(0.0f, 0.0f, 2.0f, true, 0.45f, 0.55f, 128, 64.0f, 1.0f,
                     24, 4, 10.0f, 45.0f, 0.65f, true, 0.0012f, 0, 0.012f, 512.0f,
-                    true, 0.28f, 0.32f, 320, 56.0f, 1.7f, 0.85f, 0.72f);
+                    true, 0.28f, 0.32f, 320, 56.0f, 1.7f, 0.85f, 0.72f,
+                    true, true, 1.0f, 18.0f, 1.5f, 0.5f, 0.35f, 64.0f,
+                    0.8f, 0.35f, 3.0f, 90.0f, 0.35f, 0.5f);
         }
 
         private static float clamp(float value, float min, float max) {

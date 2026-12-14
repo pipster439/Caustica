@@ -3,6 +3,7 @@
 // complete Std430DataLayout: field types, byte offsets, total size, matrix mode, and array counts.
 import world_common;
 import display_common;
+import rain_common;
 
 struct WorldPushLayoutProbe {
     WorldPush values[2]; // array stride is the complete, tail-padded WorldPush byte size
@@ -54,7 +55,19 @@ void probeExposureHistPush(uint3 id : SV_DispatchThreadID) {
 [numthreads(1, 1, 1)]
 void probeExposureResolvePush(uint3 id : SV_DispatchThreadID) {
     if (id.x == 0xFFFFFFFFu) {
-        float sink = exposureResolvePushProbe.key + exposureResolvePushProbe.preExposure;
+        float sink = exposureResolvePushProbe.key + exposureResolvePushProbe.preExposure
+                + exposureResolvePushProbe.sceneEvBias + float(exposureResolvePushProbe.sceneFlags);
+    }
+}
+
+[[vk::push_constant]] RainPush rainPushProbe;
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void probeRainPush(uint3 id : SV_DispatchThreadID) {
+    if (id.x == 0xFFFFFFFFu) {
+        float sink = float(rainPushProbe.worldPushAddr + rainPushProbe.dynamicLightAddr)
+                + float(rainPushProbe.renderWidth + rainPushProbe.displayHeight)
+                + float(rainPushProbe.flags + rainPushProbe.frameIndex);
     }
 }
 
