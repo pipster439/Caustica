@@ -44,9 +44,10 @@ import java.util.Map;
  * lava when lava sits above the floor, water tint/roughness when water is above the floor, otherwise the
  * solid block's top-face texture average multiplied by its biome tint. When water covers a solid floor, the
  * floor's color and roughness are also stored compactly so the mesher can emit a seabed layer below the water
- * surface. Emitting blocks and lava record their emission luminance in cd/m² so the LOD hit shader can add the
- * same albedo-colored radiance as full-detail terrain. The resulting albedo is stored as linear BT.709,
- * matching {@code LodPrim.albedo}.
+ * surface. Solid blocks whose horizontal faces resolve a different texture than the top also store a compact
+ * side-face albedo for cliff walls. Emitting blocks and lava record their emission luminance in cd/m² so the
+ * LOD hit shader can add the same albedo-colored radiance as full-detail terrain. The resulting albedo is
+ * stored as linear BT.709, matching {@code LodPrim.albedo}.
  */
 public final class LodSummaryExtractor {
     private static final float SOLID_TOP_OFFSET = 1.0f;
@@ -57,7 +58,11 @@ public final class LodSummaryExtractor {
     private static final Identifier LAVA_STILL_SPRITE = Identifier.withDefaultNamespace("block/lava_still");
 
     private static BlockStateModelSet cachedModelSet;
-    private static final Map<BlockState, TopFace> TOP_FACES = new IdentityHashMap<>();
+    private static final Map<BlockState, Face> TOP_FACES = new IdentityHashMap<>();
+    private static final Map<BlockState, Face> SIDE_FACES = new IdentityHashMap<>();
+    private static final Direction[] HORIZONTAL_DIRECTIONS = {
+            Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST
+    };
     private static final Map<TextureAtlasSprite, float[]> SPRITE_AVERAGES = new IdentityHashMap<>();
 
     private LodSummaryExtractor() {
@@ -164,12 +169,17 @@ public final class LodSummaryExtractor {
                     }
                 } else if (solidState != null) {
                     pos.set(worldX, solidBlockY, worldZ);
-                    TopFace topFace = topFace(solidState);
+                    Face topFace = topFace(solidState);
+                    Face sideFace = sideFace(solidState);
                     float emission = solidEmission(solidState, topFace);
                     int flags = emission > 0.0f ? LodChunkSummary.FLAG_EMISSIVE : 0;
                     builder.setMaterial(column,
                             solidAlbedo(level, pos, solidState, blockColors, topFace),
                             RtMaterials.roughness(solidState), RtMaterials.metalness(solidState), flags);
+                    if (sideFace != null && !sideFace.equals(topFace)) {
+                        builder.setSideMaterial(column,
+                                solidAlbedo(level, pos, solidState, blockColors, sideFace));
+                    }
                     if (emission > 0.0f) {
                         builder.setEmission(column, emission);
                     }
@@ -188,14 +198,14 @@ public final class LodSummaryExtractor {
     }
 
     private static int solidAlbedo(ClientLevel level, BlockPos pos, BlockState state, BlockColors blockColors,
-                                   TopFace topFace) {
-        float[] average = topFace != null ? spriteAverage(topFace.sprite) : null;
+                                   Face face) {
+        float[] average = face != null ? spriteAverage(face.sprite) : null;
         if (average != null) {
             float tintR = 1.0f;
             float tintG = 1.0f;
             float tintB = 1.0f;
-            if (topFace.tintIndex >= 0 && blockColors != null) {
-                BlockTintSource source = blockColors.getTintSource(state, topFace.tintIndex);
+            if (face.tintIndex >= 0 && blockColors != null) {
+                BlockTintSource source = blockColors.getTintSource(state, face.tintIndex);
                 if (source != null) {
                     int tint = source.colorInWorld(state, level, pos);
                     if ((tint >>> 24) != 0) {
@@ -253,7 +263,7 @@ public final class LodSummaryExtractor {
         return baselineEmission() * (Math.min(15, lightEmission) / 15.0f);
     }
 
-    private static float solidEmission(BlockState state, TopFace topFace) {
+    private static float solidEmission(BlockState state, Face topFace) {
         int lightEmission = state.getLightEmission();
         if (lightEmission <= 0) {
             return 0.0f;
@@ -296,7 +306,7 @@ public final class LodSummaryExtractor {
         }
     }
 
-    private static TopFace topFace(BlockState state) {
+    private static Face topFace(BlockState state) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.getModelManager() == null) {
             return null;
@@ -308,17 +318,41 @@ public final class LodSummaryExtractor {
         if (modelSet != cachedModelSet) {
             cachedModelSet = modelSet;
             TOP_FACES.clear();
+            SIDE_FACES.clear();
             SPRITE_AVERAGES.clear();
         }
         if (TOP_FACES.containsKey(state)) {
             return TOP_FACES.get(state);
         }
-        TopFace face = resolveTopFace(modelSet, state);
+        Face face = resolveTopFace(modelSet, state);
         TOP_FACES.put(state, face);
         return face;
     }
 
-    private static TopFace resolveTopFace(BlockStateModelSet modelSet, BlockState state) {
+    private static Face sideFace(BlockState state) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.getModelManager() == null) {
+            return null;
+        }
+        BlockStateModelSet modelSet = minecraft.getModelManager().getBlockStateModelSet();
+        if (modelSet == null) {
+            return null;
+        }
+        if (modelSet != cachedModelSet) {
+            cachedModelSet = modelSet;
+            TOP_FACES.clear();
+            SIDE_FACES.clear();
+            SPRITE_AVERAGES.clear();
+        }
+        if (SIDE_FACES.containsKey(state)) {
+            return SIDE_FACES.get(state);
+        }
+        Face face = resolveSideFace(modelSet, state);
+        SIDE_FACES.put(state, face);
+        return face;
+    }
+
+    private static Face resolveTopFace(BlockStateModelSet modelSet, BlockState state) {
         BlockStateModel model = modelSet.get(state);
         if (model == null) {
             return null;
@@ -331,7 +365,7 @@ public final class LodSummaryExtractor {
                 BakedQuad quad = quads.getFirst();
                 TextureAtlasSprite sprite = quad.materialInfo().sprite();
                 if (sprite != null) {
-                    return new TopFace(sprite, quad.materialInfo().tintIndex());
+                    return new Face(sprite, quad.materialInfo().tintIndex());
                 }
             }
         }
@@ -341,15 +375,37 @@ public final class LodSummaryExtractor {
                 BakedQuad quad = quads.getFirst();
                 TextureAtlasSprite sprite = quad.materialInfo().sprite();
                 if (sprite != null) {
-                    return new TopFace(sprite, quad.materialInfo().tintIndex());
+                    return new Face(sprite, quad.materialInfo().tintIndex());
                 }
             }
         }
         Material.Baked particle = model.particleMaterial();
         if (particle != null && particle.sprite() != null) {
-            return new TopFace(particle.sprite(), -1);
+            return new Face(particle.sprite(), -1);
         }
         return null;
+    }
+
+    private static Face resolveSideFace(BlockStateModelSet modelSet, BlockState state) {
+        BlockStateModel model = modelSet.get(state);
+        if (model == null) {
+            return null;
+        }
+        List<BlockStateModelPart> parts = new ArrayList<>();
+        model.collectParts(RandomSource.create(0L), parts);
+        for (BlockStateModelPart part : parts) {
+            for (Direction direction : HORIZONTAL_DIRECTIONS) {
+                List<BakedQuad> quads = part.getQuads(direction);
+                if (!quads.isEmpty()) {
+                    BakedQuad quad = quads.getFirst();
+                    TextureAtlasSprite sprite = quad.materialInfo().sprite();
+                    if (sprite != null) {
+                        return new Face(sprite, quad.materialInfo().tintIndex());
+                    }
+                }
+            }
+        }
+        return resolveTopFace(modelSet, state);
     }
 
     private static float[] spriteAverage(TextureAtlasSprite sprite) {
@@ -402,6 +458,6 @@ public final class LodSummaryExtractor {
         return v <= 0.04045f ? v / 12.92f : (float) Math.pow((v + 0.055f) / 1.055f, 2.4f);
     }
 
-    private record TopFace(TextureAtlasSprite sprite, int tintIndex) {
+    private record Face(TextureAtlasSprite sprite, int tintIndex) {
     }
 }

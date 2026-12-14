@@ -83,7 +83,7 @@ final class LodMesherTest {
 
         LodMesher.LodTileMesh lava = LodMesher.build(
                 new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, -64,
-                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true));
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, false));
         assertFalse(lava.isEmpty());
         assertEquals(2, countHorizontalPrimsByWater(lava, false));
         assertEquals(0, countHorizontalPrimsByWater(lava, true));
@@ -98,7 +98,7 @@ final class LodMesherTest {
 
         LodMesher.LodTileMesh disabled = LodMesher.build(
                 new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, -64,
-                LodMesher.BoundaryContext.NONE, new LodMesher.Options(false));
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(false, false));
         assertFalse(disabled.isEmpty());
         assertEquals(2, countHorizontalPrimsByWater(disabled, false));
         assertEquals(32.0f, maxPosition(disabled, 1) - 64.0f, 1.0e-4f);
@@ -109,6 +109,32 @@ final class LodMesherTest {
             assertEquals(1.0f, Float.intBitsToFloat(disabled.primWords()[prim + 4]), 1.0e-6f);
             assertEquals(0x88 / 255.0f, Float.intBitsToFloat(disabled.primWords()[prim + 5]), 1.0e-6f);
             assertEquals(0x22 / 255.0f, Float.intBitsToFloat(disabled.primWords()[prim + 6]), 1.0e-6f);
+        }
+    }
+
+    @Test
+    void solidCliffWallsUseSideMaterialAndToggleRestoresTopMaterial() {
+        int worldMinY = -64;
+        int sideLinear = (LodChunkSummary.linearChannelFromSrgb8(132) << 16)
+                | (LodChunkSummary.linearChannelFromSrgb8(99) << 8)
+                | LodChunkSummary.linearChannelFromSrgb8(66);
+        LodChunkSummary[] tile = summaries(64, 0);
+        tile[0] = summaryWithSide(0, 0, 96, ALBEDO, sideLinear);
+
+        LodMesher.LodTileMesh withSide = LodMesher.build(
+                new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, worldMinY,
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, true));
+        LodMesher.LodTileMesh withoutSide = LodMesher.build(
+                new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, worldMinY,
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true, false));
+
+        assertEquals(verticalPrimCount(withSide), verticalPrimCount(withoutSide));
+        assertTrue(verticalPrimCount(withSide) > 0);
+        for (int prim = 0; prim < withSide.primWords().length; prim += 8) {
+            float ny = Float.intBitsToFloat(withSide.primWords()[prim + 1]);
+            int expected = Math.abs(ny) < 1.0e-5f ? sideLinear : ALBEDO;
+            assertPrimAlbedo(withSide, prim, expected);
+            assertPrimAlbedo(withoutSide, prim, ALBEDO);
         }
     }
 
@@ -314,6 +340,37 @@ final class LodMesherTest {
             builder.setMaterial(column, ALBEDO, 0.6f, metalness, flags);
         }
         return builder.build();
+    }
+
+    private static LodChunkSummary summaryWithSide(int chunkX, int chunkZ, int blockY,
+                                                   int topAlbedo, int sideAlbedo) {
+        LodChunkSummary.Builder builder = new LodChunkSummary.Builder(chunkX, chunkZ);
+        for (int column = 0; column < LodChunkSummary.COLUMNS; column++) {
+            builder.setSurfaceYQ(column, LodChunkSummary.quantizeHeight(blockY));
+            builder.setMaterial(column, topAlbedo, 0.6f, 0.0f, 0);
+            builder.setSideMaterial(column, sideAlbedo);
+        }
+        return builder.build();
+    }
+
+    private static int verticalPrimCount(LodMesher.LodTileMesh mesh) {
+        int count = 0;
+        for (int prim = 0; prim < mesh.primWords().length; prim += 8) {
+            float ny = Float.intBitsToFloat(mesh.primWords()[prim + 1]);
+            if (Math.abs(ny) < 1.0e-5f) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static void assertPrimAlbedo(LodMesher.LodTileMesh mesh, int prim, int expectedRgb) {
+        assertEquals(((expectedRgb >>> 16) & 0xFF) / 255.0f,
+                Float.intBitsToFloat(mesh.primWords()[prim + 4]), 1.0e-6f);
+        assertEquals(((expectedRgb >>> 8) & 0xFF) / 255.0f,
+                Float.intBitsToFloat(mesh.primWords()[prim + 5]), 1.0e-6f);
+        assertEquals((expectedRgb & 0xFF) / 255.0f,
+                Float.intBitsToFloat(mesh.primWords()[prim + 6]), 1.0e-6f);
     }
 
     private static LodChunkSummary[] waterSummaries(int surfaceY, int waterY) {

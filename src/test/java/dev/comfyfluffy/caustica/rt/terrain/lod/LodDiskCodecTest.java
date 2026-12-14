@@ -35,10 +35,16 @@ final class LodDiskCodecTest {
         emissiveBuilder.setMaterial(5, 0xCC6600, 0.49f, 0.0f,
                 LodChunkSummary.FLAG_LAVA | LodChunkSummary.FLAG_EMISSIVE);
         emissiveBuilder.setEmission(5, 318.0f);
+        int sideLinear = (LodChunkSummary.linearChannelFromSrgb8(132) << 16)
+                | (LodChunkSummary.linearChannelFromSrgb8(99) << 8)
+                | LodChunkSummary.linearChannelFromSrgb8(66);
+        emissiveBuilder.setSideMaterial(5, sideLinear);
         LodChunkSummary emissive = emissiveBuilder.build();
         LodChunkSummary decodedEmissive = LodDiskCodec.decode(LodDiskCodec.encode(emissive));
         assertEquals(emissive, decodedEmissive);
         assertEquals(LodChunkSummary.quantizeEmission(318.0f), decodedEmissive.emissionQ(5));
+        assertTrue(decodedEmissive.hasSideMaterial(5));
+        assertEquals(sideLinear, decodedEmissive.sideAlbedo(5));
     }
 
     @Test

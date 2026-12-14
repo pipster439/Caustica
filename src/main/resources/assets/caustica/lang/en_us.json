@@ -94,6 +94,8 @@
 	"caustica.options.terrainLod.diskCacheMaxMiB.tooltip": "Maximum on-disk LOD summary cache size in MiB. The cached file count is balanced to this byte budget.",
 	"caustica.options.terrainLod.emissive": "LOD Emissive & Lava",
 	"caustica.options.terrainLod.emissive.tooltip": "Render lava surfaces and albedo-colored glow from emissive blocks in distant LOD terrain.",
+	"caustica.options.terrainLod.sideMaterials": "LOD Side Materials",
+	"caustica.options.terrainLod.sideMaterials.tooltip": "Use each block's side-face texture average on distant LOD cliffs instead of stretching its top-face color down the wall.",
 
 	"caustica.options.clouds.header": "Clouds",
 	"caustica.options.clouds.enabled": "Volumetric Clouds",

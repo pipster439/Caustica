@@ -82,6 +82,31 @@ final class LodChunkSummaryTest {
     }
 
     @Test
+    void sideMaterialPacksIntoWordThreeUpperBits() {
+        LodChunkSummary.Builder builder = new LodChunkSummary.Builder(0, 0);
+        int sideLinear = (LodChunkSummary.linearChannelFromSrgb8(132) << 16)
+                | (LodChunkSummary.linearChannelFromSrgb8(99) << 8)
+                | LodChunkSummary.linearChannelFromSrgb8(66);
+        builder.setMaterial(2, 0x112233, 0.5f, 0.0f, 0);
+        builder.setEmission(2, 318.0f);
+        builder.setSideMaterial(2, sideLinear);
+        builder.setSideMaterial(4, 0xFFFFFF);
+        builder.setSideMaterial(5, 0x000000);
+
+        LodChunkSummary summary = builder.build();
+
+        assertTrue(summary.hasSideMaterial(2));
+        assertEquals(sideLinear, summary.sideAlbedo(2));
+        assertEquals(LodChunkSummary.quantizeEmission(318.0f), summary.emissionQ(2));
+        assertEquals(0x112233, summary.albedo(2));
+        assertEquals(0xFFFFFF, summary.sideAlbedo(4));
+        assertTrue(summary.hasSideMaterial(5));
+        assertEquals(0, summary.sideAlbedo(5));
+        assertFalse(summary.hasSideMaterial(3));
+        assertEquals(0, summary.sideAlbedo(3));
+    }
+
+    @Test
     void heightQuantizationUsesFixedPointAndClampsSentinels() {
         assertEquals(0, LodChunkSummary.quantizeHeight(0.0f));
         assertEquals(17, LodChunkSummary.quantizeHeight(1.0625f));

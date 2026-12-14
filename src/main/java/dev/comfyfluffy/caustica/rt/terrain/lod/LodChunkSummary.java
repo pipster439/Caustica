@@ -29,6 +29,8 @@ public final class LodChunkSummary {
     private static final int HEIGHT_SCALE = 16;
     private static final int SEABED_PRESENT = 0x8000;
     private static final int EMISSION_MASK = 0xFFFF;
+    private static final int SIDE_PRESENT = 0x8000;
+    private static final int SIDE_CHANNEL_MASK = 0x1F;
 
     private final int chunkX;
     private final int chunkZ;
@@ -117,6 +119,23 @@ public final class LodChunkSummary {
 
     public boolean hasEmission(int column) {
         return emissionQ(column) > 0;
+    }
+
+    /** True when word 3 bits 16..31 carry a compact side-face albedo. */
+    public boolean hasSideMaterial(int column) {
+        return ((columns[column * WORDS_PER_COLUMN + 3] >>> 16) & SIDE_PRESENT) != 0;
+    }
+
+    /** Linear 8-bit RGB side-face albedo; zero when no side material was recorded. */
+    public int sideAlbedo(int column) {
+        int packed = columns[column * WORDS_PER_COLUMN + 3] >>> 16;
+        if ((packed & SIDE_PRESENT) == 0) {
+            return 0;
+        }
+        int r = linearChannelFromSrgb8(srgb8From5((packed >>> 10) & SIDE_CHANNEL_MASK));
+        int g = linearChannelFromSrgb8(srgb8From5((packed >>> 5) & SIDE_CHANNEL_MASK));
+        int b = linearChannelFromSrgb8(srgb8From5(packed & SIDE_CHANNEL_MASK));
+        return (r << 16) | (g << 8) | b;
     }
 
     /** True when the column carries the compact under-water seabed material in word 2 bits 16..31. */
@@ -247,6 +266,18 @@ public final class LodChunkSummary {
         return Math.round(value * 255.0f);
     }
 
+    private static int srgb8From5(int value) {
+        return (value * 255 + 15) / 31;
+    }
+
+    private static int srgb5FromLinear8(int linear8) {
+        float linear = (linear8 & 0xFF) / 255.0f;
+        float srgb = linear <= 0.0031308f
+                ? linear * 12.92f
+                : (float) (1.055 * Math.pow(linear, 1.0 / 2.4) - 0.055);
+        return Math.round(quantizeUnit(srgb) * 31 / 255.0f);
+    }
+
     @Override
     public boolean equals(Object other) {
         if (this == other) {
@@ -313,6 +344,16 @@ public final class LodChunkSummary {
             int base = column * WORDS_PER_COLUMN;
             columns[base + 3] = (columns[base + 3] & 0xFFFF_0000)
                     | (quantizeEmission(cdM2) & EMISSION_MASK);
+        }
+
+        /** Record a compact side-face albedo in word 3 bits 16..31 without disturbing emission or top material. */
+        public void setSideMaterial(int column, int linearAlbedo) {
+            int r5 = srgb5FromLinear8((linearAlbedo >>> 16) & 0xFF);
+            int g5 = srgb5FromLinear8((linearAlbedo >>> 8) & 0xFF);
+            int b5 = srgb5FromLinear8(linearAlbedo & 0xFF);
+            int packed = SIDE_PRESENT | (r5 << 10) | (g5 << 5) | b5;
+            int base = column * WORDS_PER_COLUMN;
+            columns[base + 3] = (columns[base + 3] & 0x0000_FFFF) | (packed << 16);
         }
 
         public LodChunkSummary build() {

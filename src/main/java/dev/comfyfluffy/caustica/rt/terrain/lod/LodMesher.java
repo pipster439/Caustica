@@ -32,8 +32,8 @@ public final class LodMesher {
     }
 
     /** Mesh enrichment switches captured on the render thread before a tile build is dispatched. */
-    public record Options(boolean emissive) {
-        public static final Options DEFAULT = new Options(true);
+    public record Options(boolean emissive, boolean sideMaterials) {
+        public static final Options DEFAULT = new Options(true, true);
     }
 
     /**
@@ -152,6 +152,7 @@ public final class LodMesher {
         float[] heights = new float[cellCount];
         Arrays.fill(heights, Float.NaN);
         int[] albedos = new int[cellCount];
+        int[] sideAlbedos = new int[cellCount];
         int[] roughness = new int[cellCount];
         int[] flags = new int[cellCount];
         boolean[] waterTops = new boolean[cellCount];
@@ -238,6 +239,12 @@ public final class LodMesher {
                             | (summary.metalnessQ(column) << METALNESS_SHIFT)
                             | (emissionQ << EMISSION_SHIFT);
                 }
+                if (!waterTop && !lavaFluid && !lavaIgnored && activeOptions.sideMaterials()
+                        && summary.hasSideMaterial(column)) {
+                    sideAlbedos[cell] = summary.sideAlbedo(column);
+                } else {
+                    sideAlbedos[cell] = albedos[cell];
+                }
                 if (waterTop && surfaceQ != LodChunkSummary.NO_SURFACE) {
                     floorStates[cell] = PRESENT;
                     floorHeights[cell] = surfaceQ / 16.0f;
@@ -261,8 +268,9 @@ public final class LodMesher {
         Arrays.fill(used, false);
         emitTopSurfaces(mesh, cells, stride, baseY, floorStates, floorHeights, floorAlbedos,
                 floorRoughness, floorFlags, used);
-        emitMainSides(mesh, tile, cells, stride, baseY, states, heights, albedos, roughness, flags,
-                waterTops, floorHeights, context, ownership, playerChunkX, playerChunkZ, maxChunkDistance);
+        emitMainSides(mesh, tile, cells, stride, baseY, states, heights, albedos, sideAlbedos,
+                roughness, flags, waterTops, floorHeights, context, ownership,
+                playerChunkX, playerChunkZ, maxChunkDistance);
         emitFloorSides(mesh, tile, cells, stride, baseY, states, heights, waterTops, floorStates,
                 floorHeights, floorAlbedos, floorRoughness, context, ownership,
                 playerChunkX, playerChunkZ, maxChunkDistance);
@@ -350,8 +358,9 @@ public final class LodMesher {
 
     private static void emitMainSides(MeshBuilder mesh, LodTileKey tile, int cells, int stride,
                                       int baseY, byte[] states, float[] heights, int[] albedos,
-                                      int[] roughness, int[] flags, boolean[] waterTops,
-                                      float[] floorHeights, BoundaryContext boundary,
+                                      int[] sideAlbedos, int[] roughness, int[] flags,
+                                      boolean[] waterTops, float[] floorHeights,
+                                      BoundaryContext boundary,
                                       LodTileLayout.NearOwnership ownership,
                                       int playerChunkX, int playerChunkZ, int maxChunkDistance) {
         int originX = tile.x() * LodTileLayout.TILE_BLOCKS;
@@ -370,6 +379,7 @@ public final class LodMesher {
                 float z0 = gz * (float) stride;
                 float z1 = (gz + 1) * (float) stride;
                 boolean ownWater = waterTops[cell];
+                int sideAlbedo = ownWater ? albedos[cell] : sideAlbedos[cell];
                 float ownWaterBottom = baseY;
                 if (ownWater) {
                     float floor = floorHeights[cell];
@@ -382,7 +392,7 @@ public final class LodMesher {
                     if (outside) {
                         emitBoundarySides(mesh, direction, top, ownWater, ownWaterBottom, baseY,
                                 x0, x1, z0, z1, gx, gz, stride,
-                                albedos[cell], roughness[cell], flags[cell],
+                                albedos[cell], sideAlbedo, roughness[cell], flags[cell],
                                 tile, originX, originZ, tileChunkX, tileChunkZ,
                                 boundary, ownership, playerChunkX, playerChunkZ, maxChunkDistance);
                     } else {
@@ -420,7 +430,7 @@ public final class LodMesher {
                         int alongStart = (direction < 2) ? gz * stride : gx * stride;
                         emitSideSegment(mesh, direction, top, bottom, baseY, x0, x1, z0, z1,
                                 alongStart, alongStart + stride,
-                                albedos[cell], roughness[cell], flags[cell]);
+                                sideAlbedo, roughness[cell], flags[cell]);
                     }
                 }
             }
@@ -431,7 +441,7 @@ public final class LodMesher {
                                           boolean ownWater, float ownWaterBottom, int baseY,
                                           float x0, float x1, float z0, float z1,
                                           int gx, int gz, int stride,
-                                          int albedo, int roughnessQ, int flags,
+                                          int albedo, int sideAlbedo, int roughnessQ, int flags,
                                           LodTileKey tile, int originX, int originZ,
                                           int tileChunkX, int tileChunkZ,
                                           BoundaryContext boundary,
@@ -480,7 +490,7 @@ public final class LodMesher {
             }
             if (top - bottom >= EPSILON) {
                 emitSideSegment(mesh, direction, top, bottom, baseY, x0, x1, z0, z1,
-                        segment, segmentEnd, albedo, roughnessQ, flags);
+                        segment, segmentEnd, ownWater ? albedo : sideAlbedo, roughnessQ, flags);
             }
             segment = segmentEnd;
         }

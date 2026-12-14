@@ -155,7 +155,8 @@ public final class LodTerrain {
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.value(),
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.value(),
                 CausticaConfig.Rt.Terrain.LOD_QUALITY.value(),
-                CausticaConfig.Rt.Terrain.LOD_EMISSIVE.value());
+                CausticaConfig.Rt.Terrain.LOD_EMISSIVE.value(),
+                CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.value());
         String nextDimension = level.dimension().identifier().toString();
         String nextNamespace = cacheNamespace(mc, nextDimension);
         boolean cacheIdentityChanged = !namespace.isEmpty()
@@ -174,7 +175,8 @@ public final class LodTerrain {
             meshSettingsChanged = next.quality() != settings.quality()
                     || next.fullDetailChunks() != settings.fullDetailChunks()
                     || next.maxDistanceChunks() != settings.maxDistanceChunks();
-            boolean visualSettingsChanged = next.emissive() != settings.emissive();
+            boolean visualSettingsChanged = next.emissive() != settings.emissive()
+                    || next.sideMaterials() != settings.sideMaterials();
             settings = next;
             dimension = nextDimension;
             namespace = nextNamespace;
@@ -747,7 +749,7 @@ public final class LodTerrain {
         int[] diskBudget = {MAX_DISK_LOADS_PER_PASS};
         int worldMinY = level.getMinY();
         int quality = settings.quality();
-        LodMesher.Options meshOptions = new LodMesher.Options(settings.emissive());
+        LodMesher.Options meshOptions = new LodMesher.Options(settings.emissive(), settings.sideMaterials());
         for (LodTileLayout.DesiredTile desired : desiredTiles) {
             if (buildBudget <= 0 || activeTaskCount() >= maxInflight) {
                 break;
@@ -1602,9 +1604,10 @@ public final class LodTerrain {
     }
 
     private record Settings(boolean enabled, int fullDetailChunks, int maxDistanceChunks,
-                            boolean diskCache, int diskCacheMaxMiB, int quality, boolean emissive) {
+                            boolean diskCache, int diskCacheMaxMiB, int quality, boolean emissive,
+                            boolean sideMaterials) {
         private static final Settings DISABLED = new Settings(false, 0, 0, false, 0,
-                LodTileLayout.DEFAULT_QUALITY, false);
+                LodTileLayout.DEFAULT_QUALITY, false, false);
     }
 
     private record BuildTask(LodTileKey tile, long token, long tileRevision, long epoch, int stride,
