@@ -58,6 +58,30 @@ final class LodChunkSummaryTest {
     }
 
     @Test
+    void emissionPacksIntoWordThreeAndClamps() {
+        LodChunkSummary.Builder builder = new LodChunkSummary.Builder(3, -4);
+        builder.setSurfaceYQ(9, 64 * 16);
+        builder.setMaterial(9, 0xCC6600, 0.49f, 0.0f, LodChunkSummary.FLAG_LAVA | LodChunkSummary.FLAG_EMISSIVE);
+        builder.setEmission(9, 318.0f);
+
+        LodChunkSummary summary = builder.build();
+
+        assertTrue(summary.hasEmission(9));
+        assertEquals(LodChunkSummary.quantizeEmission(318.0f), summary.emissionQ(9));
+        assertEquals(318.0f, summary.emission(9), 1.5f);
+        assertEquals(0, summary.emissionQ(0));
+        assertFalse(summary.hasEmission(0));
+        assertEquals(0, LodChunkSummary.quantizeEmission(0.0f));
+        assertEquals(0, LodChunkSummary.quantizeEmission(-5.0f));
+        assertEquals(0, LodChunkSummary.quantizeEmission(Float.NaN));
+        assertEquals(LodChunkSummary.MAX_EMISSION_Q, LodChunkSummary.quantizeEmission(1.0e9f));
+        assertEquals(LodChunkSummary.MAX_EMISSION,
+                LodChunkSummary.emissionFromQ(LodChunkSummary.MAX_EMISSION_Q), 1.0e-3f);
+        assertEquals(0xCC6600, summary.albedo(9));
+        assertEquals(0.49f, summary.roughness(9), 1.0f / 255.0f);
+    }
+
+    @Test
     void heightQuantizationUsesFixedPointAndClampsSentinels() {
         assertEquals(0, LodChunkSummary.quantizeHeight(0.0f));
         assertEquals(17, LodChunkSummary.quantizeHeight(1.0625f));

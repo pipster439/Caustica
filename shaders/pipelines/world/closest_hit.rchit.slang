@@ -420,10 +420,15 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 geometricNormal = n;
         float3 albedo = bt709ToAcesCg(max(pr.albedo, float3(0.0)));
         bool water = bucket == BUCKET_WATER;
+        bool lava = !water && (pr.flags & LOD_PRIM_LAVA) != 0u;
         float metalness = water
                 ? 0.0
                 : float((pr.flags & LOD_PRIM_METALNESS_MASK) >> LOD_PRIM_METALNESS_SHIFT) / 255.0;
         float roughness = water ? min(pr.roughness, 0.04) : clamp(pr.roughness, 0.0, 1.0);
+        float emission = water
+                ? 0.0
+                : float((pr.flags & LOD_PRIM_EMISSION_MASK) >> LOD_PRIM_EMISSION_SHIFT)
+                        * (MATERIAL_MAX_EMISSION_STRENGTH / float(MATERIAL_EMISSION_STRENGTH_MASK));
         float3 f0 = water
                 ? float3(0.04, 0.04, 0.04)
                 : lerp(float3(0.04, 0.04, 0.04), albedo, metalness);
@@ -431,7 +436,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 finalNormal = n;
         float finalRoughness = roughness;
         float3 finalF0 = f0;
-        if (!water && !rainProbe && (payload.flags & PAYLOAD_UNDERWATER) == 0u) {
+        if (!water && !lava && !rainProbe && (payload.flags & PAYLOAD_UNDERWATER) == 0u) {
             RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
             if (rainSurfaceResponseActive(rain)) {
                 float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
@@ -453,8 +458,8 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             payloadSetPacked(payload, MATERIAL_WATER, finalRoughness, 0.0, 0.0, 0.0,
                     LOD_WATER_IOR, 1.0, EMISSION_SOURCE_NONE);
         } else {
-            payloadSetPacked(payload, MATERIAL_OPAQUE, finalRoughness, metalness, 0.0, 0.0,
-                    1.0, 0.0, EMISSION_SOURCE_NONE);
+            payloadSetPacked(payload, MATERIAL_OPAQUE, finalRoughness, metalness, emission, 0.0,
+                    1.0, 0.0, emission > 0.0 ? EMISSION_SOURCE_UNIFORM : EMISSION_SOURCE_NONE);
         }
         payloadSetDielectric(payload, water ? MATERIAL_WATER : MATERIAL_OPAQUE, entering);
         payload.flags |= PAYLOAD_FAR_LOD;

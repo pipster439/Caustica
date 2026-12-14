@@ -19,6 +19,7 @@ public final class LodMesher {
     private static final float EPSILON = 1.0e-4f;
     private static final int FLAGS_MASK = 0xFF;
     private static final int METALNESS_SHIFT = 8;
+    private static final int EMISSION_SHIFT = 16;
     private static final byte ABSENT = 0;
     private static final byte PRESENT = 1;
     private static final byte NEAR_OWNED = 2;
@@ -28,6 +29,11 @@ public final class LodMesher {
     private static final int HALO_CELLS = HALO_GRID * HALO_GRID;
 
     private LodMesher() {
+    }
+
+    /** Mesh enrichment switches captured on the render thread before a tile build is dispatched. */
+    public record Options(boolean emissive) {
+        public static final Options DEFAULT = new Options(true);
     }
 
     /**
@@ -118,11 +124,23 @@ public final class LodMesher {
                                     LodTileLayout.NearOwnership ownership,
                                     int playerChunkX, int playerChunkZ, int maxChunkDistance,
                                     int worldMinY, BoundaryContext boundary) {
+        return build(tile, stride, summaries, ownership, playerChunkX, playerChunkZ, maxChunkDistance,
+                worldMinY, boundary, Options.DEFAULT);
+    }
+
+    /**
+     * Build one tile with adjacent-tile boundary information and explicit enrichment switches.
+     */
+    public static LodTileMesh build(LodTileKey tile, int stride, LodChunkSummary[] summaries,
+                                    LodTileLayout.NearOwnership ownership,
+                                    int playerChunkX, int playerChunkZ, int maxChunkDistance,
+                                    int worldMinY, BoundaryContext boundary, Options options) {
         if (summaries.length != LodTileLayout.TILE_CHUNKS * LodTileLayout.TILE_CHUNKS) {
             throw new IllegalArgumentException("Expected " + (LodTileLayout.TILE_CHUNKS * LodTileLayout.TILE_CHUNKS)
                     + " tile summaries, got " + summaries.length);
         }
         BoundaryContext context = boundary == null ? BoundaryContext.NONE : boundary;
+        Options activeOptions = options == null ? Options.DEFAULT : options;
         int cells = LodTileLayout.sampleCells(stride);
         int originX = tile.x() * LodTileLayout.TILE_BLOCKS;
         int originZ = tile.z() * LodTileLayout.TILE_BLOCKS;
@@ -178,9 +196,17 @@ public final class LodMesher {
                 int column = LodChunkSummary.columnIndex(sampleX, sampleZ);
                 int surfaceQ = summary.surfaceYQ(column);
                 int waterQ = summary.waterYQ(column);
-                boolean waterTop = waterQ != LodChunkSummary.NO_WATER
+                int columnFlags = summary.flags(column) & FLAGS_MASK;
+                boolean fluidAbove = waterQ != LodChunkSummary.NO_WATER
                         && (surfaceQ == LodChunkSummary.NO_SURFACE || waterQ > surfaceQ);
-                int topQ = waterTop ? waterQ : surfaceQ;
+                boolean lavaFluid = fluidAbove && (columnFlags & LodChunkSummary.FLAG_LAVA) != 0;
+                boolean waterTop = fluidAbove && !lavaFluid;
+                boolean lavaIgnored = lavaFluid && !activeOptions.emissive();
+                if (lavaIgnored) {
+                    lavaFluid = false;
+                    waterTop = false;
+                }
+                int topQ = lavaIgnored ? surfaceQ : (lavaFluid || waterTop) ? waterQ : surfaceQ;
                 if (topQ == LodChunkSummary.NO_SURFACE) {
                     continue;
                 }
@@ -189,13 +215,29 @@ public final class LodMesher {
                 heights[cell] = height;
                 minHeight = Math.min(minHeight, height);
                 waterTops[cell] = waterTop;
-                int columnFlags = summary.flags(column) & FLAGS_MASK;
                 if (waterTop) {
                     columnFlags |= LodChunkSummary.FLAG_WATER;
                 }
-                albedos[cell] = summary.albedo(column);
-                roughness[cell] = summary.roughnessQ(column);
-                flags[cell] = columnFlags | (summary.metalnessQ(column) << METALNESS_SHIFT);
+                int emissionQ = activeOptions.emissive() && !waterTop ? summary.emissionQ(column) : 0;
+                if (emissionQ > 0) {
+                    columnFlags |= LodChunkSummary.FLAG_EMISSIVE;
+                }
+                if (lavaIgnored) {
+                    if (summary.hasSeabedMaterial(column)) {
+                        albedos[cell] = summary.seabedAlbedo(column);
+                        roughness[cell] = summary.seabedRoughnessQ(column);
+                    } else {
+                        albedos[cell] = DEFAULT_SEABED_ALBEDO;
+                        roughness[cell] = DEFAULT_SEABED_ROUGHNESS_Q;
+                    }
+                    flags[cell] = 0;
+                } else {
+                    albedos[cell] = summary.albedo(column);
+                    roughness[cell] = summary.roughnessQ(column);
+                    flags[cell] = columnFlags
+                            | (summary.metalnessQ(column) << METALNESS_SHIFT)
+                            | (emissionQ << EMISSION_SHIFT);
+                }
                 if (waterTop && surfaceQ != LodChunkSummary.NO_SURFACE) {
                     floorStates[cell] = PRESENT;
                     floorHeights[cell] = surfaceQ / 16.0f;

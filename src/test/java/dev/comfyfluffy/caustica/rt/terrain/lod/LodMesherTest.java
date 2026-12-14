@@ -64,6 +64,55 @@ final class LodMesherTest {
     }
 
     @Test
+    void emissiveAndLavaColumnsCarryEmissionLaneAndRespectToggle() {
+        LodChunkSummary[] tile = new LodChunkSummary[16];
+        for (int localZ = 0; localZ < 4; localZ++) {
+            for (int localX = 0; localX < 4; localX++) {
+                LodChunkSummary.Builder builder = new LodChunkSummary.Builder(localX, localZ);
+                for (int column = 0; column < LodChunkSummary.COLUMNS; column++) {
+                    builder.setSurfaceYQ(column, LodChunkSummary.quantizeHeight(32.0f));
+                    builder.setWaterYQ(column, LodChunkSummary.quantizeHeight(48.0f));
+                    builder.setMaterial(column, 0xCC6600, 0.49f, 0.0f,
+                            LodChunkSummary.FLAG_LAVA | LodChunkSummary.FLAG_EMISSIVE);
+                    builder.setSeabedMaterial(column, 0x00FF8822, 1.0f);
+                    builder.setEmission(column, 318.0f);
+                }
+                tile[localZ * 4 + localX] = builder.build();
+            }
+        }
+
+        LodMesher.LodTileMesh lava = LodMesher.build(
+                new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, -64,
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(true));
+        assertFalse(lava.isEmpty());
+        assertEquals(2, countHorizontalPrimsByWater(lava, false));
+        assertEquals(0, countHorizontalPrimsByWater(lava, true));
+        assertEquals(48.0f, maxPosition(lava, 1) - 64.0f, 1.0e-4f);
+        int expectedEmissionQ = LodChunkSummary.quantizeEmission(318.0f);
+        for (int prim = 0; prim < lava.primWords().length; prim += 8) {
+            int flags = lava.primWords()[prim + 7];
+            assertTrue((flags & LodChunkSummary.FLAG_LAVA) != 0);
+            assertTrue((flags & LodChunkSummary.FLAG_EMISSIVE) != 0);
+            assertEquals(expectedEmissionQ, (flags >>> 16) & 0xFFFF);
+        }
+
+        LodMesher.LodTileMesh disabled = LodMesher.build(
+                new LodTileKey(0, 0), 8, tile, null, 0, 0, Integer.MAX_VALUE, -64,
+                LodMesher.BoundaryContext.NONE, new LodMesher.Options(false));
+        assertFalse(disabled.isEmpty());
+        assertEquals(2, countHorizontalPrimsByWater(disabled, false));
+        assertEquals(32.0f, maxPosition(disabled, 1) - 64.0f, 1.0e-4f);
+        for (int prim = 0; prim < disabled.primWords().length; prim += 8) {
+            int flags = disabled.primWords()[prim + 7];
+            assertEquals(0, flags & LodChunkSummary.FLAG_LAVA);
+            assertEquals(0, (flags >>> 16) & 0xFFFF);
+            assertEquals(1.0f, Float.intBitsToFloat(disabled.primWords()[prim + 4]), 1.0e-6f);
+            assertEquals(0x88 / 255.0f, Float.intBitsToFloat(disabled.primWords()[prim + 5]), 1.0e-6f);
+            assertEquals(0x22 / 255.0f, Float.intBitsToFloat(disabled.primWords()[prim + 6]), 1.0e-6f);
+        }
+    }
+
+    @Test
     void outerAndNearOwnedBoundariesEmitNoFullDepthSkirts() {
         int worldMinY = -64;
         LodMesher.LodTileMesh high = LodMesher.build(

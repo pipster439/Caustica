@@ -154,7 +154,8 @@ public final class LodTerrain {
                 CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.value(),
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.value(),
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.value(),
-                CausticaConfig.Rt.Terrain.LOD_QUALITY.value());
+                CausticaConfig.Rt.Terrain.LOD_QUALITY.value(),
+                CausticaConfig.Rt.Terrain.LOD_EMISSIVE.value());
         String nextDimension = level.dimension().identifier().toString();
         String nextNamespace = cacheNamespace(mc, nextDimension);
         boolean cacheIdentityChanged = !namespace.isEmpty()
@@ -173,11 +174,15 @@ public final class LodTerrain {
             meshSettingsChanged = next.quality() != settings.quality()
                     || next.fullDetailChunks() != settings.fullDetailChunks()
                     || next.maxDistanceChunks() != settings.maxDistanceChunks();
+            boolean visualSettingsChanged = next.emissive() != settings.emissive();
             settings = next;
             dimension = nextDimension;
             namespace = nextNamespace;
             if (diskConfigChanged) {
                 resetDiskCacheForConfigChange();
+            }
+            if (visualSettingsChanged) {
+                invalidateAllTilesForVisualChange(ctx);
             }
         }
         if (settings.enabled && settings.diskCache && diskCache == null) {
@@ -538,6 +543,29 @@ public final class LodTerrain {
         }
     }
 
+    /**
+     * Rebuild every desired tile after a mesh-option toggle while keeping current summaries, disk state,
+     * and visible geometry in place until replacements publish.
+     */
+    private void invalidateAllTilesForVisualChange(RtContext ctx) {
+        LongOpenHashSet affected = new LongOpenHashSet();
+        for (LongIterator it = resident.keySet().iterator(); it.hasNext(); ) {
+            affected.add(it.nextLong());
+        }
+        for (LongIterator it = inFlight.keySet().iterator(); it.hasNext(); ) {
+            affected.add(it.nextLong());
+        }
+        for (LongIterator it = emptyTiles.iterator(); it.hasNext(); ) {
+            affected.add(it.nextLong());
+        }
+        for (LongIterator it = partialTiles.iterator(); it.hasNext(); ) {
+            affected.add(it.nextLong());
+        }
+        for (LongIterator it = affected.iterator(); it.hasNext(); ) {
+            invalidateSummaryDriven(ctx, it.nextLong());
+        }
+    }
+
     private void drainDirty(RtContext ctx) {
         LongArrayList dirty = new LongArrayList();
         synchronized (dirtyLock) {
@@ -719,6 +747,7 @@ public final class LodTerrain {
         int[] diskBudget = {MAX_DISK_LOADS_PER_PASS};
         int worldMinY = level.getMinY();
         int quality = settings.quality();
+        LodMesher.Options meshOptions = new LodMesher.Options(settings.emissive());
         for (LodTileLayout.DesiredTile desired : desiredTiles) {
             if (buildBudget <= 0 || activeTaskCount() >= maxInflight) {
                 break;
@@ -772,7 +801,8 @@ public final class LodTerrain {
                     neighborStride(desired.key(), -1, 0, near, quality),
                     neighborStride(desired.key(), 0, 1, near, quality),
                     neighborStride(desired.key(), 0, -1, near, quality));
-            dispatchBuild(ctx, desired, stride, tileSummaries, boundary, pcx, pcz, near, max, worldMinY);
+            dispatchBuild(ctx, desired, stride, tileSummaries, boundary, meshOptions,
+                    pcx, pcz, near, max, worldMinY);
             if (partial) {
                 lastPartialDispatchPass.put(tileKey, dispatchPass);
                 lastPartialAvailable.put(tileKey, available);
@@ -870,6 +900,7 @@ public final class LodTerrain {
 
     private void dispatchBuild(RtContext ctx, LodTileLayout.DesiredTile desired, int stride,
                                LodChunkSummary[] summaries, LodMesher.BoundaryContext boundary,
+                               LodMesher.Options meshOptions,
                                int pcx, int pcz, int near, int max, int worldMinY) {
         long token = ++buildToken;
         long tileKey = desired.key().packed();
@@ -892,7 +923,7 @@ public final class LodTerrain {
                             LodTileLayout.nearSquare(task.playerChunkX, task.playerChunkZ, task.nearRadius);
                     LodMesher.LodTileMesh mesh = LodMesher.build(task.tile, task.stride,
                             summaries, ownership, task.playerChunkX, task.playerChunkZ, task.maxDistance,
-                            worldMinY, boundary);
+                            worldMinY, boundary, meshOptions);
                     if (!isCurrent(task)) {
                         finishBuild(task, null, null, null, true);
                         return;
@@ -1571,9 +1602,9 @@ public final class LodTerrain {
     }
 
     private record Settings(boolean enabled, int fullDetailChunks, int maxDistanceChunks,
-                            boolean diskCache, int diskCacheMaxMiB, int quality) {
+                            boolean diskCache, int diskCacheMaxMiB, int quality, boolean emissive) {
         private static final Settings DISABLED = new Settings(false, 0, 0, false, 0,
-                LodTileLayout.DEFAULT_QUALITY);
+                LodTileLayout.DEFAULT_QUALITY, false);
     }
 
     private record BuildTask(LodTileKey tile, long token, long tileRevision, long epoch, int stride,

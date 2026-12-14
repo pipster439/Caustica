@@ -2,6 +2,8 @@ package dev.comfyfluffy.caustica.rt.terrain.lod;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.comfyfluffy.caustica.mixin.SpriteContentsAccessor;
+import dev.comfyfluffy.caustica.rt.material.RtMaterialDesc;
+import dev.comfyfluffy.caustica.rt.material.RtMaterialRegistry;
 import dev.comfyfluffy.caustica.rt.material.RtMaterials;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
@@ -11,14 +13,17 @@ import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.client.resources.model.sprite.Material;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.resources.Identifier;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -35,16 +40,21 @@ import java.util.Map;
  * Render-thread extraction of one chunk's far-terrain columns.
  *
  * <p>Heightmaps provide the upper and lower scan bounds. A column keeps the highest solid block (including
- * leaves and solid non-model shapes) and the highest water surface. The visible top chooses the material:
- * water tint/roughness when water is above the floor, otherwise the solid block's top-face texture average
- * multiplied by its biome tint. When water covers a solid floor, the floor's color and roughness are also
- * stored compactly so the mesher can emit a seabed layer below the water surface. The resulting albedo is
- * stored as linear BT.709, matching {@code LodPrim.albedo}.
+ * leaves and solid non-model shapes) and the highest fluid surface. The visible top chooses the material:
+ * lava when lava sits above the floor, water tint/roughness when water is above the floor, otherwise the
+ * solid block's top-face texture average multiplied by its biome tint. When water covers a solid floor, the
+ * floor's color and roughness are also stored compactly so the mesher can emit a seabed layer below the water
+ * surface. Emitting blocks and lava record their emission luminance in cd/m² so the LOD hit shader can add the
+ * same albedo-colored radiance as full-detail terrain. The resulting albedo is stored as linear BT.709,
+ * matching {@code LodPrim.albedo}.
  */
 public final class LodSummaryExtractor {
     private static final float SOLID_TOP_OFFSET = 1.0f;
     private static final int MAX_COLUMN_SCAN = 96;
     private static final int FALLBACK_ALBEDO = 0x7F7F7F;
+    private static final int FALLBACK_LAVA_ALBEDO = 0xD94A00;
+    private static final float FALLBACK_EMISSION_CD_M2 = 318.0f;
+    private static final Identifier LAVA_STILL_SPRITE = Identifier.withDefaultNamespace("block/lava_still");
 
     private static BlockStateModelSet cachedModelSet;
     private static final Map<BlockState, TopFace> TOP_FACES = new IdentityHashMap<>();
@@ -86,6 +96,8 @@ public final class LodSummaryExtractor {
                 int solidBlockY = Integer.MIN_VALUE;
                 int waterBlockY = Integer.MIN_VALUE;
                 float waterSurfaceY = Float.NaN;
+                int lavaBlockY = Integer.MIN_VALUE;
+                float lavaSurfaceY = Float.NaN;
                 for (int y = surfaceTop; y >= scanFloor; y--) {
                     pos.set(worldX, y, worldZ);
                     BlockState state = chunk.getBlockState(pos);
@@ -93,6 +105,10 @@ public final class LodSummaryExtractor {
                     if (waterBlockY == Integer.MIN_VALUE && fluid.is(FluidTags.WATER)) {
                         waterBlockY = y;
                         waterSurfaceY = y + fluid.getHeight(level, pos);
+                    }
+                    if (lavaBlockY == Integer.MIN_VALUE && fluid.is(FluidTags.LAVA)) {
+                        lavaBlockY = y;
+                        lavaSurfaceY = y + fluid.getHeight(level, pos);
                     }
                     if (isTerrainSolid(state)) {
                         solidState = state;
@@ -108,12 +124,33 @@ public final class LodSummaryExtractor {
                 int waterQ = waterBlockY == Integer.MIN_VALUE
                         ? LodChunkSummary.NO_WATER
                         : LodChunkSummary.quantizeHeight(waterSurfaceY);
-                builder.setSurfaceYQ(column, surfaceQ);
-                builder.setWaterYQ(column, waterQ);
-
-                boolean waterTop = waterQ != LodChunkSummary.NO_WATER
+                int lavaQ = lavaBlockY == Integer.MIN_VALUE
+                        ? LodChunkSummary.NO_WATER
+                        : LodChunkSummary.quantizeHeight(lavaSurfaceY);
+                boolean waterAbove = waterQ != LodChunkSummary.NO_WATER
                         && (surfaceQ == LodChunkSummary.NO_SURFACE || waterQ > surfaceQ);
-                if (waterTop) {
+                boolean lavaAbove = lavaQ != LodChunkSummary.NO_WATER
+                        && (surfaceQ == LodChunkSummary.NO_SURFACE || lavaQ > surfaceQ);
+                boolean lavaTop = lavaAbove && (!waterAbove || lavaQ >= waterQ);
+                boolean waterTop = waterAbove && !lavaTop;
+                int fluidQ = lavaTop ? lavaQ : waterTop ? waterQ : LodChunkSummary.NO_WATER;
+                builder.setSurfaceYQ(column, surfaceQ);
+                builder.setWaterYQ(column, fluidQ);
+
+                if (lavaTop) {
+                    pos.set(worldX, lavaBlockY, worldZ);
+                    float emission = emissionForLight(15);
+                    int flags = LodChunkSummary.FLAG_LAVA
+                            | (emission > 0.0f ? LodChunkSummary.FLAG_EMISSIVE : 0);
+                    builder.setMaterial(column, lavaAlbedo(level, pos), RtMaterials.LAVA_ROUGH, 0.0f, flags);
+                    builder.setEmission(column, emission);
+                    if (solidState != null) {
+                        pos.set(worldX, solidBlockY, worldZ);
+                        builder.setSeabedMaterial(column,
+                                solidAlbedo(level, pos, solidState, blockColors),
+                                RtMaterials.roughness(solidState));
+                    }
+                } else if (waterTop) {
                     pos.set(worldX, waterBlockY, worldZ);
                     int waterRgb = BiomeColors.getAverageWaterColor(level, pos);
                     builder.setMaterial(column,
@@ -127,9 +164,15 @@ public final class LodSummaryExtractor {
                     }
                 } else if (solidState != null) {
                     pos.set(worldX, solidBlockY, worldZ);
+                    TopFace topFace = topFace(solidState);
+                    float emission = solidEmission(solidState, topFace);
+                    int flags = emission > 0.0f ? LodChunkSummary.FLAG_EMISSIVE : 0;
                     builder.setMaterial(column,
-                            solidAlbedo(level, pos, solidState, blockColors),
-                            RtMaterials.roughness(solidState), RtMaterials.metalness(solidState), 0);
+                            solidAlbedo(level, pos, solidState, blockColors, topFace),
+                            RtMaterials.roughness(solidState), RtMaterials.metalness(solidState), flags);
+                    if (emission > 0.0f) {
+                        builder.setEmission(column, emission);
+                    }
                 }
             }
         }
@@ -141,7 +184,11 @@ public final class LodSummaryExtractor {
     }
 
     private static int solidAlbedo(ClientLevel level, BlockPos pos, BlockState state, BlockColors blockColors) {
-        TopFace topFace = topFace(state);
+        return solidAlbedo(level, pos, state, blockColors, topFace(state));
+    }
+
+    private static int solidAlbedo(ClientLevel level, BlockPos pos, BlockState state, BlockColors blockColors,
+                                   TopFace topFace) {
         float[] average = topFace != null ? spriteAverage(topFace.sprite) : null;
         if (average != null) {
             float tintR = 1.0f;
@@ -178,6 +225,75 @@ public final class LodSummaryExtractor {
             rgb = FALLBACK_ALBEDO;
         }
         return LodChunkSummary.linearRgbFromSrgb(rgb);
+    }
+
+    private static int lavaAlbedo(ClientLevel level, BlockPos pos) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft != null && minecraft.getTextureManager() != null) {
+            var texture = minecraft.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
+            if (texture instanceof TextureAtlas atlas) {
+                TextureAtlasSprite sprite = atlas.getSprite(LAVA_STILL_SPRITE);
+                if (sprite != null && sprite != atlas.missingSprite()) {
+                    float[] average = spriteAverage(sprite);
+                    if (average != null) {
+                        return LodChunkSummary.packLinear(average[0], average[1], average[2]);
+                    }
+                }
+            }
+        }
+        MapColor mapColor = Blocks.LAVA.defaultBlockState().getMapColor(level, pos);
+        int rgb = mapColor != null ? mapColor.col & 0xFFFFFF : 0;
+        return LodChunkSummary.linearRgbFromSrgb(rgb == 0 ? FALLBACK_LAVA_ALBEDO : rgb);
+    }
+
+    private static float emissionForLight(int lightEmission) {
+        if (lightEmission <= 0) {
+            return 0.0f;
+        }
+        return baselineEmission() * (Math.min(15, lightEmission) / 15.0f);
+    }
+
+    private static float solidEmission(BlockState state, TopFace topFace) {
+        int lightEmission = state.getLightEmission();
+        if (lightEmission <= 0) {
+            return 0.0f;
+        }
+        float baseline = baselineEmission();
+        float factor = Math.min(15, lightEmission) / 15.0f;
+        if (topFace != null && RtMaterialRegistry.INSTANCE.isReady()) {
+            try {
+                RtMaterialRegistry.Snapshot snapshot = RtMaterialRegistry.INSTANCE.requireSnapshot();
+                int materialId = snapshot.resolve(topFace.sprite, state, false);
+                RtMaterialDesc desc = snapshot.material(materialId);
+                if (desc.emissionSource() != RtMaterialDesc.EmissionSource.NONE) {
+                    float strength = desc.emissionStrength() > 0.0f ? desc.emissionStrength() : baseline;
+                    if (desc.emissionSource() == RtMaterialDesc.EmissionSource.STATE_UNIFORM) {
+                        return strength * factor;
+                    }
+                    RtMaterialDesc.EmissionSummary summary = desc.emissionSummary();
+                    float[] average = spriteAverage(topFace.sprite);
+                    if (summary.emissive() && average != null) {
+                        float albedoLuminance = 0.2126f * average[0] + 0.7152f * average[1]
+                                + 0.0722f * average[2];
+                        float maskFactor = Math.clamp(
+                                summary.integratedLuminance() / Math.max(albedoLuminance, 0.05f),
+                                0.0f, 1.0f);
+                        return strength * factor * maskFactor;
+                    }
+                    return strength * factor;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return baseline * factor;
+    }
+
+    private static float baselineEmission() {
+        try {
+            return RtMaterialRegistry.defaultEmissionLuminanceCdM2();
+        } catch (Throwable ignored) {
+            return FALLBACK_EMISSION_CD_M2;
+        }
     }
 
     private static TopFace topFace(BlockState state) {

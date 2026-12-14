@@ -29,6 +29,16 @@ final class LodDiskCodecTest {
 
         assertEquals(LodDiskCodec.FILE_BYTES, encoded.length);
         assertEquals(summary, LodDiskCodec.decode(encoded));
+
+        LodChunkSummary.Builder emissiveBuilder = new LodChunkSummary.Builder(2, 3);
+        emissiveBuilder.setSurfaceYQ(5, LodChunkSummary.quantizeHeight(64.0f));
+        emissiveBuilder.setMaterial(5, 0xCC6600, 0.49f, 0.0f,
+                LodChunkSummary.FLAG_LAVA | LodChunkSummary.FLAG_EMISSIVE);
+        emissiveBuilder.setEmission(5, 318.0f);
+        LodChunkSummary emissive = emissiveBuilder.build();
+        LodChunkSummary decodedEmissive = LodDiskCodec.decode(LodDiskCodec.encode(emissive));
+        assertEquals(emissive, decodedEmissive);
+        assertEquals(LodChunkSummary.quantizeEmission(318.0f), decodedEmissive.emissionQ(5));
     }
 
     @Test

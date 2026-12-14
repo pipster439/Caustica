@@ -48,7 +48,7 @@ final class LodAbiTest {
 
     @Test
     void lodPrimAndDiskRecordWidthsRemainStable() {
-        assertEquals(3, LodChunkSummary.WORDS_PER_COLUMN);
+        assertEquals(4, LodChunkSummary.WORDS_PER_COLUMN);
         assertEquals(LodChunkSummary.COLUMNS * LodChunkSummary.WORDS_PER_COLUMN,
                 LodChunkSummary.WORD_COUNT);
         assertEquals(LodChunkSummary.WORD_COUNT * Integer.BYTES, LodDiskCodec.PAYLOAD_BYTES);
@@ -57,6 +57,9 @@ final class LodAbiTest {
                         + LodChunkSummary.WORD_COUNT * Integer.BYTES,
                 LodDiskCodec.FILE_BYTES);
         assertEquals(1, LodChunkSummary.FLAG_WATER);
+        assertEquals(2, LodChunkSummary.FLAG_LAVA);
+        assertEquals(4, LodChunkSummary.FLAG_EMISSIVE);
+        assertEquals(4, LodDiskCodec.VERSION);
     }
 
     @Test

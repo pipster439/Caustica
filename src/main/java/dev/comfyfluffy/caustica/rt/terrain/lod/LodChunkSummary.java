@@ -5,23 +5,30 @@ import java.util.Arrays;
 /**
  * Immutable, column-granular far-terrain summary for one 16x16 chunk.
  *
- * <p>Each column stores a fixed-point surface height, a fixed-point water surface height, one
- * representative linear-BT.709 albedo, linear roughness, metalness, and the LOD material flags. The
- * packed representation is also the on-disk payload unit; keeping the same quantized values in memory
- * and on disk avoids a second conversion path between extraction, meshing, and cache reloads.
+ * <p>Each column stores a fixed-point surface height, a fixed-point fluid surface height, one
+ * representative linear-BT.709 albedo, linear roughness, metalness, the LOD material flags, and an
+ * emission luminance in cd/m². The packed representation is also the on-disk payload unit; keeping
+ * the same quantized values in memory and on disk avoids a second conversion path between
+ * extraction, meshing, and cache reloads.
  */
 public final class LodChunkSummary {
     public static final int COLUMNS = 16 * 16;
-    public static final int WORDS_PER_COLUMN = 3;
+    public static final int WORDS_PER_COLUMN = 4;
     public static final int WORD_COUNT = COLUMNS * WORDS_PER_COLUMN;
     public static final int NO_SURFACE = Short.MIN_VALUE;
     public static final int NO_WATER = Short.MIN_VALUE;
     public static final int FLAG_WATER = 1;
+    public static final int FLAG_LAVA = 2;
+    public static final int FLAG_EMISSIVE = 4;
+    /** Upper bound of the 16-bit emission lane, matching {@code MaterialHeader.features} strength encoding. */
+    public static final float MAX_EMISSION = 65504.0f;
+    public static final int MAX_EMISSION_Q = 0xFFFF;
 
     private static final int ALBEDO_MASK = 0x00FF_FFFF;
     private static final int FLAGS_SHIFT = 24;
     private static final int HEIGHT_SCALE = 16;
     private static final int SEABED_PRESENT = 0x8000;
+    private static final int EMISSION_MASK = 0xFFFF;
 
     private final int chunkX;
     private final int chunkZ;
@@ -96,6 +103,20 @@ public final class LodChunkSummary {
 
     public int metalnessQ(int column) {
         return (columns[column * WORDS_PER_COLUMN + 2] >>> 8) & 0xFF;
+    }
+
+    /** Quantized emission luminance in word 3 bits 0..15, matching the shader's 16-bit emission lane. */
+    public int emissionQ(int column) {
+        return columns[column * WORDS_PER_COLUMN + 3] & EMISSION_MASK;
+    }
+
+    /** Emission luminance in cd/m²; zero for non-emissive surfaces. */
+    public float emission(int column) {
+        return emissionFromQ(emissionQ(column));
+    }
+
+    public boolean hasEmission(int column) {
+        return emissionQ(column) > 0;
     }
 
     /** True when the column carries the compact under-water seabed material in word 2 bits 16..31. */
@@ -204,6 +225,18 @@ public final class LodChunkSummary {
                 | linearChannelFromSrgb8(rgb);
     }
 
+    public static int quantizeEmission(float cdM2) {
+        if (!Float.isFinite(cdM2) || cdM2 <= 0.0f) {
+            return 0;
+        }
+        float clamped = Math.min(MAX_EMISSION, cdM2);
+        return Math.round(clamped * (MAX_EMISSION_Q / MAX_EMISSION));
+    }
+
+    public static float emissionFromQ(int quantized) {
+        return (quantized & EMISSION_MASK) * (MAX_EMISSION / (float) MAX_EMISSION_Q);
+    }
+
     private static int quantizeUnit(float value) {
         if (!Float.isFinite(value) || value <= 0.0f) {
             return 0;
@@ -273,6 +306,13 @@ public final class LodChunkSummary {
             int packed = SEABED_PRESENT | (r4 << 11) | (g4 << 7) | (b4 << 3) | rough3;
             int base = column * WORDS_PER_COLUMN;
             columns[base + 2] = (columns[base + 2] & 0x0000_FFFF) | (packed << 16);
+        }
+
+        /** Record emission luminance in cd/m² without disturbing the other column lanes. */
+        public void setEmission(int column, float cdM2) {
+            int base = column * WORDS_PER_COLUMN;
+            columns[base + 3] = (columns[base + 3] & 0xFFFF_0000)
+                    | (quantizeEmission(cdM2) & EMISSION_MASK);
         }
 
         public LodChunkSummary build() {

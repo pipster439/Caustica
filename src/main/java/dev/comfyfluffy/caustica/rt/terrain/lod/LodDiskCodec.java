@@ -13,13 +13,13 @@ import java.util.zip.CRC32;
 /**
  * Compact binary representation of one {@link LodChunkSummary}.
  *
- * <p>The payload is the summary's three packed words per column, little-endian. The header carries a
+ * <p>The payload is the summary's four packed words per column, little-endian. The header carries a
  * magic value, format version, chunk coordinates, payload word count, and CRC32. A writer publishes a
  * complete file with a temporary-file move so a crash cannot leave a partially written cache entry.
  */
 public final class LodDiskCodec {
     static final int MAGIC = 0x434C_4F44; // "CLOD"
-    static final int VERSION = 3;
+    static final int VERSION = 4;
     static final int HEADER_BYTES = 24;
     static final int PAYLOAD_BYTES = LodChunkSummary.WORD_COUNT * Integer.BYTES;
     static final int FILE_BYTES = HEADER_BYTES + PAYLOAD_BYTES;

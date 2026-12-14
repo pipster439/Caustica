@@ -387,8 +387,10 @@ public struct LodSection {
 };
 
 // One coarse terrain triangle. albedo is linear BT.709 (converted to ACEScg in the hit shader).
-// flags bits 0..7 carry LOD material flags (bit 0 marks water); bits 8..15 carry metalness quantized
-// to 0..255. The hit shader expands the high byte back to [0,1] for F0 and payload shading.
+// flags bits 0..7 carry LOD material flags (bit 0 marks water, bit 1 lava, bit 2 emissive); bits
+// 8..15 carry metalness quantized to 0..255; bits 16..31 carry emission luminance in cd/m² encoded
+// with the same 16-bit fixed-point range as MaterialHeader.features. The hit shader expands the
+// lanes back to [0,1] and cd/m² for F0 and payload shading.
 public struct LodPrim {
     public float3 normal;
     public float  roughness;
@@ -397,8 +399,12 @@ public struct LodPrim {
 };
 
 public static const uint LOD_PRIM_WATER = 1u;
+public static const uint LOD_PRIM_LAVA = 2u;
+public static const uint LOD_PRIM_EMISSIVE = 4u;
 public static const uint LOD_PRIM_METALNESS_SHIFT = 8u;
 public static const uint LOD_PRIM_METALNESS_MASK = 0x0000FF00u;
+public static const uint LOD_PRIM_EMISSION_SHIFT = 16u;
+public static const uint LOD_PRIM_EMISSION_MASK = 0xFFFF0000u;
 
 // Entity geometry record: packed buffer addresses, motion, and per-geometry triangle bases. Entity BLAS
 // geometry order is opaque/any-hit; PrimitiveIndex restarts at zero for each geometry.
