@@ -3,6 +3,7 @@ package dev.comfyfluffy.caustica.client;
 import dev.comfyfluffy.caustica.CausticaConfig;
 import dev.comfyfluffy.caustica.CausticaMod;
 import dev.comfyfluffy.caustica.rt.RtComposite;
+import dev.comfyfluffy.caustica.rt.SkyEnvironment;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -386,8 +387,9 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
         });
         command(client, "execute in minecraft:the_nether run forceload add -16 -16 16 16");
-        command(client, "execute in minecraft:the_nether run fill -12 99 -12 12 99 12 stone");
-        command(client, "execute in minecraft:the_nether run tp @s 0.5 100.0 0.5 0 5");
+        command(client, "execute in minecraft:the_nether run fill -12 159 -12 12 159 12 stone");
+        command(client, "execute in minecraft:the_nether run fill -6 160 -6 6 168 6 air");
+        command(client, "execute in minecraft:the_nether run tp @s 0.5 160.0 0.5 0 -6");
         step(client, 160, () -> {
             if (!client.gui.hud.isHidden()) {
                 client.gui.hud.toggle();
@@ -770,9 +772,13 @@ public final class VisualTestDriver {
         boolean underwater = client.player.isEyeInFluid(FluidTags.WATER);
         RtTerrain terrain = RtTerrain.currentOrNull();
         String lod = terrain == null ? "not-ready" : terrain.lodStats().toString();
+        String dimension = client.level == null ? "none" : client.level.dimension().identifier().toString();
+        String skyMode = SkyEnvironment.skyModeName(SkyEnvironment.skyMode(
+                client.level == null ? null : dimension));
         CausticaMod.LOGGER.info(
-                "visual test {}: pos=({}, {}, {}) eyeY={} underwater={} fps={} window={}x{} exposure={} lod={}",
-                label, client.player.getX(), client.player.getY(), client.player.getZ(),
+                "visual test {}: dimension={} skyMode={} pos=({}, {}, {}) eyeY={} underwater={} fps={} window={}x{} exposure={} lod={}",
+                label, dimension, skyMode,
+                client.player.getX(), client.player.getY(), client.player.getZ(),
                 client.player.getEyeY(), underwater, client.getFps(),
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);

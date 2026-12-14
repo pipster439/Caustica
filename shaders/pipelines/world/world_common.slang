@@ -75,7 +75,7 @@ public struct WorldPush {
     // x noon south tilt (rad), y sun angular radius (rad), z moon angular radius (rad),
     // w moon earthshine fraction.
     public float4   skyLook1;
-    // x/y reserved, z viewer altitude (km), w moon phase index (0 full .. 4 new).
+    // x sky mode (0 earth, 1 nether, 2 end), y reserved, z viewer altitude (km), w moon phase index (0 full .. 4 new).
     public float4   skyLook2;
     public float4   skyLook3;         // x ground albedo, y horizon soften, z sun corona quality 0..2, w sun corona strength
     // xyz = previous frame's sun/moon/star angles (rad), w reserved. Rendering uses the current

@@ -2,6 +2,7 @@ package dev.comfyfluffy.caustica.client;
 
 import dev.comfyfluffy.caustica.CausticaConfig;
 import dev.comfyfluffy.caustica.rt.RtComposite;
+import dev.comfyfluffy.caustica.rt.SkyEnvironment;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
@@ -40,10 +41,13 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
         } else {
             fgStatus = "off";
         }
+        String skyMode = SkyEnvironment.skyModeName(SkyEnvironment.skyMode(
+                minecraft.level == null ? null : minecraft.level.dimension().identifier().toString()));
         displayer.addLine(String.format(java.util.Locale.ROOT,
-                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f] fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f] fg=%s",
+                "Caustica RT: %d fps | %dx%d | sky=%s weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f] fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f] fg=%s",
                 minecraft.getFps(),
                 minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight(),
+                skyMode,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.MANUAL_RAIN.get(),
                 CausticaConfig.Rt.Weather.CLOUDS_ENABLED.get() ? "on" : "off",

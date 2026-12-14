@@ -367,6 +367,9 @@ public float weatherColumnOpen(float3 rebasedPos, WorldPush push) {
 
 /** Time-of-day and weather density multiplier applied to the surface fog layer. */
 public float weatherFogTimeScale(WorldPush push, SkyState state) {
+    if (state.skyMode != SKY_MODE_EARTH) {
+        return 1.0;
+    }
     float sunH = abs(state.sunDir.y);
     float twilight = 1.0 - smoothstep(0.0, 0.38, sunH);
     float night = 1.0 - smoothstep(-0.25, 0.05, state.sunDir.y);
@@ -383,19 +386,24 @@ public void weatherFogSigmas(float3 p, WorldPush push, float densityBase, float 
     if (!surfaceOn && caveDensity <= 0.0) {
         return;
     }
-    float open = weatherColumnOpen(p, push);
+    float occlusion = saturate(push.weatherFogExtra.y);
+    bool needsOpen = (surfaceOn && occlusion > 0.0) || caveDensity > 0.0;
+    float open = needsOpen ? weatherColumnOpen(p, push) : 1.0;
     if (surfaceOn) {
         float height = max(p.y - baseY, 0.0);
         float baseDensity = densityBase * exp(-min(falloff * height, 60.0)) * densityScale;
-        surfaceSigma = baseDensity * lerp(1.0, open, saturate(push.weatherFogExtra.y));
+        surfaceSigma = baseDensity * lerp(1.0, open, occlusion);
     }
     if (caveDensity > 0.0) {
         caveSigma = caveDensity * (1.0 - open);
     }
 }
 
-/** Sky-view atmosphere without the visible celestial sprites. Used as the cloud/fog ambient source. */
-float3 weatherSkyAmbient(float3 dir, SkyState state) {
+/** Sky-view atmosphere without the visible celestial sprites. Used as the cloud/fog/water ambient source. */
+public float3 weatherSkyAmbient(float3 dir, SkyState state) {
+    if (state.skyMode != SKY_MODE_EARTH) {
+        return max(dimensionSkyRadiance(dir, state), float3(0.0));
+    }
     float2 sunUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
             lightViewCosine(dir, state.sunDir), SKY_VIEW_BODY_SUN);
     float2 moonUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
@@ -1088,6 +1096,11 @@ public WeatherCloudSample weatherMarchClouds(float3 ro, float3 rd, WorldPush pus
 
 float3 weatherFogAmbientSource(WorldPush push, SkyState state, float3 rd) {
     float3 ambient = weatherSkyAmbient(rd, state);
+    if (state.skyMode != SKY_MODE_EARTH) {
+        // Dimension skies have no terrestrial storm, snow, or twilight cycle; keep the same clear-sky
+        // ambient balance as Earth's weatherless fog source.
+        return min(max(ambient * 0.90, float3(0.0)), float3(HALF_MAX));
+    }
     float storm = weatherStormAmount(push);
     ambient *= weatherStormSkyScale(push);
     ambient *= lerp(1.0, 0.60, storm);

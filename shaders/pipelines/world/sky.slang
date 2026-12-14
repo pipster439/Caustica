@@ -526,10 +526,20 @@ public float moonPhaseMask(float3 normal, float3 phaseLightDir, float phaseAngle
 // ---- Per-frame sky state ------------------------------------------------------------------------
 //
 // WorldPush carries only what the CPU alone can know: Minecraft's four eased celestial angles, its star
-// brightness, the moon phase, and the immutable look-package constants. Every direction, colour, level,
-// and transmittance is derived here so atmospheric physics has one implementation.
+// brightness, the moon phase, the sky mode selected from the dimension, and the immutable look-package
+// constants. Every direction, colour, level, and transmittance is derived here so atmospheric physics
+// has one implementation.
+
+public static const int SKY_MODE_EARTH  = 0;
+public static const int SKY_MODE_NETHER = 1;
+public static const int SKY_MODE_END    = 2;
+
+// Boosted starfield radiance for the End void: bright enough to read against the indigo background
+// under night-adapted auto exposure without clipping the densest star cores.
+public static const float END_STAR_LUMINANCE_CDM2 = 36.0;
 
 public struct SkyState {
+    public int    skyMode;            // 0 Earth/other, 1 Nether, 2 End
     public float3 sunDir;
     public float3 moonDir;
     public float  sunIlluminance;      // lux, top of atmosphere
@@ -554,6 +564,9 @@ public struct SkyState {
 
 public SkyState skyState(WorldPush push) {
     SkyState s;
+    int rawSkyMode = int(round(push.skyLook2.x));
+    s.skyMode = (rawSkyMode == SKY_MODE_NETHER || rawSkyMode == SKY_MODE_END)
+            ? rawSkyMode : SKY_MODE_EARTH;
     s.noonTilt = push.skyLook1.x;
     s.sunDir = celestialDirection(push.celestial.x, s.noonTilt);
     s.moonDir = celestialDirection(push.celestial.y, s.noonTilt);
@@ -581,7 +594,48 @@ public SkyState skyState(WorldPush push) {
 }
 
 /**
- * Atmosphere radiance in one direction from the two celestial slices of this frame's sky-view LUT.
+ * Dimension-specific clear-sky radiance in linear BT.709 cd/m². Earth and other dimensions return
+ * zero because their sky comes from the physical atmosphere LUTs via {@link skyViewRadiance}.
+ *
+ * <p>The Nether is a deep crimson/maroon haze with a warmer ember glow toward the horizon and upper
+ * ceiling plus subtle large-scale variation. The End is a dark indigo/violet void crossed by a soft
+ * tilted nebula band and lavender core; both stay in a readable photometric range under auto exposure
+ * without requiring a celestial disc.
+ */
+public float3 dimensionSkyRadiance(float3 dir, SkyState state) {
+    float lenSq = dot(dir, dir);
+    float3 d = lenSq > 1.0e-8 ? dir * rsqrt(lenSq) : float3(0.0, 1.0, 0.0);
+    if (state.skyMode == SKY_MODE_NETHER) {
+        float wave = sin(d.x * 2.6 + d.y * 1.7 + 0.6) * cos(d.z * 2.2 - d.y * 1.3 + 1.1)
+                + 0.45 * sin(d.x * 4.1 - d.z * 3.3 + d.y * 2.5 + 2.0);
+        float variation = 1.0 + 0.09 * wave;
+        float horizon = exp(-abs(d.y) * 4.2);
+        float ceiling = smoothstep(0.12, 0.95, d.y);
+        float3 baseHaze = float3(2.4, 0.20, 0.16);
+        float3 horizonEmber = float3(3.6, 0.95, 0.16) * horizon;
+        float3 ceilingEmber = float3(2.4, 0.72, 0.12) * ceiling;
+        return max((baseHaze + horizonEmber + ceilingEmber) * variation, float3(0.0));
+    }
+    if (state.skyMode == SKY_MODE_END) {
+        float3 bandNormal = normalize(float3(0.78, 0.60, -0.12));
+        float bandAxis = dot(d, bandNormal);
+        float band = exp(-bandAxis * bandAxis * 8.5);
+        float bandCore = exp(-bandAxis * bandAxis * 30.0);
+        float wave = sin(d.x * 3.1 + d.z * 2.6 + d.y * 1.9 + 0.8)
+                * cos(d.x * 1.7 - d.z * 2.9 + 0.4);
+        float3 voidColor = float3(0.55, 0.40, 1.35);
+        float3 bandColor = float3(1.35, 0.85, 2.05);
+        float3 coreColor = float3(0.85, 0.62, 1.10);
+        float3 color = voidColor * (1.0 + 0.08 * wave)
+                + bandColor * (band * (0.65 + 0.35 * wave))
+                + coreColor * (bandCore * 0.65);
+        return max(color, float3(0.0));
+    }
+    return float3(0.0);
+}
+
+/**
+ * Earth atmosphere radiance in one direction from the two celestial slices of this frame's sky-view LUT.
  * The caller supplies the sampler so the miss shader, weather ambient, and the underwater fill can
  * share one fetch pattern without binding the LUT into this module.
  */
@@ -637,6 +691,8 @@ public float sunLimbSolidAngleMean(float halfAngle) {
  * and the moon's phase mask. A sample outside the disc contributes zero.
  */
 public float celestialRadianceWeight(CelestialLight light, float3 dir) {
+    // Zero/near-zero half-angle is the point-like directional convention (no visible disc); the weight
+    // stays 1.0 so NEE keeps the full illuminance without sampling a disc.
     if (light.halfAngle <= 1.0e-6) {
         return 1.0;
     }
@@ -655,14 +711,38 @@ public float celestialRadianceWeight(CelestialLight light, float3 dir) {
 }
 
 /**
- * The single directional light NEE samples: whichever of the two bodies actually delivers more light
- * after atmospheric extinction.
+ * The single directional light NEE samples. Earth picks whichever of the sun and moon actually
+ * delivers more light after atmospheric extinction; Nether has no direct light, and End returns a
+ * fixed dim cool-lavender fill with no visible disc.
  *
- * <p>There is deliberately no crossfade between them. The extinction along a horizon-grazing path is
- * enormous (roughly 70 air masses), so both bodies are already within a rounding error of zero at the
- * moment the choice flips, making the handoff invisible without an authored smoothstep.
+ * <p>There is deliberately no crossfade between sun and moon. The extinction along a horizon-grazing
+ * path is enormous (roughly 70 air masses), so both bodies are already within a rounding error of zero
+ * at the moment the choice flips, making the handoff invisible without an authored smoothstep.
  */
 public CelestialLight dominantCelestialLight(SkyState s, Sampler2D transmittanceLut) {
+    if (s.skyMode == SKY_MODE_NETHER) {
+        CelestialLight none;
+        none.dir = float3(0.0, 1.0, 0.0);
+        none.illuminance = float3(0.0);
+        none.halfAngle = 0.0;
+        none.isMoon = false;
+        none.moonPhaseAngle = 0.0;
+        none.moonEarthshine = 0.0;
+        none.moonPhaseFactor = 1.0;
+        return none;
+    }
+    if (s.skyMode == SKY_MODE_END) {
+        // Fixed dim cool-lavender directional fill: lights terrain and water without a visible disc.
+        CelestialLight endLight;
+        endLight.dir = normalize(float3(0.35, 0.62, 0.70));
+        endLight.illuminance = float3(1.95, 1.75, 2.55);
+        endLight.halfAngle = 0.0;
+        endLight.isMoon = false;
+        endLight.moonPhaseAngle = 0.0;
+        endLight.moonEarthshine = 0.0;
+        endLight.moonPhaseFactor = 1.0;
+        return endLight;
+    }
     float3 sunLux = s.sunIlluminance
             * transmittanceToSpace(transmittanceLut, s.viewerRadiusKm, s.sunDir, s.sunAngularRadius);
     // Moonlight is sunlight reflected off a grey body: its colour is the sun's, not a cool tint. The blue

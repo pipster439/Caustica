@@ -153,6 +153,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
     // diffuse-sampled continuation rays — those are already covered by the sun NEE, so the tiny disc
     // would be a double-counted firefly. Reset true on every specular/water bounce, false on a diffuse one.
     bool showCelestial = seg.showCelestial;
+    bool hasCelestialLight = max(celestialLight.illuminance.r,
+            max(celestialLight.illuminance.g, celestialLight.illuminance.b)) > 0.0;
     // Pass B treats every hit it sees as one indirect-depth step, regardless of material or selected
     // continuation lobe. Deliberately start at zero instead of seg.bounce: the first hit of either
     // queued split branch is still the primary-terminal shading point. Hits 0 and 1 retain SSS; RIS
@@ -341,7 +343,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // camera side.
             float signedNdl = dot(n, lightDir);
             float ndl = abs(signedNdl);
-            if (ndl > 0.0 && radianceWeight > 0.0) {
+            if (hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
                 float3 shadowOrigin = hitPos + (signedNdl >= 0.0 ? n : -n) * SURF_BIAS;
                 float3 vis = visibility(shadowOrigin, lightDir, 10000.0).transmittance;
                 vis *= weatherCelestialTransmittance(shadowOrigin, lightDir, worldPush);
@@ -423,7 +425,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         }
         float radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
         float ndl = max(0.0, dot(n, lightDir));
-        if (ndl > 0.0 && radianceWeight > 0.0) {
+        if (hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
             VisibilityResult shadow = visibility(p, lightDir, 10000.0);
             float3 vis = shadow.transmittance;
             // Underwater receiver whose shadow ray crossed a water surface: scale the direct light by
@@ -495,7 +497,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         // behind the slab, giving cosT ≈ 1 → forward-scatter peak.
         if (sss > 0.0 && !farLod && hitDepth <= MAX_SSS_INDIRECT_DEPTH) {
             float backNdl = max(0.0, dot(-n, lightDir));
-            if (backNdl > 0.0) {
+            if (hasCelestialLight && backNdl > 0.0) {
                 VisibilityResult shadowBack = visibility(hitPos - n * SURF_BIAS, lightDir, 10000.0);
                 float3 visB = shadowBack.transmittance;
                 // Same caustic as the front-face NEE — underwater kelp/seagrass transmission should
@@ -579,24 +581,34 @@ void main() {
     celestialLight = pathCelestialLight;
     // The path integral is ACEScg end to end; sky.slang works in linear BT.709, so this is the one seam.
     celestialLight.illuminance = bt709ToAcesCg(celestialLight.illuminance);
-    // Water in-scatter uses the same storm-dimmed upper-hemisphere radiance as the visible sky. Sampling
-    // the LUT once per dispatch keeps the fill consistent across every segment of the path.
-    float3 waterSkyRadiance = bt709ToAcesCg(
-            (skyViewRadiance(skyViewLut, float3(0.0, 1.0, 0.0), pathSky)
-                    + pathSky.airglowLuminance) * weatherStormSkyScale(worldPush));
-    // The sky LUT contains scattered moonlight but not the moon's direct irradiance. Underwater
-    // geometry receives that irradiance through the surface, and its scattered fill is what keeps a
-    // moonlit water column blue-green instead of taking the warm direct-light colour of the surfaces
-    // around it. The water extinction still supplies the depth-dependent colour shift.
-    if (pathCelestialLight.isMoon) {
-        waterSkyRadiance += bt709ToAcesCg(pathCelestialLight.illuminance)
-                * (WATER_MOON_AMBIENT_GAIN * INV_PI);
+    // Water in-scatter uses the same upper-hemisphere sky radiance as the visible sky. Earth samples the
+    // sky-view LUT once per dispatch; Nether and End take their dimension sky ambient directly from
+    // weatherSkyAmbient, with a small starfield floor in the End to keep deep water readable.
+    float3 waterSkyRadiance;
+    if (pathSky.skyMode == SKY_MODE_EARTH) {
+        waterSkyRadiance = bt709ToAcesCg(
+                (skyViewRadiance(skyViewLut, float3(0.0, 1.0, 0.0), pathSky)
+                        + pathSky.airglowLuminance) * weatherStormSkyScale(worldPush));
+        // The sky LUT contains scattered moonlight but not the moon's direct irradiance. Underwater
+        // geometry receives that irradiance through the surface, and its scattered fill is what keeps a
+        // moonlit water column blue-green instead of taking the warm direct-light colour of the surfaces
+        // around it. The water extinction still supplies the depth-dependent colour shift.
+        if (pathCelestialLight.isMoon) {
+            waterSkyRadiance += bt709ToAcesCg(pathCelestialLight.illuminance)
+                    * (WATER_MOON_AMBIENT_GAIN * INV_PI);
+        }
+        // Starlight and airglow are present even at new moon, when the dominant-light branch has no
+        // direct moon term. Treat the look package's star anchor as a weak hemispherical ambient so the
+        // water column retains a readable blue-green floor instead of collapsing to black.
+        waterSkyRadiance += bt709ToAcesCg(
+                float3(pathSky.starLuminance * 0.25 + pathSky.airglowLuminance));
+    } else {
+        float3 ambientUp = weatherSkyAmbient(float3(0.0, 1.0, 0.0), pathSky);
+        if (pathSky.skyMode == SKY_MODE_END) {
+            ambientUp += float3(END_STAR_LUMINANCE_CDM2 * 0.10);
+        }
+        waterSkyRadiance = bt709ToAcesCg(ambientUp);
     }
-    // Starlight and airglow are present even at new moon, when the dominant-light branch has no
-    // direct moon term. Treat the look package's star anchor as a weak hemispherical ambient so the
-    // water column retains a readable blue-green floor instead of collapsing to black.
-    waterSkyRadiance += bt709ToAcesCg(
-            float3(pathSky.starLuminance * 0.25 + pathSky.airglowLuminance));
     uint2 dispatchIndex = DispatchRaysIndex().xy;
     uint2 dimensions = DispatchRaysDimensions().xy;
     int2 pix = int2(dispatchIndex);

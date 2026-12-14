@@ -1164,22 +1164,28 @@ public final class RtComposite {
         RtGpuExecutor.GraphicsUseWaiter graphicsUseWaiter = gpuExecutor.graphicsUseWaiter();
         RtTerrain terrain = RtTerrain.currentOrNull();
         var level = Minecraft.getInstance().level;
+        int skyMode = level == null ? SkyEnvironment.EARTH
+                : SkyEnvironment.skyMode(level.dimension().identifier().toString());
+        boolean nonEarth = SkyEnvironment.isNonEarth(skyMode);
         WeatherState weather = WeatherSystem.sample(
                 level, camX, camY, camZ,
                 Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false));
-        boolean rainComposite = weather.realisticRainEnabled() && weather.rainIntensity() > 0f
+        boolean rainComposite = !nonEarth && weather.realisticRainEnabled() && weather.rainIntensity() > 0f
                 && rainPipeline != null && rainPipeline.outputImage() != null;
-        boolean caveDustActive = CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value()
+        boolean caveDustActive = !nonEarth
+                && CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value()
                 && CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() > 0f;
-        boolean fogActive = weather.fogDensity() > 0f || caveDustActive;
+        boolean needRain = rainComposite;
+        boolean needRoof = SkyEnvironment.needRoofHeightmap(skyMode,
+                weather.fogDensity() > 0f || caveDustActive);
         RtBuffer rainHeightBuffer = null;
         RtBuffer roofHeightBuffer = null;
-        if (rainComposite || fogActive) {
+        if (needRain || needRoof) {
             // The heightmap ring waits only for the slot it reuses, and its addresses travel in the
             // rain push constants and WorldPush, so publishing a new grid cannot mutate an in-flight
             // descriptor set or frame.
             RtRainHeightmap.Heightmaps heightmaps = rainHeightmap.ensure(ctx, level, camX, camZ,
-                    terrain.blockX, terrain.blockZ, rainComposite, fogActive,
+                    terrain.blockX, terrain.blockZ, needRain, needRoof,
                     graphicsUseWaiter, graphicsUse);
             if (heightmaps != null) {
                 rainHeightBuffer = heightmaps.rain();
@@ -1253,19 +1259,20 @@ public final class RtComposite {
             if (waterWaves()) {
                 flags |= 0b10000; // animated water wave normals
             }
-            if (weather.cloudsEnabled() || weather.highCloudsEnabled()) {
+            if (SkyEnvironment.cloudsAllowed(skyMode)
+                    && (weather.cloudsEnabled() || weather.highCloudsEnabled())) {
                 flags |= 1 << 8;
             }
-            if (weather.fogEnabled()) {
+            if (SkyEnvironment.effectiveFogEnabled(skyMode, weather.fogEnabled())) {
                 flags |= 1 << 9;
             }
-            if (weather.snow()) {
+            if (!nonEarth && weather.snow()) {
                 flags |= 1 << 10;
             }
-            if (weather.realisticRainEnabled()) {
+            if (!nonEarth && weather.realisticRainEnabled()) {
                 flags |= 1 << 11;
             }
-            if (weather.rainWetnessEnabled()) {
+            if (!nonEarth && weather.rainWetnessEnabled()) {
                 flags |= 1 << 12;
             }
 
@@ -1361,6 +1368,30 @@ public final class RtComposite {
             // not a block-atlas sprite — see ModelBakery.BREAKING_LOCATIONS/DESTROY_TYPES), so any newly
             // resolved slot rides along with the uploadPending() call right below.
             BreakEntry[] breaking = breakingEntries(terrain);
+            boolean lowCloudsActive = SkyEnvironment.cloudsAllowed(skyMode) && weather.cloudsEnabled();
+            boolean highCloudsActive = SkyEnvironment.cloudsAllowed(skyMode) && weather.highCloudsEnabled();
+            float effectiveCloudCoverage = lowCloudsActive ? weather.cloudCoverage() : 0f;
+            float effectiveCloudDensity = lowCloudsActive ? weather.cloudDensity() : 0f;
+            float effectiveHighCloudCoverage = highCloudsActive ? weather.highCloudCoverage() : 0f;
+            float effectiveHighCloudDensity = highCloudsActive ? weather.highCloudDensity() : 0f;
+            float effectiveFogDensity = SkyEnvironment.effectiveFogDensity(skyMode, weather.fogDensity());
+            float effectiveFogFalloff = SkyEnvironment.effectiveFogFalloff(skyMode, weather.fogFalloff());
+            float effectiveFogOcclusion = SkyEnvironment.effectiveFogOcclusion(skyMode,
+                    CausticaConfig.Rt.Weather.FOG_OCCLUSION.value());
+            float effectiveCaveDust = SkyEnvironment.effectiveCaveDustDensity(skyMode,
+                    CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value());
+            boolean effectiveGodRays = SkyEnvironment.godRaysAllowed(skyMode)
+                    && CausticaConfig.Rt.Weather.GODRAYS_ENABLED.value();
+            float effectivePrecipitation = nonEarth ? 0f : weather.precipitation();
+            float effectiveThunder = nonEarth ? 0f : weather.thunder();
+            float effectiveSnow = (!nonEarth && weather.snow()) ? 1f : 0f;
+            float effectiveSunTransmittance = nonEarth ? 1f : weather.sunTransmittance();
+            float effectiveStormSun = nonEarth ? 1f : weather.stormSunTransmittance();
+            float effectiveStormSky = nonEarth ? 1f : weather.stormSkyScale();
+            float effectiveRainIntensity = nonEarth ? 0f : weather.rainIntensity();
+            float effectiveWetness = nonEarth ? 0f : weather.wetness();
+            float effectivePuddleCoverage = nonEarth ? 0f : weather.puddleCoverage();
             SkyPush sky = skyPush();
             new WorldPushData(
                     frameInvViewProj,
@@ -1381,19 +1412,19 @@ public final class RtComposite {
                     sky.skyPrev(),
                     sky.sunUv(),
                     sky.moonUv(),
-                    new Float4(weather.cloudCoverage(), weather.cloudDensity(),
+                    new Float4(effectiveCloudCoverage, effectiveCloudDensity,
                             weather.cloudBaseRelative(), weather.cloudThickness()),
-                    new Float4(weather.fogDensity(), weather.fogBaseRelative(),
-                            weather.fogFalloff(), weather.fogMaxDistance()),
+                    new Float4(effectiveFogDensity, weather.fogBaseRelative(),
+                            effectiveFogFalloff, weather.fogMaxDistance()),
                     new Float4(weather.windX(), weather.windZ(),
-                            weather.animationSeconds(), weather.precipitation()),
-                    new Float4(weather.sunTransmittance(), weather.thunder(),
-                            weather.snow() ? 1f : 0f, weather.cloudDetailScale()),
+                            weather.animationSeconds(), effectivePrecipitation),
+                    new Float4(effectiveSunTransmittance, effectiveThunder,
+                            effectiveSnow, weather.cloudDetailScale()),
                     new Float4(weather.anchorX(), weather.anchorZ(),
                             weather.cloudSteps(), weather.cloudLightSteps()),
-                    new Float4(weather.highCloudCoverage(), weather.highCloudDensity(),
+                    new Float4(effectiveHighCloudCoverage, effectiveHighCloudDensity,
                             weather.highCloudBaseRelative(), weather.highCloudThickness()),
-                    new Float4(weather.stormSunTransmittance(), weather.stormSkyScale(),
+                    new Float4(effectiveStormSun, effectiveStormSky,
                             weather.highCloudDetailScale(), CausticaConfig.Rt.Weather.CLOUD_TYPE.value()),
                     waterParams,
                     waterAnchor,
@@ -1413,8 +1444,8 @@ public final class RtComposite {
                     // Must be the SAME value the exposure resolve divides out this frame (it reads it
                     // from the same RtExposure accessor), or the two stop cancelling.
                     exposure.preExposure(),
-                    new Float4(weather.rainIntensity(), weather.wetness(),
-                            weather.puddleCoverage(), weather.rainTime()),
+                    new Float4(effectiveRainIntensity, effectiveWetness,
+                            effectivePuddleCoverage, weather.rainTime()),
                     new Float4(weather.windX(), weather.windZ(),
                             weather.rainSpeed(), weather.rainStreakLength()),
                     new Float4(weather.wetnessStrength(), weather.wetnessRoughness(),
@@ -1426,11 +1457,11 @@ public final class RtComposite {
                     new Int4(dynamicLights.count(), dynamicLights.capacity(),
                             dynamicLights.stateFlags(), dynamicLights.generation()),
                     new Float4(CausticaConfig.Rt.Weather.FOG_QUALITY.value(),
-                            CausticaConfig.Rt.Weather.FOG_OCCLUSION.value(),
-                            caveDustActive ? CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value() : 0f,
+                            effectiveFogOcclusion,
+                            effectiveCaveDust,
                             CausticaConfig.Rt.Weather.CLOUD_QUALITY.value()),
                     new Float4(
-                            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.value() ? 1f : 0f,
+                            effectiveGodRays ? 1f : 0f,
                             CausticaConfig.Rt.Weather.GODRAY_QUALITY.value(),
                             CausticaConfig.Rt.Weather.GODRAY_STRENGTH.value(),
                             0f),
@@ -1688,7 +1719,7 @@ public final class RtComposite {
 
     /**
      * This frame's sky state: Minecraft's four eased celestial angles, its star brightness, the moon
-     * phase, and the look package's sky constants. Nothing else.
+     * phase, the dimension sky mode, and the look package's sky constants. Nothing else.
      *
      * <p>Every direction, colour, level and atmospheric transmittance is derived in {@code sky.slang}
      * from these values, keeping atmospheric evaluation in one implementation.
@@ -1713,6 +1744,8 @@ public final class RtComposite {
         float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
         var probe = mc.gameRenderer.mainCamera().attributeProbe();
         int seaLevel = mc.level != null ? mc.level.getSeaLevel() : 0;
+        int skyMode = mc.level == null ? SkyEnvironment.EARTH
+                : SkyEnvironment.skyMode(mc.level.dimension().identifier().toString());
         float viewerAltitudeKm = Math.clamp((float) ((camY - seaLevel) / 100.0), 0.0f, 99.0f);
         float toRadians = (float) (Math.PI / 180.0);
         float sunAngle = probe.getValue(EnvironmentAttributes.SUN_ANGLE, partial) * toRadians;
@@ -1753,7 +1786,7 @@ public final class RtComposite {
                         sunRadius,
                         sky.moonAngularRadiusDegrees() * toRadians,
                         lighting.moonPhaseFixedFraction()),
-                new Float4(0f, 0f, viewerAltitudeKm, moonPhase),
+                new Float4((float) skyMode, 0f, viewerAltitudeKm, moonPhase),
                 new Float4(sky.groundAlbedo(), sky.horizonSoftenDegrees() * toRadians,
                         CausticaConfig.Rt.Sky.SUN_QUALITY.value(),
                         CausticaConfig.Rt.Sky.SUN_CORONA.value()),

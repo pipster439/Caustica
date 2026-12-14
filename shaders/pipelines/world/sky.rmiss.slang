@@ -1,7 +1,9 @@
-// Ray miss = sky. Two sky-view LUT fetches (sun slice + moon slice) give the whole atmosphere; the
-// procedural celestial discs, the starfield and the night airglow floor are added on top. Everything
-// physical lives in sky.slang, shared verbatim with the LUT bakes, so the sky a ray sees and the sky the
-// LUT holds cannot diverge.
+// Ray miss = sky. Earth samples the two sky-view LUT slices (sun + moon) and adds procedural
+// celestial discs, the starfield, the night airglow floor, and storm scaling. Nether and End bypass
+// the atmosphere LUTs and use dimensionSkyRadiance instead: Nether returns crimson/ember haze, End
+// returns the indigo void plus boosted stars, and neither renders sun/moon discs. Everything
+// physical lives in sky.slang, shared verbatim with the LUT bakes, so the sky a ray sees and the sky
+// the LUT holds cannot diverge.
 //
 // Atmospheric scattering is amortized into the per-frame LUT. Analytic stars, airglow, and procedural
 // sun/moon discs are combined with that physical result here.
@@ -72,8 +74,8 @@ float3 rotateAxis(float3 v, float3 axis, float ang) {
 static const float STAR_CELLS     = 21.0;  // cube-face grid resolution; with the threshold gives ~1500 stars
 static const float STAR_THRESHOLD = 0.86;  // cell occupancy cutoff (higher = fewer stars)
 static const float STAR_HALF      = 0.045; // star half-size as a fraction of a cell (≈ vanilla 0.11° at centre)
-float3 stars(float3 dir, SkyState state, float3 extinction) {
-    if (state.starLuminance <= 0.0 || dir.y <= 0.0) {
+float3 stars(float3 dir, SkyState state, float3 extinction, float luminance, bool horizonGate) {
+    if (luminance <= 0.0 || (horizonGate && dir.y <= 0.0)) {
         return float3(0.0);
     }
     // Negative angle: rotating the LOOKUP direction is the inverse of rotating star geometry, so
@@ -107,11 +109,14 @@ float3 stars(float3 dir, SkyState state, float3 extinction) {
     // Per-star colour temperature: a hash picks a spot on a warm-orange to blue-white ramp, matching real
     // star populations. Extinction reddens and dims them toward the horizon on the atmosphere's curve.
     float3 starColor = lerp(float3(0.78, 0.60, 0.42), float3(0.50, 0.62, 0.95), hash13(id + 137.0));
-    return star * bright * starColor * state.starLuminance * extinction;
+    return star * bright * starColor * luminance * extinction;
 }
 
-/** Atmosphere in-scatter for a world direction: both bodies' slices of this frame's sky-view LUT. */
+/** Clear-sky radiance for a world direction: dimension sky for Nether/End, atmosphere LUT for Earth. */
 float3 skyDome(float3 dir, SkyState state) {
+    if (state.skyMode != SKY_MODE_EARTH) {
+        return dimensionSkyRadiance(dir, state);
+    }
     return skyViewRadiance(skyViewLut, dir, state);
 }
 
@@ -124,79 +129,84 @@ void main(inout Payload payload) {
     bool showCelestial = (payload.flags & PAYLOAD_SHOW_CELESTIAL) != 0u;
 
     float3 color = skyDome(dir, state);
-    // Airglow plus integrated unresolved starlight: the real floor of a moonless night sky (~1e-3 cd/m²),
-    // isotropic because it is emitted by the upper atmosphere itself rather than scattered from a body.
-    // The layer sits above the viewer, so a below-horizon ray hits the planet and must not see it. The
-    // narrow smoothstep keeps the cutoff free of a hard seam while matching the starfield's horizon gate.
-    color += state.airglowLuminance * smoothstep(0.0, 0.01, dir.y);
+    if (state.skyMode == SKY_MODE_EARTH) {
+        // Airglow plus integrated unresolved starlight: the real floor of a moonless night sky (~1e-3 cd/m²),
+        // isotropic because it is emitted by the upper atmosphere itself rather than scattered from a body.
+        // The layer sits above the viewer, so a below-horizon ray hits the planet and must not see it. The
+        // narrow smoothstep keeps the cutoff free of a hard seam while matching the starfield's horizon gate.
+        color += state.airglowLuminance * smoothstep(0.0, 0.01, dir.y);
 
-    // Extinction along the view ray: stars redden and dim into the horizon on exactly the curve the sky
-    // itself follows, because it is the same LUT that produced the sky. Zero angular radius — a star is a
-    // point, so it sets at the horizon line.
-    float3 extinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm, dir, 0.0);
-    color += stars(dir, state, extinction);
+        // Extinction along the view ray: stars redden and dim into the horizon on exactly the curve the sky
+        // itself follows, because it is the same LUT that produced the sky. Zero angular radius — a star is a
+        // point, so it sets at the horizon line.
+        float3 extinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm, dir, 0.0);
+        color += stars(dir, state, extinction, state.starLuminance, true);
 
-    // A storm dims the clear-sky background and stars. The visible discs are added below with
-    // weatherStormSunScale, the same direct-sun factor terrain NEE uses, so they are not attenuated
-    // by the sky-luminance scale a second time. Cloud and fog ambience is dimmed separately from the
-    // same pushed storm scale, so an overcast storm cannot retain the photometric daylight of a clear sky.
-    color *= weatherStormSkyScale(worldPush);
+        // A storm dims the clear-sky background and stars. The visible discs are added below with
+        // weatherStormSunScale, the same direct-sun factor terrain NEE uses, so they are not attenuated
+        // by the sky-luminance scale a second time. Cloud and fog ambience is dimmed separately from the
+        // same pushed storm scale, so an overcast storm cannot retain the photometric daylight of a clear sky.
+        color *= weatherStormSkyScale(worldPush);
 
-    if (showCelestial) {
-        float stormSunScale = weatherStormSunScale(worldPush);
-        float2 local;
-        float3 normal;
-        float coneSpread = unpackHalf2(payload.rayCone).y;
-        if (state.sunAngularRadius > 1.0e-6
-                && celestialDiscLocal(dir, state.sunDir, state.sunAngularRadius, local, normal)) {
-            float coverage = celestialDiscCoverage(local, state.sunAngularRadius, coneSpread);
-            float mu = sqrt(max(1.0 - dot(local, local), 0.0));
-            float limb = sunLimbDarkening(mu)
-                    / sunLimbSolidAngleMean(state.sunAngularRadius);
-            float3 sunExtinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
-                    dir, state.sunAngularRadius);
-            color += discRadiance(state.sunIlluminance, state.sunAngularRadius)
-                    * limb * coverage * sunExtinction * stormSunScale;
-        }
-        // Additive solar corona outside the disc. Its peak radiance is independent of disc radius, so
-        // enlarging the sun widens the glow instead of multiplying energy; quality adds wider lobes.
-        if (state.sunCorona > 0.0 && state.sunAngularRadius > 1.0e-6) {
-            float cosSun = dot(dir, state.sunDir);
-            if (cosSun > 0.0) {
-                float theta = acos(clamp(cosSun, -1.0, 1.0));
-                float x = theta / max(state.sunAngularRadius, 1.0e-4);
-                if (x < 7.0) {
-                    float edge = max(x - 0.95, 0.0);
-                    float halo = exp(-edge * 7.0) * 0.70;
-                    if (state.sunQuality >= 0.5) {
-                        halo += exp(-edge * 2.1) * 0.20;
+        if (showCelestial) {
+            float stormSunScale = weatherStormSunScale(worldPush);
+            float2 local;
+            float3 normal;
+            float coneSpread = unpackHalf2(payload.rayCone).y;
+            if (state.sunAngularRadius > 1.0e-6
+                    && celestialDiscLocal(dir, state.sunDir, state.sunAngularRadius, local, normal)) {
+                float coverage = celestialDiscCoverage(local, state.sunAngularRadius, coneSpread);
+                float mu = sqrt(max(1.0 - dot(local, local), 0.0));
+                float limb = sunLimbDarkening(mu)
+                        / sunLimbSolidAngleMean(state.sunAngularRadius);
+                float3 sunExtinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
+                        dir, state.sunAngularRadius);
+                color += discRadiance(state.sunIlluminance, state.sunAngularRadius)
+                        * limb * coverage * sunExtinction * stormSunScale;
+            }
+            // Additive solar corona outside the disc. Its peak radiance is independent of disc radius, so
+            // enlarging the sun widens the glow instead of multiplying energy; quality adds wider lobes.
+            if (state.sunCorona > 0.0 && state.sunAngularRadius > 1.0e-6) {
+                float cosSun = dot(dir, state.sunDir);
+                if (cosSun > 0.0) {
+                    float theta = acos(clamp(cosSun, -1.0, 1.0));
+                    float x = theta / max(state.sunAngularRadius, 1.0e-4);
+                    if (x < 7.0) {
+                        float edge = max(x - 0.95, 0.0);
+                        float halo = exp(-edge * 7.0) * 0.70;
+                        if (state.sunQuality >= 0.5) {
+                            halo += exp(-edge * 2.1) * 0.20;
+                        }
+                        if (state.sunQuality >= 1.5) {
+                            halo += exp(-edge * 0.60) * 0.09;
+                        }
+                        halo *= smoothstep(0.92, 1.03, x);
+                        float3 sunExt = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
+                                state.sunDir, state.sunAngularRadius);
+                        color += float3(state.sunIlluminance * state.sunCorona * 0.075 * halo)
+                                * sunExt * stormSunScale;
                     }
-                    if (state.sunQuality >= 1.5) {
-                        halo += exp(-edge * 0.60) * 0.09;
-                    }
-                    halo *= smoothstep(0.92, 1.03, x);
-                    float3 sunExt = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
-                            state.sunDir, state.sunAngularRadius);
-                    color += float3(state.sunIlluminance * state.sunCorona * 0.075 * halo)
-                            * sunExt * stormSunScale;
                 }
             }
+            if (state.moonAngularRadius > 1.0e-6
+                    && celestialDiscLocal(dir, state.moonDir, state.moonAngularRadius, local, normal)) {
+                float coverage = celestialDiscCoverage(local, state.moonAngularRadius, coneSpread);
+                float3 phaseLightDir = moonPhaseLightDirection(state.moonDir, state.moonPhaseAngle);
+                float shade = moonPhaseMask(normal, phaseLightDir, state.moonPhaseAngle,
+                        state.moonEarthshine);
+                float maria = moonSurfaceAlbedo(normal);
+                float3 moonExtinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
+                        dir, state.moonAngularRadius);
+                color += discRadiance(state.moonFullIlluminance, state.moonAngularRadius)
+                        * shade * maria * coverage * moonExtinction * stormSunScale;
+            }
+            // No separate horizon gate on either body. Extinction fades over the body's own angular radius,
+            // the same radius NEE uses for its horizon softness, so the drawn disc and its direct light set
+            // together instead of the disc switching off at a mathematical line.
         }
-        if (state.moonAngularRadius > 1.0e-6
-                && celestialDiscLocal(dir, state.moonDir, state.moonAngularRadius, local, normal)) {
-            float coverage = celestialDiscCoverage(local, state.moonAngularRadius, coneSpread);
-            float3 phaseLightDir = moonPhaseLightDirection(state.moonDir, state.moonPhaseAngle);
-            float shade = moonPhaseMask(normal, phaseLightDir, state.moonPhaseAngle,
-                    state.moonEarthshine);
-            float maria = moonSurfaceAlbedo(normal);
-            float3 moonExtinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm,
-                    dir, state.moonAngularRadius);
-            color += discRadiance(state.moonFullIlluminance, state.moonAngularRadius)
-                    * shade * maria * coverage * moonExtinction * stormSunScale;
-        }
-        // No separate horizon gate on either body. Extinction fades over the body's own angular radius,
-        // the same radius NEE uses for its horizon softness, so the drawn disc and its direct light set
-        // together instead of the disc switching off at a mathematical line.
+    } else if (state.skyMode == SKY_MODE_END) {
+        // The End void has no atmosphere: stars are unattenuated and visible across the whole sphere.
+        color += stars(dir, state, float3(1.0), END_STAR_LUMINANCE_CDM2, false);
     }
 
     // Clouds, height fog, cave dust, and shadowed light shafts are composited by the ray-generation
