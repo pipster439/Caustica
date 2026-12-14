@@ -6,6 +6,7 @@ import dev.comfyfluffy.caustica.CausticaConfig.BooleanSetting;
 import dev.comfyfluffy.caustica.CausticaConfig.FloatSetting;
 import dev.comfyfluffy.caustica.CausticaConfig.IntSetting;
 import dev.comfyfluffy.caustica.CausticaConfig.StringSetting;
+import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -54,7 +55,9 @@ public final class RtVideoOptions {
             dynamicLights(),
             dynamicLightBrightness(),
             terrainLod(),
-            dlssQuality()
+            dlssQuality(),
+            dlssFg(),
+            dlssFgMultiplier()
         ));
         if (CausticaConfig.Rt.Hdr.swapchainPqAvailable()) {
             options.add(hdrEnabled());
@@ -183,6 +186,54 @@ public final class RtVideoOptions {
             new OptionInstance.IntRange(0, steps.size() - 1),
             initialPosition,
             position -> setting.set(steps.get(position)));
+    }
+
+    private static OptionInstance<Boolean> dlssFg() {
+        return frameGenerationEnabledOption();
+    }
+
+    private static OptionInstance<Integer> dlssFgMultiplier() {
+        return frameGenerationMultiplierOption();
+    }
+
+    /** DLSS Frame Generation enable toggle, shared by Video Settings and Caustica Settings. */
+    public static OptionInstance<Boolean> frameGenerationEnabledOption() {
+        BooleanSetting setting = CausticaConfig.Rt.Fg.ENABLED;
+        return OptionInstance.createBoolean(
+            "caustica.options.rt.fg",
+            OptionInstance.cachedConstantTooltip(Component.translatable("caustica.options.rt.fg.tooltip")),
+            setting.value(),
+            enabled -> {
+                setting.set(enabled);
+                if (enabled) {
+                    RtDlssFg.INSTANCE.probeAvailabilityOnce();
+                }
+            });
+    }
+
+    /**
+     * Frame Generation multiplier (2x/3x/4x), stored as generated-frame count (1/2/3) in config and
+     * bounded by the driver's reported MultiFrameCountMax + 1 (unknown max falls back to 2x only).
+     * Probing here is a command-buffer-free capability query so the choices reflect the live driver
+     * limit even when FG has not been enabled yet.
+     */
+    public static OptionInstance<Integer> frameGenerationMultiplierOption() {
+        RtDlssFg.INSTANCE.probeAvailabilityOnce();
+        IntSetting setting = CausticaConfig.Rt.Fg.MULTI_FRAME_COUNT;
+        int maxCount = Math.max(1, RtDlssFg.INSTANCE.maxSupportedMultiFrameCount());
+        List<Integer> choices = new ArrayList<>(maxCount);
+        for (int count = 1; count <= maxCount; count++) {
+            choices.add(count);
+        }
+        int initial = Math.clamp(setting.value(), 1, maxCount);
+        return new OptionInstance<>(
+            "caustica.options.rt.fgMultiplier",
+            OptionInstance.cachedConstantTooltip(Component.translatable("caustica.options.rt.fgMultiplier.tooltip")),
+            (caption, value) -> Component.translatable("caustica.options.rt.fgMultiplier.value",
+                    Integer.toString(value + 1)),
+            new OptionInstance.Enum<>(choices, Codec.INT),
+            initial,
+            setting::set);
     }
 
     private static OptionInstance<Boolean> hdrEnabled() {

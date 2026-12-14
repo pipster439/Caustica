@@ -19,15 +19,37 @@ import java.lang.foreign.ValueLayout;
 
 /**
  * DLSS Frame Generation (DLSSG) backend. Shares the NGX instance with DLSS-RR via {@link NgxRuntime};
- * owns only the DLSSG feature handle. This turn provides availability detection and the feature
- * create/destroy lifecycle — the per-frame {@code evaluate} + the multi-present loop that consumes it land
- * with the present-path refactor. Gated by {@code caustica.rt.fg} (default off) and hardware/driver support.
+ * owns only the DLSSG feature handle. Gated by {@code caustica.rt.fg} (default off) and
+ * hardware/driver support. Supports DLSS-MFG up to 4x (three generated frames per rendered frame)
+ * bounded by the driver's {@code DLSSG.MultiFrameCountMax} capability.
  */
 public final class RtDlssFg {
     public static final RtDlssFg INSTANCE = new RtDlssFg();
 
+    /** Driver-reported maximum generated-frame count supported by DLSS-MFG (3 = 4x). */
+    public static final int MAX_MULTI_FRAME_COUNT = 3;
+
     public static boolean enabled() {
         return CausticaConfig.Rt.Fg.ENABLED.value();
+    }
+
+    /**
+     * Clamp the configured generated-frame count (1 = 2x, 2 = 3x, 3 = 4x) to what the driver/driver DLL
+     * supports. Unknown (0/unset/negative) max falls back to single-frame 2x; values above the 4x limit
+     * are clamped to 3 generated frames.
+     */
+    public static int clampMultiFrameCount(int requested, int driverMax) {
+        int max = supportedMultiFrameCountFor(driverMax);
+        return Math.clamp(requested, 1, max);
+    }
+
+    /** Maximum multiplier (2x..4x) for a driver-reported max generated-frame count. */
+    public static int maxMultiplierFor(int driverMax) {
+        return supportedMultiFrameCountFor(driverMax) + 1;
+    }
+
+    private static int supportedMultiFrameCountFor(int driverMax) {
+        return driverMax > 0 ? Math.min(driverMax, MAX_MULTI_FRAME_COUNT) : 1;
     }
 
     private NgxLibrary lib;
@@ -43,6 +65,7 @@ public final class RtDlssFg {
     private int featureRenderWidth = -1;
     private int featureRenderHeight = -1;
     private int featureBackbufferFormat = Integer.MIN_VALUE;
+    private int featureMultiFrameCount = -1;
 
     private RtDlssFg() {
     }
@@ -51,37 +74,57 @@ public final class RtDlssFg {
         return available;
     }
 
-    /** Driver-reported maximum multi-frame-generation count (1 = 2x only); 0 until probed. */
+    /** Driver-reported maximum multi-frame-generation count (3 = 4x); 0 until probed/unknown. */
     public int multiFrameCountMax() {
         return multiFrameCountMax;
     }
 
-    /** Requested generated-frame count clamped to the driver maximum (>=1 once available). */
+    /** Requested generated-frame count from config (1 = 2x, 2 = 3x, 3 = 4x). */
+    public int requestedMultiFrameCount() {
+        return CausticaConfig.Rt.Fg.MULTI_FRAME_COUNT.value();
+    }
+
+    /** Effective generated-frame count supported by this driver (1 = 2x minimum). */
+    public int maxSupportedMultiFrameCount() {
+        return available ? supportedMultiFrameCountFor(multiFrameCountMax) : 1;
+    }
+
+    /** Maximum UI multiplier (2x..4x) supported by this driver. */
+    public int maxMultiplier() {
+        return maxSupportedMultiFrameCount() + 1;
+    }
+
+    /** Requested generated-frame count clamped to the driver maximum (>=1). */
     public int effectiveMultiFrameCount() {
-        int requested = CausticaConfig.Rt.Fg.MULTI_FRAME_COUNT.value();
-        return multiFrameCountMax > 0 ? Math.clamp(requested, 1, multiFrameCountMax) : requested;
+        if (!available) {
+            return 1;
+        }
+        return clampMultiFrameCount(requestedMultiFrameCount(), multiFrameCountMax);
     }
 
     public boolean isReady() {
         return initialized && !failed && !isNull(feature);
     }
 
-    /** Whether a live feature already matches these dimensions/format (no recreate needed). */
-    public boolean featureReadyFor(int width, int height, int renderWidth, int renderHeight, int backbufferFormat) {
+    /** Whether a live feature already matches these dimensions/format/multi-frame configuration. */
+    public boolean featureReadyFor(int width, int height, int renderWidth, int renderHeight,
+            int backbufferFormat, int multiFrameCount) {
         return isReady() && featureWidth == width && featureHeight == height
                 && featureRenderWidth == renderWidth && featureRenderHeight == renderHeight
-                && featureBackbufferFormat == backbufferFormat;
+                && featureBackbufferFormat == backbufferFormat
+                && featureMultiFrameCount == clampMultiFrameCount(multiFrameCount, multiFrameCountMax);
     }
 
     /**
      * Probe DLSSG availability once (after NGX is up) and log the result + MFG cap. Safe to call every tick
-     * when FG is enabled; no-op after the first successful probe. Needs no command buffer (capability query).
+     * (or while building UI options); no-op after the first successful probe. Needs no command buffer.
      */
     public void probeAvailabilityOnce() {
         if (probed || failed) {
             return;
         }
-        if (!(((GpuDeviceAccessor) RenderSystem.getDevice()).caustica$getBackend() instanceof VulkanDevice device)) {
+        VulkanDevice device = currentVulkanDevice();
+        if (device == null) {
             return;
         }
         NgxLibrary l = NgxRuntime.INSTANCE.acquire(device);
@@ -97,18 +140,36 @@ public final class RtDlssFg {
         }
         available = l.dlssgAvailable();
         multiFrameCountMax = l.dlssgMultiFrameCountMax();
-        CausticaMod.LOGGER.info("DLSS Frame Generation available: {} (multi-frame max {})", available, multiFrameCountMax);
+        int requested = requestedMultiFrameCount();
+        int effective = effectiveMultiFrameCount();
+        if (available && multiFrameCountMax <= 0) {
+            CausticaMod.LOGGER.warn(
+                    "DLSS-FG: driver reported unknown multi-frame max (0); falling back to 2x "
+                            + "(configured {} ({}x), using {} ({}x))",
+                    requested, requested + 1, effective, effective + 1);
+        } else if (available && requested > maxSupportedMultiFrameCount()) {
+            CausticaMod.LOGGER.warn(
+                    "DLSS-FG: configured multi-frame count {} ({}x) exceeds driver max {} ({}x); using {} ({}x)",
+                    requested, requested + 1, multiFrameCountMax, maxMultiplier(), effective, effective + 1);
+        }
+        CausticaMod.LOGGER.info(
+                "DLSS Frame Generation available: {} (driver multi-frame max {} -> max {}x; requested {} -> effective {} ({}x))",
+                available, multiFrameCountMax, maxMultiplier(), requested, effective, effective + 1);
     }
 
     /**
-     * Ensure a DLSSG feature exists for the given backbuffer/render size + native backbuffer format, creating
-     * it into the supplied recording command buffer. Returns false (and disables itself) on failure.
+     * Ensure a DLSSG feature exists for the given backbuffer/render size + native backbuffer format,
+     * creating it into the supplied recording command buffer. Recreates the feature when any create-time
+     * setting (including multi-frame count) changes so hot config updates reset cleanly. Returns false
+     * (and disables itself) on failure.
      */
-    public boolean ensureFeature(long cmd, int width, int height, int renderWidth, int renderHeight, int backbufferFormat) {
+    public boolean ensureFeature(long cmd, int width, int height, int renderWidth, int renderHeight,
+            int backbufferFormat, int multiFrameCount) {
         if (!enabled() || failed) {
             return false;
         }
-        if (!(((GpuDeviceAccessor) RenderSystem.getDevice()).caustica$getBackend() instanceof VulkanDevice device)) {
+        VulkanDevice device = currentVulkanDevice();
+        if (device == null) {
             return false;
         }
         try {
@@ -124,9 +185,8 @@ public final class RtDlssFg {
             if (!available) {
                 throw new IllegalStateException("DLSS Frame Generation is not available on this system");
             }
-            if (featureWidth != width || featureHeight != height
-                    || featureRenderWidth != renderWidth || featureRenderHeight != renderHeight
-                    || featureBackbufferFormat != backbufferFormat || isNull(feature)) {
+            int clampedCount = clampMultiFrameCount(multiFrameCount, multiFrameCountMax);
+            if (!featureReadyFor(width, height, renderWidth, renderHeight, backbufferFormat, clampedCount)) {
                 releaseFeature(device);
                 feature = lib.createDlssg(cmd, width, height, renderWidth, renderHeight, backbufferFormat);
                 if (isNull(feature)) {
@@ -138,9 +198,12 @@ public final class RtDlssFg {
                 featureRenderWidth = renderWidth;
                 featureRenderHeight = renderHeight;
                 featureBackbufferFormat = backbufferFormat;
+                featureMultiFrameCount = clampedCount;
                 initialized = true;
-                CausticaMod.LOGGER.info("DLSS-FG feature created: {}x{} (render {}x{}, backbuffer format {})",
-                        width, height, renderWidth, renderHeight, backbufferFormat);
+                CausticaMod.LOGGER.info(
+                        "DLSS-FG feature created: {}x{} (render {}x{}, format {}, multiFrameCount {} ({}x), driver max {})",
+                        width, height, renderWidth, renderHeight, backbufferFormat,
+                        clampedCount, clampedCount + 1, multiFrameCountMax);
             }
             return true;
         } catch (Throwable t) {
@@ -153,11 +216,10 @@ public final class RtDlssFg {
     /**
      * Record one DLSSG evaluation: generate interpolated frame {@code multiFrameIndex} of
      * {@code multiFrameCount} from the final {@code backbuffer} + HW {@code depth} + {@code mvec} into
-     * {@code outputInterp}. {@code hudless} (the main scene before the combined UI overlay) and {@code ui}
-     * (premultiplied combined overlay: RT world overlays, hand/screen effects and GUI) help the driver avoid
-     * ghosting/smearing screen-fixed content in the generated frame; both are optional — pass 0 handles
-     * (view/image/format) to skip, same as {@code outputReal}. Matrices are jitter-free (NGX left-multiply
-     * layout); pass {@code null} to leave one out. Returns false on failure.
+     * {@code outputInterp}. {@code hudless} and {@code ui} are optional (pass 0 handles to skip), same as
+     * {@code outputReal}. Matrices are jitter-free (NGX left-multiply layout); pass {@code null} to leave
+     * one out. Camera vectors are world-space unit vectors and cameraFOV is radians.
+     * Returns false on failure.
      */
     public boolean evaluate(long cmd,
             long backbufferView, long backbufferImage, int backbufferFormat,
@@ -169,28 +231,55 @@ public final class RtDlssFg {
             int width, int height, int mvecDepthWidth, int mvecDepthHeight,
             int multiFrameCount, int multiFrameIndex, float mvScaleX, float mvScaleY,
             boolean depthInverted, boolean colorBuffersHDR, boolean cameraMotionIncluded, boolean reset,
-            Matrix4fc clipToPrevClip, Matrix4fc prevClipToClip) {
+            long backbufferFrameId,
+            Matrix4fc cameraViewToClip, Matrix4fc clipToCameraView,
+            Matrix4fc clipToPrevClip, Matrix4fc prevClipToClip,
+            float cameraPosX, float cameraPosY, float cameraPosZ,
+            float cameraUpX, float cameraUpY, float cameraUpZ,
+            float cameraRightX, float cameraRightY, float cameraRightZ,
+            float cameraFwdX, float cameraFwdY, float cameraFwdZ,
+            float cameraNear, float cameraFar, float cameraFovRadians, float cameraAspectRatio) {
         if (!isReady()) {
             return false;
         }
         try (Arena arena = Arena.ofConfined()) {
+            MemorySegment viewToClip = matrixSegment(arena, cameraViewToClip);
+            MemorySegment clipToView = matrixSegment(arena, clipToCameraView);
             MemorySegment clipToPrev = matrixSegment(arena, clipToPrevClip);
             MemorySegment prevToClip = matrixSegment(arena, prevClipToClip);
+            MemorySegment cameraParams = arena.allocate(ValueLayout.JAVA_FLOAT, 16);
+            setFloat(cameraParams, 0, cameraPosX);
+            setFloat(cameraParams, 1, cameraPosY);
+            setFloat(cameraParams, 2, cameraPosZ);
+            setFloat(cameraParams, 3, cameraUpX);
+            setFloat(cameraParams, 4, cameraUpY);
+            setFloat(cameraParams, 5, cameraUpZ);
+            setFloat(cameraParams, 6, cameraRightX);
+            setFloat(cameraParams, 7, cameraRightY);
+            setFloat(cameraParams, 8, cameraRightZ);
+            setFloat(cameraParams, 9, cameraFwdX);
+            setFloat(cameraParams, 10, cameraFwdY);
+            setFloat(cameraParams, 11, cameraFwdZ);
+            setFloat(cameraParams, 12, cameraNear);
+            setFloat(cameraParams, 13, cameraFar);
+            setFloat(cameraParams, 14, cameraFovRadians);
+            setFloat(cameraParams, 15, cameraAspectRatio);
             int rc = lib.evaluateDlssg(cmd, feature,
                     backbufferView, backbufferImage, backbufferFormat,
                     depthView, depthImage, depthFormat,
                     mvecView, mvecImage, mvecFormat,
-                    hudlessView, hudlessImage, hudlessFormat, // 0/0/0 = skip (no hudless capture this frame)
-                    uiView, uiImage, uiFormat, // 0/0/0 = skip (UI overlay not active this frame)
+                    hudlessView, hudlessImage, hudlessFormat,
+                    uiView, uiImage, uiFormat,
                     outputInterpView, outputInterpImage, outputInterpFormat,
                     0L, 0L, 0, // outputReal (skip; MC presents the real frame itself)
                     width, height, mvecDepthWidth, mvecDepthHeight,
                     multiFrameCount, multiFrameIndex, mvScaleX, mvScaleY,
                     depthInverted ? 1 : 0, colorBuffersHDR ? 1 : 0, cameraMotionIncluded ? 1 : 0, reset ? 1 : 0,
-                    MemorySegment.NULL, MemorySegment.NULL, clipToPrev, prevToClip);
+                    viewToClip, clipToView, clipToPrev, prevToClip, cameraParams, backbufferFrameId);
             if (NgxRuntime.ngxFailed(rc)) {
                 throw new IllegalStateException("ngxshim_evaluate_dlssg failed: 0x" + Integer.toHexString(rc)
-                        + " last=0x" + Integer.toHexString(lib.lastResult()));
+                        + " last=0x" + Integer.toHexString(lib.lastResult())
+                        + " count=" + multiFrameCount + " index=" + multiFrameIndex);
             }
             return true;
         } catch (Throwable t) {
@@ -198,6 +287,10 @@ public final class RtDlssFg {
             CausticaMod.LOGGER.error("DLSS-FG evaluate failed; frame generation disabled", t);
             return false;
         }
+    }
+
+    private static void setFloat(MemorySegment seg, long index, float value) {
+        seg.setAtIndex(ValueLayout.JAVA_FLOAT, index, value);
     }
 
     /** Format a JOML matrix into NGX left-multiply (row-major) layout, or NULL for a null matrix. */
@@ -225,12 +318,23 @@ public final class RtDlssFg {
         return seg;
     }
 
-    /** Release the FG feature. NGX itself is shut down by {@link NgxRuntime} at device teardown. */
+    /** Release the FG feature and reset all probe/failure state for a future device session. */
     public void destroy() {
-        if (((GpuDeviceAccessor) RenderSystem.getDevice()).caustica$getBackend() instanceof VulkanDevice device) {
-            releaseFeature(device);
+        VulkanDevice device = currentVulkanDevice();
+        if (lib != null && !isNull(feature)) {
+            if (device != null) {
+                releaseFeature(device);
+            } else {
+                lib.release(feature);
+            }
         }
+        feature = MemorySegment.NULL;
+        resetFeatureTracking();
         initialized = false;
+        failed = false;
+        probed = false;
+        available = false;
+        multiFrameCountMax = 0;
         lib = null;
     }
 
@@ -245,11 +349,29 @@ public final class RtDlssFg {
             lib.release(feature);
         }
         feature = MemorySegment.NULL;
+        resetFeatureTracking();
+    }
+
+    private void resetFeatureTracking() {
+        feature = MemorySegment.NULL;
         featureWidth = -1;
         featureHeight = -1;
         featureRenderWidth = -1;
         featureRenderHeight = -1;
         featureBackbufferFormat = Integer.MIN_VALUE;
+        featureMultiFrameCount = -1;
+    }
+
+    private static VulkanDevice currentVulkanDevice() {
+        try {
+            var gpu = RenderSystem.getDevice();
+            if (gpu != null && ((GpuDeviceAccessor) gpu).caustica$getBackend() instanceof VulkanDevice device) {
+                return device;
+            }
+        } catch (Throwable ignored) {
+            // Device unavailable (shutdown/tests); callers treat as not ready.
+        }
+        return null;
     }
 
     private static boolean isNull(MemorySegment segment) {

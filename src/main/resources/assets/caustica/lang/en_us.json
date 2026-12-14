@@ -239,6 +239,13 @@
 	"caustica.options.rt.dlssQuality.2": "Quality",
 	"caustica.options.rt.dlssQuality.5": "DLAA",
 
+	"caustica.options.dlss.header": "DLSS Frame Generation",
+	"caustica.options.rt.fg": "Frame Generation",
+	"caustica.options.rt.fg.tooltip": "Enable DLSS Frame Generation (NVIDIA RTX 40-series or newer required). Generated frames are presented between rendered frames; requires a supported NVIDIA driver and V-Sync/FIFO presentation for every generated frame to display.",
+	"caustica.options.rt.fgMultiplier": "Frame Generation Multiplier",
+	"caustica.options.rt.fgMultiplier.tooltip": "Generated frames per rendered frame: 2x, 3x, or 4x (DLSS Multi Frame Generation). Available choices are limited by the driver's reported maximum multi-frame count.",
+	"caustica.options.rt.fgMultiplier.value": "%sx",
+
 	"caustica.options.rt.debugView": "Debug View",
 	"caustica.options.rt.debugView.tooltip": "Inspect ray-tracing buffers and exposure diagnostics after the normal frame has rendered.",
 	"caustica.options.rt.debugView.0": "Off",

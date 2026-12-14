@@ -32,6 +32,7 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.level.material.FluidState;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
+import org.joml.Vector3f;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.KHRSynchronization2;
@@ -234,17 +235,38 @@ public final class RtComposite {
     private RtSdrPresentPipeline sdrPresentPipeline;
     private RtImage sdrPresentImage;
     // DLSS Frame Generation: per-generated-frame interpolated output images (backbuffer size/format), and
-    // the jitter-free reprojection matrices derived from the MV view-projections each frame. In HDR mode
-    // these hold DLSSG's raw PQ-encoded output, which is blitted straight to the (PQ) swapchain — no decode
-    // needed since the swapchain itself is PQ-native.
+    // the jitter-free camera matrices/pose snapshotted when updateMotion runs (fgInterpolate runs after
+    // composite, when mvPrevProjView has already advanced to the current frame). In HDR mode these hold
+    // DLSSG's raw PQ-encoded output, which is blitted straight to the (PQ) swapchain — no decode needed
+    // since the swapchain itself is PQ-native.
     private RtImage[] fgInterp = new RtImage[0];
     private int fgInterpW = -1;
     private int fgInterpH = -1;
     private int fgInterpFormat = Integer.MIN_VALUE;
     private boolean fgReset = true;
-    private final Matrix4f fgClipToPrev = new Matrix4f();
-    private final Matrix4f fgPrevToClip = new Matrix4f();
+    private boolean fgWasEnabled;
+    private final Matrix4f fgCurProjView = new Matrix4f();
+    private final Matrix4f fgPrevProjView = new Matrix4f();
+    private final Matrix4f fgViewToClip = new Matrix4f();
+    private final Matrix4f fgClipToCameraView = new Matrix4f();
+    private final Matrix4f fgClipToPrevClip = new Matrix4f();
+    private final Matrix4f fgPrevClipToClip = new Matrix4f();
+    private final Matrix4f fgTranslation = new Matrix4f();
     private final Matrix4f fgMatTmp = new Matrix4f();
+    private final Matrix4f fgMatTmp2 = new Matrix4f();
+    private final Matrix4f fgViewToWorld = new Matrix4f();
+    private final Vector3f fgCamPos = new Vector3f();
+    private final Vector3f fgCamUp = new Vector3f();
+    private final Vector3f fgCamRight = new Vector3f();
+    private final Vector3f fgCamFwd = new Vector3f();
+    private float fgCamDeltaX;
+    private float fgCamDeltaY;
+    private float fgCamDeltaZ;
+    private float fgCameraNear = 0.05f;
+    private float fgCameraFar = 1000.0f;
+    private float fgCameraFovRadians;
+    private float fgCameraAspect = 1.0f;
+    private long fgBackbufferFrameId;
     // Guide buffers (first-hit attributes for DLSS-RR): normal+roughness, albedo, depth, motion,
     // specular albedo, and reflection motion.
     private RtImage gNormal;
@@ -313,6 +335,10 @@ public final class RtComposite {
     private double camX;
     private double camY;
     private double camZ;
+    private float frameNear = 0.05f;
+    private float frameFar = 1000.0f;
+    private float frameFovRadians = (float) Math.toRadians(70.0);
+    private float frameAspect = 1.0f;
     private boolean frameCaptured;
     // Per-frame TLAS resources, rebuilt in place from a small ring of persistent slots (see
     // RtAccel.TlasRing — replaces the old create-and-defer-destroy-per-frame churn whose VMA slow path
@@ -500,12 +526,17 @@ public final class RtComposite {
     }
 
     /** Capture the frame's camera for the next composite. Called from GameRendererMixin. */
-    public void captureFrame(Matrix4f projection, Matrix4fc viewRotation, double cameraX, double cameraY, double cameraZ) {
+    public void captureFrame(Matrix4f projection, Matrix4fc viewRotation, double cameraX, double cameraY, double cameraZ,
+            float near, float far, float fovRadians, float aspect) {
         frameProjection.set(projection);
         frameViewRotation.set(viewRotation);
         camX = cameraX;
         camY = cameraY;
         camZ = cameraZ;
+        frameNear = near;
+        frameFar = far;
+        frameFovRadians = fovRadians;
+        frameAspect = aspect > 0.0f ? aspect : 1.0f;
         frameCaptured = true;
     }
 
@@ -545,6 +576,19 @@ public final class RtComposite {
         RtFrameStats.FRAME.beginIfInactive();
         hdrWrittenThisFrame = false;
         hdrPresentSuppressedThisFrame = false;
+        // Increments once per rendered backbuffer frame (including frames with FG off) so DLSSG's
+        // BackbufferFrameID always advances by one between evaluated frame pairs.
+        fgBackbufferFrameId++;
+        boolean fgEnabled = RtDlssFg.enabled();
+        if (fgEnabled && !fgWasEnabled) {
+            fgReset = true; // re-enabling FG has no valid temporal history
+        }
+        fgWasEnabled = fgEnabled;
+    }
+
+    /** Ask the next DLSSG evaluation to reset temporal history (e.g. after an interrupted multi-frame pair). */
+    public void requestFgReset() {
+        fgReset = true;
     }
 
     /** This frame's completion token, valid until {@link #finishGraphicsUse()} signals it. */
@@ -1044,17 +1088,53 @@ public final class RtComposite {
             mvCamDeltaX = (float) (camX - mvPrevCamX);
             mvCamDeltaY = (float) (camY - mvPrevCamY);
             mvCamDeltaZ = (float) (camZ - mvPrevCamZ);
+            fgPrevProjView.set(mvPrevProjView);
         } else {
             mvPushMatrix.set(mvCurProjView);
             mvCamDeltaX = 0f;
             mvCamDeltaY = 0f;
             mvCamDeltaZ = 0f;
+            fgPrevProjView.set(mvCurProjView);
         }
+        fgCurProjView.set(mvCurProjView);
+        fgCamDeltaX = mvCamDeltaX;
+        fgCamDeltaY = mvCamDeltaY;
+        fgCamDeltaZ = mvCamDeltaZ;
+        updateFgCameraSnapshot();
         mvPrevProjView.set(mvCurProjView);
         mvPrevCamX = camX;
         mvPrevCamY = camY;
         mvPrevCamZ = camZ;
         mvHasPrev = true;
+    }
+
+    /**
+     * Snapshot the jitter-free camera/reprojection data DLSSG needs before the motion-vector state
+     * advances. {@code cameraViewToClip}/{@code clipToCameraView} are the projection and its inverse;
+     * {@code clipToPrevClip}/{@code prevClipToClip} include the camera translation between frames via
+     * {@code T(camDelta)} in camera-relative world space, matching the depth/motion-vector convention.
+     */
+    private void updateFgCameraSnapshot() {
+        fgViewToClip.set(frameProjection);
+        fgClipToCameraView.set(frameProjection).invert();
+        fgMatTmp.set(fgCurProjView).invert();
+        fgTranslation.setTranslation(fgCamDeltaX, fgCamDeltaY, fgCamDeltaZ);
+        fgMatTmp2.set(fgPrevProjView).mul(fgTranslation);
+        fgClipToPrevClip.set(fgMatTmp2).mul(fgMatTmp);
+        fgMatTmp.set(fgPrevProjView).invert();
+        fgTranslation.setTranslation(-fgCamDeltaX, -fgCamDeltaY, -fgCamDeltaZ);
+        fgMatTmp2.set(fgCurProjView).mul(fgTranslation);
+        fgPrevClipToClip.set(fgMatTmp2).mul(fgMatTmp);
+
+        fgViewToWorld.set(frameViewRotation).invert();
+        fgCamPos.set((float) camX, (float) camY, (float) camZ);
+        fgCamRight.set(1.0f, 0.0f, 0.0f).mulDirection(fgViewToWorld).normalize();
+        fgCamUp.set(0.0f, 1.0f, 0.0f).mulDirection(fgViewToWorld).normalize();
+        fgCamFwd.set(0.0f, 0.0f, -1.0f).mulDirection(fgViewToWorld).normalize();
+        fgCameraNear = frameNear;
+        fgCameraFar = frameFar;
+        fgCameraFovRadians = frameFovRadians;
+        fgCameraAspect = frameAspect;
     }
 
     private void recordFrame(RtContext ctx, RtPipeline active, GpuTexture nativeColor) {
@@ -1715,6 +1795,18 @@ public final class RtComposite {
             fgHdrHudlessImage.destroy();
             fgHdrHudlessImage = null;
         }
+        for (RtImage img : fgInterp) {
+            if (img != null) {
+                img.destroy();
+            }
+        }
+        fgInterp = new RtImage[0];
+        fgInterpW = -1;
+        fgInterpH = -1;
+        fgInterpFormat = Integer.MIN_VALUE;
+        fgReset = true;
+        fgWasEnabled = false;
+        fgBackbufferFrameId = 0L;
         RtWorldOverlay.INSTANCE.destroy(); // overlay features/pipelines/scratch live on the same device lifetime
         if (output != null) {
             output.destroy();
@@ -1784,15 +1876,6 @@ public final class RtComposite {
             sdrPresentImage.destroy();
             sdrPresentImage = null;
         }
-        for (RtImage img : fgInterp) {
-            if (img != null) {
-                img.destroy();
-            }
-        }
-        fgInterp = new RtImage[0];
-        fgInterpW = -1;
-        fgInterpH = -1;
-        fgInterpFormat = Integer.MIN_VALUE;
         if (worldPipeline != null) {
             worldPipeline.destroy();
             worldPipeline = null;
@@ -2255,8 +2338,9 @@ public final class RtComposite {
      * never happen once RT is actively producing frames (DLSSG feature creation failing, an out-of-range
      * index, the evaluate itself failing) — the caller treats those as fatal and disables FG for the
      * session, same as any other FG present-record failure, rather than silently degrading to duplicated
-     * (non-interpolated) frames forever with no visible sign anything is wrong. Rotation-only matrices;
-     * camera translation is carried by the mvecs (cameraMotionIncluded).
+     * (non-interpolated) frames forever with no visible sign anything is wrong. Matrices and camera pose
+     * are jitter-free; clipToPrevClip/prevClipToClip include the per-frame camera translation via
+     * T(camDelta) in camera-relative world space.
      *
      * <p>{@code hdrBackbuffer} selects the HDR path. Per the DLSS-FG programming guide's HDR section, scRGB is
      * explicitly unsupported as a DLSS-FG input ("not suitable as inputs to DLSS-FG" — it wants a
@@ -2282,16 +2366,10 @@ public final class RtComposite {
         }
         final int fmt = hdrBackbuffer ? VK10.VK_FORMAT_R16G16B16A16_SFLOAT : VK10.VK_FORMAT_R8G8B8A8_UNORM;
         if (index == 1) {
-            if (!ensureFgFeature(ctx, swapW, swapH, renderW, renderH, fmt)) {
+            if (!ensureFgFeature(ctx, swapW, swapH, renderW, renderH, fmt, count)) {
                 throw new IllegalStateException("DLSSG feature not ready (ensureFgFeature failed)");
             }
             ensureFgInterp(ctx, count, swapW, swapH, fmt);
-            // clipToPrevClip = prevVP * inverse(curVP); prevClipToClip = curVP * inverse(prevVP). Both from
-            // the (rotation-only, camera-relative) MV view-projections, so jitter-free.
-            fgMatTmp.set(mvCurProjView).invert();
-            fgClipToPrev.set(mvPrevProjView).mul(fgMatTmp);
-            fgMatTmp.set(mvPrevProjView).invert();
-            fgPrevToClip.set(mvCurProjView).mul(fgMatTmp);
         }
         if (index < 1 || index > fgInterp.length || fgInterp[index - 1] == null) {
             throw new IllegalStateException(
@@ -2321,7 +2399,13 @@ public final class RtComposite {
                 swapW, swapH, renderW, renderH, count, index, 1.0f, 1.0f,
                 true /* depthInverted (reversed-Z) */, hdrBackbuffer /* colorBuffersHDR */,
                 true /* cameraMotionIncluded (in mvecs) */, fgReset,
-                fgClipToPrev, fgPrevToClip);
+                fgBackbufferFrameId /* backbufferFrameId: one value per rendered frame */,
+                fgViewToClip, fgClipToCameraView, fgClipToPrevClip, fgPrevClipToClip,
+                fgCamPos.x, fgCamPos.y, fgCamPos.z,
+                fgCamUp.x, fgCamUp.y, fgCamUp.z,
+                fgCamRight.x, fgCamRight.y, fgCamRight.z,
+                fgCamFwd.x, fgCamFwd.y, fgCamFwd.z,
+                fgCameraNear, fgCameraFar, fgCameraFovRadians, fgCameraAspect);
         if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
             throw new IllegalStateException("vkEndCommandBuffer(fg interpolate) failed");
         }
@@ -2333,14 +2417,14 @@ public final class RtComposite {
         return out;
     }
 
-    private boolean ensureFgFeature(RtContext ctx, int w, int h, int rw, int rh, int fmt) {
-        if (RtDlssFg.INSTANCE.featureReadyFor(w, h, rw, rh, fmt)) {
+    private boolean ensureFgFeature(RtContext ctx, int w, int h, int rw, int rh, int fmt, int multiFrameCount) {
+        if (RtDlssFg.INSTANCE.featureReadyFor(w, h, rw, rh, fmt, multiFrameCount)) {
             return true;
         }
         // Create the feature in its own submit + wait (not folded into MC's frame submit).
-        ctx.submitSync(c -> RtDlssFg.INSTANCE.ensureFeature(c.address(), w, h, rw, rh, fmt));
+        ctx.submitSync(c -> RtDlssFg.INSTANCE.ensureFeature(c.address(), w, h, rw, rh, fmt, multiFrameCount));
         fgReset = true; // fresh feature has no temporal history
-        return RtDlssFg.INSTANCE.featureReadyFor(w, h, rw, rh, fmt);
+        return RtDlssFg.INSTANCE.featureReadyFor(w, h, rw, rh, fmt, multiFrameCount);
     }
 
     private void ensureFgInterp(RtContext ctx, int count, int w, int h, int fmt) {

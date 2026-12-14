@@ -2,6 +2,7 @@ package dev.comfyfluffy.caustica.client;
 
 import dev.comfyfluffy.caustica.CausticaConfig;
 import dev.comfyfluffy.caustica.rt.RtComposite;
+import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
 import net.minecraft.client.Minecraft;
@@ -30,8 +31,17 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
+        String fgStatus;
+        if (CausticaConfig.Rt.Fg.ENABLED.get()) {
+            RtDlssFg.INSTANCE.probeAvailabilityOnce();
+            fgStatus = RtDlssFg.INSTANCE.isAvailable()
+                    ? (RtDlssFg.INSTANCE.effectiveMultiFrameCount() + 1) + "x"
+                    : "unavailable";
+        } else {
+            fgStatus = "off";
+        }
         displayer.addLine(String.format(java.util.Locale.ROOT,
-                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f] fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f]",
+                "Caustica RT: %d fps | %dx%d | weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f] fog=%s[q=%d occ=%.0f%%] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f] fg=%s",
                 minecraft.getFps(),
                 minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight(),
                 CausticaConfig.Rt.Weather.MODE.get(),
@@ -50,7 +60,8 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 CausticaConfig.Rt.Weather.GODRAY_STRENGTH.get(),
                 CausticaConfig.Rt.Sky.SUN_SIZE.get(),
                 CausticaConfig.Rt.Sky.SUN_QUALITY.get(),
-                CausticaConfig.Rt.Sky.SUN_CORONA.get()));
+                CausticaConfig.Rt.Sky.SUN_CORONA.get(),
+                fgStatus));
         RtExposure exposure = composite.exposure();
         if (exposure.ready()) {
             String line = exposure.debugSummaryLine();

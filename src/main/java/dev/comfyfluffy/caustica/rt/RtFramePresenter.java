@@ -28,7 +28,7 @@ import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 
 /**
- * DLSS Frame Generation present engine (slice 2). Shows more than one image per rendered frame: the
+ * DLSS Frame Generation present engine. Shows more than one image per rendered frame: the
  * generated frame(s), then the real frame.
  *
  * <p>It hooks Minecraft's frame tail (Minecraft.java: {@code blitFromTexture} → {@code encoder.submit()} →
@@ -51,13 +51,21 @@ import java.nio.LongBuffer;
 public final class RtFramePresenter {
     public static final RtFramePresenter INSTANCE = new RtFramePresenter();
 
-    private static final long ACQUIRE_TIMEOUT_NS = 5_000_000_000L;
+    /**
+     * Swapchain capacity requested from {@code VulkanGpuSurface.configure}: one image for Minecraft's
+     * real frame + up to three DLSS-MFG generated frames (4x) + one slack image so acquiring the extra
+     * frames never drains the swapchain and stalls inside {@code vkAcquireNextImageKHR}.
+     */
+    public static final int REQUIRED_SWAPCHAIN_MIN_IMAGE_COUNT = 1 + RtDlssFg.MAX_MULTI_FRAME_COUNT + 1;
+
+    private static final long ACQUIRE_TIMEOUT_NS = 1_000_000_000L;
 
     private static final long LOG_INTERVAL_NS = 1_000_000_000L;
 
     private long[] acquireSemaphores = new long[0];
     private int acquireCursor;
     private boolean failed;
+    private boolean loggedCapacityClamp;
 
     // Frames acquired + recorded this frame, awaiting present at present() HEAD (after MC's submit flush).
     private int[] pendingImageIndex = new int[0];
@@ -101,17 +109,33 @@ public final class RtFramePresenter {
             return;
         }
         try {
-            ensureCapacity(device, swapchainImages.size() + 1, generatedCount);
-            for (int i = 0; i < generatedCount; i++) {
+            // Never acquire more images than the swapchain can hand out while Minecraft holds the real
+            // image; a short swapchain would otherwise stall until the acquire timeout.
+            int capacityLimitedCount = Math.min(generatedCount, Math.max(0, swapchainImages.size() - 1));
+            if (capacityLimitedCount < generatedCount && !loggedCapacityClamp) {
+                loggedCapacityClamp = true;
+                CausticaMod.LOGGER.warn(
+                        "DLSS-FG: swapchain has {} images, limiting generated frames from {} to {} this frame "
+                                + "(recreate the swapchain for full {}x)",
+                        swapchainImages.size(), generatedCount, capacityLimitedCount,
+                        RtDlssFg.INSTANCE.maxMultiplier());
+            }
+            if (capacityLimitedCount <= 0) {
+                return;
+            }
+            ensureCapacity(device, swapchainImages.size() + 1, capacityLimitedCount);
+            for (int i = 0; i < capacityLimitedCount; i++) {
                 // null = no captured RT frame this tick (menu/loading/transition — routine, not a bug): fall
                 // back to duplicating the real frame for just this one frame. A genuine FG failure instead
                 // throws, caught below, which disables FG for the session.
                 RtImage interp = RtComposite.INSTANCE.fgInterpolate(enc, backbufferView, srcImage,
-                        swapW, swapH, i + 1, generatedCount, hdrBackbuffer);
+                        swapW, swapH, i + 1, capacityLimitedCount, hdrBackbuffer);
                 if (interp != null) {
                     interpOkInWindow++;
                 } else {
                     interpFallbackInWindow++;
+                    // No DLSSG evaluation happened this frame; reset temporal history before the next eval.
+                    RtComposite.INSTANCE.requestFgReset();
                 }
                 long blitSrc = interp != null ? interp.image : srcImage;
                 int copyW = Math.min(swapW, interp != null ? interp.width : srcW);
@@ -125,6 +149,11 @@ public final class RtFramePresenter {
                     IntBuffer pIndex = stack.callocInt(1);
                     int r = KHRSwapchain.vkAcquireNextImageKHR(device.vkDevice(), swapchain, ACQUIRE_TIMEOUT_NS, acquireSem, 0L, pIndex);
                     if (r != VK10.VK_SUCCESS && r != 1000001003 /* SUBOPTIMAL */) {
+                        // Interrupted or skipped a multi-frame sequence; force a reset on the next evaluation pair.
+                        RtComposite.INSTANCE.requestFgReset();
+                        CausticaMod.LOGGER.warn(
+                                "DLSS-FG: extra-image acquire failed for frame {}: result={} (presenting {} recorded frame(s))",
+                                i + 1, r, pendingCount);
                         return; // out-of-date/timeout: present what we have, let MC recover
                     }
                     imageIndex = pIndex.get(0);
@@ -149,8 +178,12 @@ public final class RtFramePresenter {
      * {@code submit()} has flushed — so the present semaphores are signaled — and before MC presents the real
      * frame, giving generated-then-real order).
      */
-    public void flushPendingPresents(long swapchain, VkQueue presentQueue) {
+    public void flushPendingPresents(VulkanDevice device, long swapchain, VkQueue presentQueue) {
         int presentedThisFrame = 0;
+        if (swapchain == 0L) {
+            pendingCount = 0;
+            return;
+        }
         if (!failed && pendingCount != 0) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 for (int i = 0; i < pendingCount; i++) {
@@ -159,7 +192,7 @@ public final class RtFramePresenter {
                     present.swapchainCount(1);
                     present.pSwapchains(stack.longs(swapchain));
                     present.pImageIndices(stack.ints(pendingImageIndex[i]));
-                    KHRSwapchain.vkQueuePresentKHR(presentQueue, present);
+                    RtReflex.INSTANCE.presentWithMarkers(presentQueue, device.vkDevice(), swapchain, present, false);
                     presentedThisFrame++;
                 }
             } catch (Throwable t) {
@@ -175,10 +208,10 @@ public final class RtFramePresenter {
     }
 
     /**
-     * Debug diagnostic (2026-07-01): tracks real vs generated {@code vkQueuePresentKHR} calls per second,
-     * separate from MC's own fps counter — that counter only reflects simulated/rendered frames
-     * (blitFromTexture calls), so it would NOT show an increase from FG's extra presents even if the display
-     * is genuinely receiving more frames. Logged only when {@code caustica.rt.fg} is enabled.
+     * Tracks real vs generated {@code vkQueuePresentKHR} calls per second, separate from MC's own fps
+     * counter — that counter only reflects simulated/rendered frames (blitFromTexture calls), so it would
+     * not show an increase from FG's extra presents even if the display is genuinely receiving more frames.
+     * Logged only when {@code caustica.rt.fg} is enabled.
      */
     private void logPresentRate(int generatedThisFrame) {
         realFramesInWindow++;
@@ -196,11 +229,13 @@ public final class RtFramePresenter {
         double realFps = realFramesInWindow / seconds;
         double totalFps = (realFramesInWindow + generatedFramesInWindow) / seconds;
         CausticaMod.LOGGER.info(
-                "[FG present-rate] real={} gen={} realFps={} totalPresentFps={} configuredMultiFrameCount={} "
-                        + "interpOk={} interpFallbackDuplicate={}",
+                "[FG present-rate] real={} gen={} realFps={} totalPresentFps={} multiFrameCount={} "
+                        + "(requested {}, driverMax {}) interpOk={} interpFallbackDuplicate={}",
                 realFramesInWindow, generatedFramesInWindow,
                 String.format("%.1f", realFps), String.format("%.1f", totalFps),
-                RtDlssFg.INSTANCE.effectiveMultiFrameCount(), interpOkInWindow, interpFallbackInWindow);
+                RtDlssFg.INSTANCE.effectiveMultiFrameCount(),
+                RtDlssFg.INSTANCE.requestedMultiFrameCount(), RtDlssFg.INSTANCE.multiFrameCountMax(),
+                interpOkInWindow, interpFallbackInWindow);
         logWindowStartNs = now;
         realFramesInWindow = 0;
         generatedFramesInWindow = 0;
@@ -265,7 +300,7 @@ public final class RtFramePresenter {
         if (acquireSemaphores.length >= semaphoreCount) {
             return;
         }
-        destroy(device);
+        destroySemaphores(device);
         acquireSemaphores = new long[semaphoreCount];
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSemaphoreCreateInfo sci = VkSemaphoreCreateInfo.calloc(stack).sType$Default();
@@ -280,8 +315,7 @@ public final class RtFramePresenter {
         acquireCursor = 0;
     }
 
-    /** Destroy the acquire-semaphore pool (device teardown). */
-    public void destroy(VulkanDevice device) {
+    private void destroySemaphores(VulkanDevice device) {
         for (long sem : acquireSemaphores) {
             if (sem != 0L) {
                 VK10.vkDestroySemaphore(device.vkDevice(), sem, null);
@@ -289,6 +323,18 @@ public final class RtFramePresenter {
         }
         acquireSemaphores = new long[0];
         acquireCursor = 0;
+    }
+
+    /** Destroy acquire semaphores and reset per-session present state (device teardown). */
+    public void destroy(VulkanDevice device) {
+        destroySemaphores(device);
         pendingCount = 0;
+        failed = false;
+        loggedCapacityClamp = false;
+        logWindowStartNs = 0L;
+        realFramesInWindow = 0;
+        generatedFramesInWindow = 0;
+        interpOkInWindow = 0;
+        interpFallbackInWindow = 0;
     }
 }

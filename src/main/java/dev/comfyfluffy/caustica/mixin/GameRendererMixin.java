@@ -11,6 +11,7 @@ import dev.comfyfluffy.caustica.rt.RtComposite;
 import dev.comfyfluffy.caustica.rt.RtReflex;
 import dev.comfyfluffy.caustica.rt.RtUiOverlay;
 import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
+import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.SubmitNodeStorage;
@@ -139,8 +140,16 @@ public abstract class GameRendererMixin {
 		}
 
 		var cameraState = this.gameRenderState().levelRenderState.cameraRenderState;
+		float aspect = cameraState.projectionMatrix.m00() != 0.0f
+				? Math.abs(cameraState.projectionMatrix.m11() / cameraState.projectionMatrix.m00())
+				: 1.0f;
+		if (!Float.isFinite(aspect) || aspect <= 0.0f) {
+			aspect = 1.0f;
+		}
 		RtComposite.INSTANCE.captureFrame(projection, cameraState.viewRotationMatrix,
-				cameraState.pos.x, cameraState.pos.y, cameraState.pos.z);
+				cameraState.pos.x, cameraState.pos.y, cameraState.pos.z,
+				Camera.PROJECTION_Z_NEAR, cameraState.depthFar,
+				(float) Math.toRadians(this.mainCamera().getFov()), aspect);
 		VanillaRenderController.INSTANCE.markProjectionCaptured();
 		return projection;
 	}
@@ -186,4 +195,7 @@ public abstract class GameRendererMixin {
 
 	@Shadow
 	public abstract net.minecraft.client.renderer.state.GameRenderState gameRenderState();
+
+	@Shadow
+	public abstract Camera mainCamera();
 }

@@ -13,6 +13,7 @@ import dev.comfyfluffy.caustica.rt.RtDeviceBringup;
 import dev.comfyfluffy.caustica.rt.RtFramePresenter;
 import dev.comfyfluffy.caustica.rt.RtHdr;
 import dev.comfyfluffy.caustica.rt.RtReflex;
+import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
 import it.unimi.dsi.fastutil.longs.LongList;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.KHRSurface;
@@ -20,7 +21,6 @@ import org.lwjgl.vulkan.KHRSwapchain;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkAllocationCallbacks;
 import org.lwjgl.vulkan.VkDevice;
-import org.lwjgl.vulkan.VkPresentIdKHR;
 import org.lwjgl.vulkan.VkPresentInfoKHR;
 import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkSurfaceFormatKHR;
@@ -248,6 +248,52 @@ public abstract class VulkanGpuSurfaceMixin {
 	}
 
 	/**
+	 * Request enough swapchain images for DLSS-MFG 4x: one image held by Minecraft's real frame plus up
+	 * to three generated frames plus one slack image, so the generated-frame acquires never exhaust the
+	 * swapchain and stall on {@code vkAcquireNextImageKHR}. Clamped to the surface's minImageCount/
+	 * maxImageCount range.
+	 */
+	@ModifyArg(method = "configure",
+			at = @At(value = "INVOKE",
+				target = "Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;minImageCount(I)Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;"),
+			index = 0)
+	private int caustica$requestFgSwapchainImageCount(int original) {
+		int desired = Math.max(original, RtFramePresenter.REQUIRED_SWAPCHAIN_MIN_IMAGE_COUNT);
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR caps = org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR.calloc(stack);
+			int result = KHRSurface.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+					this.device.vkDevice().getPhysicalDevice(), this.surface, caps);
+			if (result == VK10.VK_SUCCESS) {
+				desired = Math.max(desired, caps.minImageCount());
+				int max = caps.maxImageCount();
+				if (max > 0) {
+					desired = Math.min(desired, max);
+				}
+			}
+		} catch (Throwable t) {
+			CausticaMod.LOGGER.warn("DLSS-FG: failed to query surface image-count limits; using minImageCount={}",
+					desired, t);
+		}
+		return desired;
+	}
+
+	/**
+	 * Frame generation presents several generated images back-to-back for one rendered frame. Only FIFO
+	 * gives every queued present its own vblank; MAILBOX/IMMEDIATE would silently replace pending
+	 * generated images before scanout, so force FIFO while frame generation is enabled.
+	 */
+	@ModifyArg(method = "configure",
+			at = @At(value = "INVOKE",
+					target = "Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;presentMode(I)Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;"),
+			index = 0)
+	private int caustica$forceFifoForFrameGeneration(int presentMode) {
+		if (RtDlssFg.enabled() && presentMode != 2) {
+			return 2; // VK_PRESENT_MODE_FIFO_KHR
+		}
+		return presentMode;
+	}
+
+	/**
 	 * Reapply the Reflex sleep-mode config for the configured swapchain. The configuration
 	 * is scoped to a specific swapchain object, so it must be re-called whenever {@code configure()} builds a
 	 * new one (e.g. resize) — {@link RtReflex#applySleepMode} is idempotent (no-op if unchanged), so calling
@@ -264,51 +310,23 @@ public abstract class VulkanGpuSurfaceMixin {
 		// display ever shows it — even though our vkQueuePresentKHR call itself reports success. FIFO is the
 		// only mode that guarantees every queued present gets its own vblank. Log once per (re)configure so
 		// this is checkable without guessing at the in-game V-Sync setting.
-		if (dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg.enabled()) {
-			CausticaMod.LOGGER.info("DLSS-FG: swapchain present mode = {} (FIFO required for generated frames "
-					+ "to actually display; MAILBOX/IMMEDIATE will silently drop them — enable V-Sync if not FIFO)",
+		if (RtDlssFg.enabled()) {
+			CausticaMod.LOGGER.info("DLSS-FG: swapchain present mode = FIFO (configured {}; FIFO enforced so every generated frame gets its own vblank)",
 					config.presentMode());
 		}
 	}
 
 	/**
-	 * Emit PRESENT_START/END markers around the real frame's present and, when
-	 * {@code VK_KHR_present_id} is enabled) chaining a {@code VkPresentIdKHR} onto it so the marker's
-	 * {@code presentID} correlates with this exact present call. The FG-generated extra presents
-	 * ({@link RtFramePresenter}) are deliberately NOT marked/present-id'd — Reflex paces/measures the real
-	 * frame only. No-op passthrough unless Reflex has successfully applied sleep mode for this swapchain.
+	 * Emit RENDERSUBMIT_END/PRESENT markers around the real frame's present and chain a
+	 * {@code VkPresentIdKHR} when available; generated-frame presents ({@link RtFramePresenter}) use the
+	 * same helper so all presentIDs stay strictly increasing. No-op passthrough unless Reflex has applied
+	 * sleep mode for this swapchain.
 	 */
 	@Redirect(method = "present",
 			at = @At(value = "INVOKE",
 					target = "Lorg/lwjgl/vulkan/KHRSwapchain;vkQueuePresentKHR(Lorg/lwjgl/vulkan/VkQueue;Lorg/lwjgl/vulkan/VkPresentInfoKHR;)I"))
 	private int caustica$presentWithReflex(VkQueue queue, VkPresentInfoKHR presentInfo) {
-		boolean reflexActive = RtReflex.enabled() && this.swapchain == RtReflex.INSTANCE.appliedSwapchain();
-		if (!reflexActive) {
-			return KHRSwapchain.vkQueuePresentKHR(queue, presentInfo);
-		}
-		VkDevice vkDevice = this.device.vkDevice();
-		// Own counter (not currentSimFrameId()): Minecraft can present outside the normal tick loop (e.g.
-		// Minecraft.setScreenAndShow's synchronous redraw when opening a world), so presentID must advance on
-		// every actual vkQueuePresentKHR call, not just once per sleep()/runTick — otherwise a stale, already-
-		// used id gets resent and VUID-VkPresentIdKHR-presentIds-04999 fires.
-		long presentId = RtReflex.INSTANCE.advancePresentId();
-		RtReflex.INSTANCE.marker(vkDevice, this.swapchain, RtReflex.MARKER_RENDERSUBMIT_END, presentId);
-		RtReflex.INSTANCE.marker(vkDevice, this.swapchain, RtReflex.MARKER_PRESENT_START, presentId);
-		int result;
-		if (RtDeviceBringup.presentIdEnabled()) {
-			try (MemoryStack stack = MemoryStack.stackPush()) {
-				VkPresentIdKHR vkPresentId = VkPresentIdKHR.calloc(stack).sType$Default()
-						.pNext(presentInfo.pNext())
-						.swapchainCount(1)
-						.pPresentIds(stack.longs(presentId));
-				presentInfo.pNext(vkPresentId.address());
-				result = KHRSwapchain.vkQueuePresentKHR(queue, presentInfo);
-			}
-		} else {
-			result = KHRSwapchain.vkQueuePresentKHR(queue, presentInfo);
-		}
-		RtReflex.INSTANCE.marker(vkDevice, this.swapchain, RtReflex.MARKER_PRESENT_END, presentId);
-		return result;
+		return RtReflex.INSTANCE.presentWithMarkers(queue, this.device.vkDevice(), this.swapchain, presentInfo, true);
 	}
 
 	/**
@@ -375,11 +393,11 @@ public abstract class VulkanGpuSurfaceMixin {
 	}
 
 	/**
-	 * DLSS Frame Generation (slice 2): after Minecraft blits the real frame into its acquired swapchain image
-	 * (but before {@code present()} shows it), present the generated frame(s) into additional swapchain images
-	 * via {@link RtFramePresenter}, so the display order is generated-then-real. Runs only on the normal
-	 * present path — the HDR/PQ present hooks cancel {@code blitFromTexture} at HEAD, so this TAIL is
-	 * skipped there (HDR+FG deferred). Iteration 1 duplicates the final frame (no DLSSG eval yet).
+	 * DLSS Frame Generation on the SDR present path: after Minecraft blits the real frame into its acquired
+	 * swapchain image (but before {@code present()} shows it), acquire additional swapchain images and record
+	 * the generated frame(s) into them via {@link RtFramePresenter}, so the display order is
+	 * generated-then-real. The HDR/PQ present hook cancels {@code blitFromTexture} at HEAD and calls its own
+	 * generated-frame hook instead.
 	 */
 	@Inject(method = "blitFromTexture", at = @At("TAIL"))
 	private void caustica$presentGeneratedFrames(CommandEncoderBackend commandEncoder, GpuTextureView textureView, CallbackInfo ci) {
@@ -426,6 +444,6 @@ public abstract class VulkanGpuSurfaceMixin {
 	// presents the real frame, giving display order generated-then-real.
 	@Inject(method = "present", at = @At("HEAD"))
 	private void caustica$flushGeneratedPresents(CallbackInfo ci) {
-		RtFramePresenter.INSTANCE.flushPendingPresents(this.swapchain, this.presentQueue);
+		RtFramePresenter.INSTANCE.flushPendingPresents(this.device, this.swapchain, this.presentQueue);
 	}
 }

@@ -105,7 +105,8 @@ public final class NgxLibrary {
 				FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG,
 						ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
 		// int ngxshim_evaluate_dlssg(cmd, feature, [backbuffer/depth/mvec/hudless/ui/outInterp/outReal: view,img,fmt]*7,
-		//   w,h, mvecDepthW, mvecDepthH, mfCount, mfIndex, mvScaleX, mvScaleY, depthInv, hdr, camMotion, reset, 4 matrices)
+		//   w,h, mvecDepthW, mvecDepthH, mfCount, mfIndex, mvScaleX, mvScaleY, depthInv, hdr, camMotion, reset,
+		//   4 matrices, cameraParams, backbufferFrameId)
 		this.evaluateDlssg = optionalHandle(lookup, "ngxshim_evaluate_dlssg",
 				FunctionDescriptor.of(ValueLayout.JAVA_INT,
 						ValueLayout.JAVA_LONG, ValueLayout.ADDRESS,
@@ -120,7 +121,8 @@ public final class NgxLibrary {
 						ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
 						ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT,
 						ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-						ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+						ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+						ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
 		this.release = handle(lookup, "ngxshim_release",
 				FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
 		this.shutdown = handle(lookup, "ngxshim_shutdown",
@@ -332,7 +334,8 @@ public final class NgxLibrary {
 	                         float mvecScaleX, float mvecScaleY,
 	                         int depthInverted, int colorBuffersHDR, int cameraMotionIncluded, int reset,
 	                         MemorySegment cameraViewToClip, MemorySegment clipToCameraView,
-	                         MemorySegment clipToPrevClip, MemorySegment prevClipToClip) {
+	                         MemorySegment clipToPrevClip, MemorySegment prevClipToClip,
+	                         MemorySegment cameraParams, long backbufferFrameId) {
 		try {
 			return (int) this.evaluateDlssg.invokeExact(cmd, feature,
 					backbufferView, backbufferImage, backbufferFormat,
@@ -345,7 +348,8 @@ public final class NgxLibrary {
 					width, height, mvecDepthWidth, mvecDepthHeight,
 					multiFrameCount, multiFrameIndex, mvecScaleX, mvecScaleY,
 					depthInverted, colorBuffersHDR, cameraMotionIncluded, reset,
-					cameraViewToClip, clipToCameraView, clipToPrevClip, prevClipToClip);
+					cameraViewToClip, clipToCameraView, clipToPrevClip, prevClipToClip,
+					cameraParams, backbufferFrameId);
 		} catch (Throwable t) {
 			throw new RuntimeException("ngxshim_evaluate_dlssg failed", t);
 		}

@@ -4,12 +4,16 @@ import dev.comfyfluffy.caustica.CausticaConfig;
 import dev.comfyfluffy.caustica.CausticaMod;
 
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.KHRSwapchain;
 import org.lwjgl.vulkan.NVLowLatency2;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkLatencySleepInfoNV;
 import org.lwjgl.vulkan.VkLatencySleepModeInfoNV;
+import org.lwjgl.vulkan.VkPresentIdKHR;
+import org.lwjgl.vulkan.VkPresentInfoKHR;
+import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkSemaphoreCreateInfo;
 import org.lwjgl.vulkan.VkSemaphoreTypeCreateInfo;
 import org.lwjgl.vulkan.VkSemaphoreWaitInfo;
@@ -192,6 +196,41 @@ public final class RtReflex {
             }
             timelineSemaphore = p.get(0);
         }
+    }
+
+    /**
+     * Present one image with Reflex correlation: advances the monotonic presentID, optionally emits
+     * RENDERSUBMIT_END (real frame only), brackets the present with PRESENT_START/END markers, and chains
+     * {@code VkPresentIdKHR} when available. Falls through to a plain {@code vkQueuePresentKHR} when Reflex
+     * is not active for this swapchain. Every present call must go through here (real and FG-generated)
+     * so presentIDs remain strictly increasing.
+     */
+    public int presentWithMarkers(VkQueue queue, VkDevice device, long swapchain, VkPresentInfoKHR presentInfo,
+            boolean markRenderSubmitEnd) {
+        boolean reflexActive = enabled() && swapchain != 0L && swapchain == sleepModeSwapchain;
+        if (!reflexActive) {
+            return KHRSwapchain.vkQueuePresentKHR(queue, presentInfo);
+        }
+        long presentId = advancePresentId();
+        if (markRenderSubmitEnd) {
+            marker(device, swapchain, MARKER_RENDERSUBMIT_END, presentId);
+        }
+        marker(device, swapchain, MARKER_PRESENT_START, presentId);
+        int result;
+        if (RtDeviceBringup.presentIdEnabled()) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkPresentIdKHR vkPresentId = VkPresentIdKHR.calloc(stack).sType$Default()
+                        .pNext(presentInfo.pNext())
+                        .swapchainCount(1)
+                        .pPresentIds(stack.longs(presentId));
+                presentInfo.pNext(vkPresentId.address());
+                result = KHRSwapchain.vkQueuePresentKHR(queue, presentInfo);
+            }
+        } else {
+            result = KHRSwapchain.vkQueuePresentKHR(queue, presentInfo);
+        }
+        marker(device, swapchain, MARKER_PRESENT_END, presentId);
+        return result;
     }
 
     /** Device teardown: destroy the timeline semaphore + reset all per-swapchain/per-session state. */

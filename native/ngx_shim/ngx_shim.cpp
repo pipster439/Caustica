@@ -62,9 +62,32 @@ static void NVSDK_CONV ngxshim_log_callback(const char* message,
 
 struct DlssFeature {
     NVSDK_NGX_Handle* handle;
-    NVSDK_NGX_Parameter* params;
-    bool ownsParams; // false when params is the shared capability block (DLSS-RR), so release leaves it
+    NVSDK_NGX_Parameter* params; // feature-owned map; destroyed by ngxshim_release
 };
+
+struct CausticaDlssgCameraParams {
+    float cameraPos[3];
+    float cameraUp[3];
+    float cameraRight[3];
+    float cameraFwd[3];
+    float cameraNear;
+    float cameraFar;
+    float cameraFOV;
+    float cameraAspectRatio;
+};
+
+// Allocates a dedicated capability-populated parameter map for one feature instance. NGX features
+// mutate the map they are created/evaluated with, so sharing the global capability block across
+// DLSSD and DLSSG leaks create-time/eval-time keys (including optional UI/HUDless resources).
+static NVSDK_NGX_Parameter* allocateFeatureParams() {
+    NVSDK_NGX_Parameter* params = nullptr;
+    NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&params);
+    g_lastResult = (int) r;
+    if (NVSDK_NGX_FAILED(r)) {
+        return nullptr;
+    }
+    return params;
+}
 
 static NVSDK_NGX_Resource_VK makeImageResource(VkImageView view, VkImage image, int format,
                                                unsigned int width, unsigned int height,
@@ -257,7 +280,6 @@ NGX_SHIM_EXPORT void* ngxshim_create_dlss(VkCommandBuffer cmd,
     DlssFeature* feature = (DlssFeature*) std::malloc(sizeof(DlssFeature));
     feature->handle = handle;
     feature->params = params;
-    feature->ownsParams = true; // allocated above; release destroys it
     NGX_LOG("create_dlss: exit feature=%p", (void*) feature);
     return feature;
 }
@@ -356,13 +378,13 @@ NGX_SHIM_EXPORT void* ngxshim_create_dlssd(VkCommandBuffer cmd,
                                            int quality, int featureFlags, int renderPreset) {
     NGX_LOG("create_dlssd: enter cmd=%p render=%ux%u display=%ux%u quality=%d featureFlags=0x%x renderPreset=%d g_device=%p",
             (void*) cmd, renderWidth, renderHeight, displayWidth, displayHeight, quality, featureFlags, renderPreset, (void*) g_device);
-    // DLSS Ray Reconstruction must be created with the capability parameter block (it carries the
-    // snippet/preset callbacks the feature needs); a fresh AllocateParameters block fails with
-    // FAIL_InvalidParameter. The block is shared (freed at shutdown), so the feature does not own it.
-    NVSDK_NGX_Parameter* params = g_capabilityParams;
+    // DLSS Ray Reconstruction needs a capability-populated parameter map (it carries the snippet/
+    // preset callbacks the feature needs); a fresh AllocateParameters map fails with
+    // FAIL_InvalidParameter. Give this feature its own map so its create/eval keys cannot leak into
+    // DLSSG (or vice versa), and destroy it when the feature is released.
+    NVSDK_NGX_Parameter* params = allocateFeatureParams();
     if (!params) {
-        NGX_LOG("create_dlssd: no capability params, returning null");
-        g_lastResult = (int) NVSDK_NGX_Result_FAIL_NotInitialized;
+        NGX_LOG("create_dlssd: no feature params, returning null");
         return nullptr;
     }
     NVSDK_NGX_Result r = NVSDK_NGX_Result_Success;
@@ -399,13 +421,13 @@ NGX_SHIM_EXPORT void* ngxshim_create_dlssd(VkCommandBuffer cmd,
     g_lastResult = (int) r;
     NGX_LOG("create_dlssd: CREATE_DLSSD_EXT1 r=0x%08x handle=%p", (unsigned) r, (void*) handle);
     if (NVSDK_NGX_FAILED(r)) {
-        return nullptr; // params is the shared capability block; do not destroy it
+        NVSDK_NGX_VULKAN_DestroyParameters(params);
+        return nullptr;
     }
 
     DlssFeature* feature = (DlssFeature*) std::malloc(sizeof(DlssFeature));
     feature->handle = handle;
     feature->params = params;
-    feature->ownsParams = false; // shared capability block, freed at shutdown
     NGX_LOG("create_dlssd: exit feature=%p", (void*) feature);
     return feature;
 }
@@ -508,13 +530,14 @@ NGX_SHIM_EXPORT unsigned int ngxshim_dlssg_multi_frame_count_max() {
 
 // Creates a DLSS Frame Generation (DLSSG) feature. Width/Height are the backbuffer (present) size;
 // render size is the upscaled-but-pre-FG size (== backbuffer when no dynamic-res). nativeBackbufferFormat
-// is the VkFormat of the presented swapchain image. Like DLSSD, FG must be created with the shared
-// capability parameter block (it carries the snippet callbacks), so the feature does not own it.
+// is the VkFormat of the presented swapchain image. Like DLSSD, FG needs a capability-populated
+// parameter map (it carries the snippet callbacks), so each feature allocates and owns its own map;
+// this keeps create/eval keys isolated from DLSSD and from later feature instances.
 NGX_SHIM_EXPORT void* ngxshim_create_dlssg(VkCommandBuffer cmd,
                                            unsigned int width, unsigned int height,
                                            unsigned int renderWidth, unsigned int renderHeight,
                                            int nativeBackbufferFormat) {
-    NVSDK_NGX_Parameter* params = g_capabilityParams;
+    NVSDK_NGX_Parameter* params = allocateFeatureParams();
     if (!params) {
         g_lastResult = (int) NVSDK_NGX_Result_FAIL_NotInitialized;
         return nullptr;
@@ -528,6 +551,14 @@ NGX_SHIM_EXPORT void* ngxshim_create_dlssg(VkCommandBuffer cmd,
     createParams.RenderWidth = renderWidth;
     createParams.RenderHeight = renderHeight;
     createParams.DynamicResolutionScaling = false;
+
+    // The Vulkan helper forwards only generic Width/Height/BackbufferFormat; set the DLSSG-specific
+    // size/internal-resolution keys explicitly so depth/mvec resolution and scaling match createParams.
+    NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_DLSSG_Parameter_Width, width);
+    NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_DLSSG_Parameter_Height, height);
+    NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_DLSSG_Parameter_InternalWidth, renderWidth);
+    NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_DLSSG_Parameter_InternalHeight, renderHeight);
+    NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_DLSSG_Parameter_DynamicResolution, 0);
 
     // User Interface Recomposition (UIR): a create-time-only decision (per
     // nvsdk_ngx_defs_dlssg.h) that must be enabled here for ngxshim_evaluate_dlssg's optional
@@ -543,13 +574,13 @@ NGX_SHIM_EXPORT void* ngxshim_create_dlssg(VkCommandBuffer cmd,
     NVSDK_NGX_Result r = NGX_VK_CREATE_DLSSG(cmd, 1, 1, &handle, params, &createParams);
     g_lastResult = (int) r;
     if (NVSDK_NGX_FAILED(r)) {
-        return nullptr; // params is the shared capability block; do not destroy it
+        NVSDK_NGX_VULKAN_DestroyParameters(params);
+        return nullptr;
     }
 
     DlssFeature* feature = (DlssFeature*) std::malloc(sizeof(DlssFeature));
     feature->handle = handle;
     feature->params = params;
-    feature->ownsParams = false; // shared capability block, freed at shutdown
     return feature;
 }
 
@@ -557,6 +588,8 @@ NGX_SHIM_EXPORT void* ngxshim_create_dlssg(VkCommandBuffer cmd,
 // multiFrameCount) into outputInterp from the final backbuffer + hardware depth + motion vectors. Optional
 // resources (hudless, ui, outputReal) are skipped when their view handle is 0. Matrices are 16-float
 // row-major (NGX left-multiply convention) and MUST be jitter-free; pass null to leave a matrix zeroed.
+// cameraParams is 16 floats packed as CausticaDlssgCameraParams (pos/up/right/fwd, near/far/FOV/aspect)
+// or null to leave the defaults. backbufferFrameId is forwarded as BackbufferFrameID when nonzero.
 // depthInverted/colorBuffersHDR/cameraMotionIncluded/reset are 0/1 flags. Each call generates ONE frame;
 // the caller presents generated frame(s) then the real frame with its own pacing.
 NGX_SHIM_EXPORT int ngxshim_evaluate_dlssg(VkCommandBuffer cmd, void* feature,
@@ -573,7 +606,8 @@ NGX_SHIM_EXPORT int ngxshim_evaluate_dlssg(VkCommandBuffer cmd, void* feature,
                                            float mvecScaleX, float mvecScaleY,
                                            int depthInverted, int colorBuffersHDR, int cameraMotionIncluded, int reset,
                                            float* cameraViewToClip, float* clipToCameraView,
-                                           float* clipToPrevClip, float* prevClipToClip) {
+                                           float* clipToPrevClip, float* prevClipToClip,
+                                           float* cameraParams, unsigned long long backbufferFrameId) {
     DlssFeature* f = (DlssFeature*) feature;
     if (!f) {
         return -1;
@@ -614,6 +648,29 @@ NGX_SHIM_EXPORT int ngxshim_evaluate_dlssg(VkCommandBuffer cmd, void* feature,
     if (clipToCameraView) std::memcpy(opt.clipToCameraView, clipToCameraView, sizeof(opt.clipToCameraView));
     if (clipToPrevClip) std::memcpy(opt.clipToPrevClip, clipToPrevClip, sizeof(opt.clipToPrevClip));
     if (prevClipToClip) std::memcpy(opt.prevClipToClip, prevClipToClip, sizeof(opt.prevClipToClip));
+    // Identity means no lens distortion; opt{} would otherwise pass an all-zero matrix.
+    for (int i = 0; i < 4; ++i) {
+        opt.clipToLensClip[i][i] = 1.0f;
+    }
+    if (cameraParams) {
+        const CausticaDlssgCameraParams* cam = (const CausticaDlssgCameraParams*) cameraParams;
+        for (int i = 0; i < 3; ++i) {
+            opt.cameraPos[i] = cam->cameraPos[i];
+            opt.cameraUp[i] = cam->cameraUp[i];
+            opt.cameraRight[i] = cam->cameraRight[i];
+            opt.cameraFwd[i] = cam->cameraFwd[i];
+        }
+        opt.cameraNear = cam->cameraNear;
+        opt.cameraFar = cam->cameraFar;
+        opt.cameraFOV = cam->cameraFOV;
+        opt.cameraAspectRatio = cam->cameraAspectRatio;
+    }
+
+    // BackbufferFrameID increments once per rendered backbuffer frame and is shared by every
+    // generated frame evaluated for that same rendered frame.
+    if (backbufferFrameId != 0ULL) {
+        NVSDK_NGX_Parameter_SetULL(f->params, NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID, backbufferFrameId);
+    }
 
     NVSDK_NGX_Result r = NGX_VK_EVALUATE_DLSSG(cmd, f->handle, f->params, &eval, &opt);
     g_lastResult = (int) r;
@@ -630,8 +687,8 @@ NGX_SHIM_EXPORT void ngxshim_release(void* feature) {
         NGX_LOG("release: releasing handle=%p", (void*) f->handle);
         NVSDK_NGX_VULKAN_ReleaseFeature(f->handle);
     }
-    if (f->params && f->ownsParams) {
-        NGX_LOG("release: destroying owned params=%p", (void*) f->params);
+    if (f->params) {
+        NGX_LOG("release: destroying feature params=%p", (void*) f->params);
         NVSDK_NGX_VULKAN_DestroyParameters(f->params);
     }
     std::free(f);

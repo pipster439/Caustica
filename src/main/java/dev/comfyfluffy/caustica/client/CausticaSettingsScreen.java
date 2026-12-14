@@ -191,6 +191,10 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Sky.SUN_QUALITY));
         list.addBig(floatOption("caustica.options.sky.sunCorona", CausticaConfig.Rt.Sky.SUN_CORONA,
                 0, 250, 100.0f, "%.2f", "caustica.options.unit.scale"));
+
+        list.addHeader(Component.translatable("caustica.options.dlss.header"));
+        list.addBig(RtVideoOptions.frameGenerationEnabledOption());
+        list.addBig(RtVideoOptions.frameGenerationMultiplierOption());
     }
 
     @Override
