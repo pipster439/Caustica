@@ -1692,6 +1692,38 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.set(28.0f);
             CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
         });
+        command(client, "tp @s 0.5 120.0 0.5 0 32");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.85f);
+            CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.set(0.8f);
+        });
+        step(client, 40, () -> {
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.set(false));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "ripples-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.set(0);
+        });
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "ripples-low");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.set(1));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "ripples-medium");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.set(2));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "ripples-high");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.set(0.5f);
+        });
     }
 
     private static long nextLightningPeakTick(Minecraft client, long startTick, int horizonTicks) {
@@ -2000,12 +2032,14 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.get(),
                 CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.get());
         CausticaMod.LOGGER.info(
-                "visual test {}: suppressVanillaParticles={} rainStreaks={} rainStreakDistance={} rainStreakQuality={}",
+                "visual test {}: suppressVanillaParticles={} rainStreaks={} rainStreakDistance={} rainStreakQuality={} rainRipples={} rainRippleQuality={}",
                 label,
                 CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.get(),
                 CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.get(),
                 CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.get(),
-                CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.get());
+                CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.get(),
+                CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.get(),
+                CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.get());
     }
 
     private static void finish(Minecraft client) {

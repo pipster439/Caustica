@@ -436,7 +436,8 @@ bool rainSurfaceOpen(float3 rebasedPosition, RainState weather, WorldPush push) 
 
 float rainSplashAt(RainState weather, float3 rebasedPosition, float3 surfaceNormal,
                    float time, float intensity, float wetness, float viewDistance) {
-    if (surfaceNormal.y <= RAIN_PUDDLE_NORMAL_Y) {
+    int rippleQuality = rainRippleQuality(weather);
+    if (rippleQuality < 0 || surfaceNormal.y <= RAIN_PUDDLE_NORMAL_Y) {
         return 0.0;
     }
     float strength = clamp(weather.response.z, 0.0, 1.0) * clamp(intensity, 0.0, 1.0);
@@ -444,27 +445,53 @@ float rainSplashAt(RainState weather, float3 rebasedPosition, float3 surfaceNorm
         return 0.0;
     }
     float radius = clamp(weather.limits.z, 0.05, 1.0);
-    float cellSize = max(radius * 1.7, 0.35);
+    float cellSize = rainRippleCellSize(weather);
     float2 worldXz = rebasedPosition.xz + weather.occlusion.xz;
     float2 baseCell = floor(worldXz / cellSize);
+    int ringCount = rippleQuality <= 0 ? 2 : (rippleQuality == 1 ? 3 : 4);
     float rings = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             float2 cell = baseCell + float2(float(x), float(y));
-            float hash = rainHash21(cell + float2(4.7, 9.1));
-            float2 center = (cell + float2(rainHash22Component(cell, 1.7),
-                    rainHash22Component(cell, 7.3))) * cellSize;
-            float age = frac(time * (0.75 + 0.45 * hash) + hash);
-            float ringRadius = age * radius;
-            float distance = length(worldXz - center);
-            float width = 0.012 + 0.028 * (1.0 - age);
-            float ring = exp(-pow((distance - ringRadius) / max(width, 0.004), 2.0));
-            ring *= (1.0 - age) * rainSmoothstep(0.0, 0.06, age);
-            rings += ring;
+            RainRippleDrop drop = rainRippleSampleDrop(weather, cell, time);
+            float2 delta = worldXz - drop.center;
+            float distance = length(delta);
+            for (int ring = 0; ring < ringCount; ++ring) {
+                float ringT = float(ring);
+                float ringAge = drop.age - 0.12 * ringT;
+                if (ringAge <= 0.0) {
+                    continue;
+                }
+                float ringScale = rainRippleRingScale(ring, ringCount);
+                float growth = 1.0 - (1.0 - ringAge) * (1.0 - ringAge);
+                float ringRadius = radius * ringScale * growth;
+                float width = (0.012 + 0.024 * (1.0 - ringAge))
+                        * lerp(1.0, 0.62, ringT / float(max(ringCount - 1, 1)));
+                float ringArg = (distance - ringRadius) / max(width, 0.004);
+                float ring = exp(-ringArg * ringArg);
+                ring *= pow(saturate(1.0 - ringAge), 1.4) * (1.0 - 0.18 * ringT);
+                rings += ring;
+            }
+            if (rippleQuality >= 1 && drop.age < 0.55) {
+                // Fine crown splash detail aligned with the ripple micro-rings.
+                float fineAge = saturate(drop.age * 1.8);
+                float fineFade = (1.0 - fineAge) * rainSmoothstep(0.0, 0.03, drop.age);
+                float fineRadius = radius * (0.14 + 0.32 * drop.age);
+                float fineArg = (distance - fineRadius) / 0.014;
+                float fineRing = exp(-fineArg * fineArg);
+                float coreArg = distance / max(radius * 0.16, 0.04);
+                fineRing += 0.6 * exp(-coreArg * coreArg) * (1.0 - saturate(drop.age * 3.0));
+                if (rippleQuality >= 2) {
+                    float microRadius = radius * (0.08 + 0.18 * drop.age);
+                    float microArg = (distance - microRadius) / 0.008;
+                    fineRing += 0.5 * exp(-microArg * microArg);
+                }
+                rings += fineRing * fineFade * (rippleQuality >= 2 ? 0.55 : 0.40);
+            }
         }
     }
     float distanceFade = saturate(1.0 - viewDistance / max(weather.limits.y * 0.35, 8.0));
-    return clamp(rings, 0.0, 2.0) * strength * distanceFade
+    return clamp(rings, 0.0, 2.4) * strength * distanceFade
             * (0.35 + 0.65 * clamp(wetness, 0.0, 1.0)) * saturate(surfaceNormal.y);
 }
 
@@ -491,8 +518,9 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     RainState weather = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
     bool rainActive = rainStreakActive(weather);
     bool rainStreaks = rainActive && rainStreakQuality(weather) >= 0;
+    bool rainSplashes = rainActive && rainRippleQuality(weather) >= 0;
     bool snowFlakes = rainSnowActive(weather);
-    if (!rainActive && !snowFlakes) {
+    if (!rainStreaks && !rainSplashes && !snowFlakes) {
         return;
     }
 
@@ -556,7 +584,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     int staticSamples = rainStaticLightSamples(quality);
     float3 rainRadiance = float3(0.0);
 
-    if (!isSky && rainActive) {
+    if (!isSky && rainSplashes) {
         // Splash placement currently uses the normal-mapped guide normal. Deriving a geometric
         // normal from depth would require additional reconstruction taps and edge rejection; this
         // pass keeps the cheap guide normal and treats that as a known approximation.

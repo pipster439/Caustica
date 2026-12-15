@@ -124,6 +124,42 @@ public float rainStreakDistance(RainState rain) {
     return distance > 0.0 ? clamp(distance, 16.0, 48.0) : 28.0;
 }
 
+// rainExtra.z packs ripple control as 0 (disabled) or 1 + quality (0..2, Low/Medium/High).
+// Returns -1 when raindrop ripples and splash highlights are disabled.
+public int rainRippleQuality(RainState rain) {
+    int packed = int(rain.rainExtra.z + 0.5);
+    return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
+}
+
+public float rainRippleCellSize(RainState rain) {
+    return max(clamp(rain.limits.z, 0.05, 1.0) * 1.6, 0.45);
+}
+
+public float rainRippleRingScale(int ring, int ringCount) {
+    return lerp(1.0, 0.28, float(ring) / float(max(ringCount - 1, 1)));
+}
+
+public struct RainRippleDrop {
+    public float2 center;
+    public float age;
+    public float life;
+    public float hash;
+};
+
+// Shared per-cell raindrop sample used by both surface normal perturbation and post-RR splash
+// highlights so ripple crests and bright splash rings remain spatially aligned.
+public RainRippleDrop rainRippleSampleDrop(RainState rain, float2 cell, float time) {
+    RainRippleDrop drop;
+    float cellSize = rainRippleCellSize(rain);
+    drop.hash = rainHash21(cell + float2(5.3, 9.7));
+    drop.life = lerp(0.72, 1.32, rainHash21(cell + float2(13.1, 4.7)));
+    float2 offset = float2(rainHash21(cell + float2(1.7, 3.1)),
+            rainHash21(cell + float2(9.1, 7.3)));
+    drop.center = (cell + offset) * cellSize;
+    drop.age = frac(time / drop.life + drop.hash);
+    return drop;
+}
+
 // Payload.rayCone is consumed by closest-hit for texture LOD and is unused once the hit returns.
 // Closest-hit overwrites it with packHalf2(porosity, geometricNormal.y) so raygen can apply the
 // rain/snow surface response after it knows the hit position and can probe per-hit sky visibility.
@@ -266,14 +302,19 @@ public float rainPuddleMask(RainState rain, float3 hitPos, float3 geometricNorma
     return mask * clamp(skyExposure, 0.0, 1.0) * slopeWeight;
 }
 
-// Raindrop rings plus capillary waves. The returned gradient is a slope, not a displacement, so it
-// can be evaluated at both the current and previous animation times for DLSS-RR specular motion.
-// `puddle` already includes sky exposure; applying exposure again here would square the mask.
-public float2 rainRippleGradient(RainState rain, float2 worldXZ, float time, float puddle) {
+// Multi-ring concentric raindrop ripple normal perturbation plus capillary waves. The returned
+// gradient is a slope, not a displacement, so it can be evaluated at both the current and previous
+// animation times for DLSS-RR specular motion. `surfaceWeight` blends puddle response with the
+// lighter film response on wet surfaces and already includes sky exposure.
+public float2 rainRippleGradient(RainState rain, float2 worldXZ, float time, float surfaceWeight) {
+    int rippleQuality = rainRippleQuality(rain);
+    if (rippleQuality < 0) {
+        return float2(0.0, 0.0);
+    }
     float strength = clamp(rain.response.w, 0.0, 1.0)
             * clamp(rain.precipitation, 0.0, 1.0)
             * clamp(rain.params.y, 0.0, 1.0)
-            * puddle;
+            * surfaceWeight;
     if (strength <= 0.0) {
         return float2(0.0, 0.0);
     }
@@ -286,22 +327,56 @@ public float2 rainRippleGradient(RainState rain, float2 worldXZ, float time, flo
     gradient += normalize(float2(0.73, 0.68)) * cos(dot(worldXZ, float2(0.73, 0.68)) * 16.3
             + time * 4.7) * 0.022;
 
-    float cellSize = max(0.55, clamp(rain.limits.z, 0.05, 1.0) * 1.4);
+    float cellSize = rainRippleCellSize(rain);
     float2 baseCell = floor(worldXZ / cellSize);
+    float radiusLimit = clamp(rain.limits.z, 0.05, 1.0);
+    int ringCount = rippleQuality <= 0 ? 2 : (rippleQuality == 1 ? 3 : 4);
+    float fineWeight = rippleQuality <= 0 ? 0.0 : (rippleQuality == 1 ? 1.0 : 1.65);
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             float2 cell = baseCell + float2(float(x), float(y));
-            float hash = rainHash21(cell + float2(5.3, 9.7));
-            float2 center = (cell + float2(rainHash21(cell + float2(1.7, 3.1)),
-                    rainHash21(cell + float2(9.1, 7.3)))) * cellSize;
-            float age = frac(time * (0.75 + 0.5 * hash) + hash);
-            float2 delta = worldXZ - center;
+            RainRippleDrop drop = rainRippleSampleDrop(rain, cell, time);
+            float2 delta = worldXZ - drop.center;
             float distance = length(delta);
-            float radius = age * max(rain.limits.z, 0.05);
-            float width = 0.025 + 0.035 * age;
-            float ring = exp(-pow((distance - radius) / width, 2.0));
-            ring *= (1.0 - age) * rainSmoothstep(0.0, 0.06, age);
-            gradient += (delta / max(distance, 1.0e-4)) * ring;
+            float2 radial = delta / max(distance, 1.0e-4);
+            for (int ring = 0; ring < ringCount; ++ring) {
+                float ringT = float(ring);
+                float ringAge = drop.age - 0.12 * ringT;
+                if (ringAge <= 0.0) {
+                    continue;
+                }
+                float ringScale = rainRippleRingScale(ring, ringCount);
+                // Ease-out radial growth decays the expansion rate; crest amplitude decays faster.
+                float growth = 1.0 - (1.0 - ringAge) * (1.0 - ringAge);
+                float ringRadius = radiusLimit * ringScale * growth;
+                float width = (0.018 + 0.026 * ringAge)
+                        * lerp(1.0, 0.62, ringT / float(max(ringCount - 1, 1)));
+                float xNorm = (distance - ringRadius) / max(width, 0.006);
+                float envelope = exp(-xNorm * xNorm);
+                // Gaussian-derivative profile gives both outward and inward slopes across the
+                // crest instead of a one-sided bump, producing readable concentric wave normals.
+                float slope = -2.0 * xNorm * envelope;
+                float amplitude = pow(saturate(1.0 - ringAge), 1.6) * (1.0 - 0.18 * ringT);
+                gradient += radial * slope * amplitude * 0.62;
+            }
+            if (fineWeight > 0.0 && distance < radiusLimit * 0.9) {
+                // High-frequency fine splash detail: micro-rings and a damped central crown pulse
+                // that fade faster than the primary concentric ripples.
+                float fineAge = saturate(drop.age * 1.7);
+                float fineFade = (1.0 - fineAge) * rainSmoothstep(0.0, 0.04, drop.age);
+                float fineRadius = radiusLimit * (0.18 + 0.42 * drop.age);
+                float fineEnvArg = distance / max(radiusLimit * 0.42, 0.05);
+                float fineWave = cos((distance - fineRadius) * 92.0 + drop.hash * 6.2831853)
+                        * exp(-fineEnvArg * fineEnvArg);
+                gradient += radial * fineWave * fineFade * 0.28 * fineWeight;
+                if (rippleQuality >= 2) {
+                    float microRadius = radiusLimit * (0.08 + 0.20 * drop.age);
+                    float microEnvArg = distance / max(radiusLimit * 0.24, 0.04);
+                    float microWave = cos((distance - microRadius) * 165.0 - time * 19.0
+                            + drop.hash * 9.1) * exp(-microEnvArg * microEnvArg);
+                    gradient += radial * microWave * fineFade * 0.16;
+                }
+            }
         }
     }
     return clamp(gradient, float2(-1.5, -1.5), float2(1.5, 1.5)) * strength;
@@ -396,8 +471,11 @@ public RainSurface rainApplySurfaceWetness(
             wetF0 = lerp(wetF0, float3(0.02, 0.02, 0.02), puddle);
 
             float2 worldXZ = hitPos.xz + rain.occlusion.xz;
-            float2 currentGradient = rainRippleGradient(rain, worldXZ, rain.params.w, puddle);
-            float2 previousGradient = rainRippleGradient(rain, worldXZ, previousTime, puddle);
+            float rippleSurfaceWeight = lerp(surfaceWetness * 0.30, 1.0, puddle);
+            float2 currentGradient = rainRippleGradient(rain, worldXZ, rain.params.w,
+                    rippleSurfaceWeight);
+            float2 previousGradient = rainRippleGradient(rain, worldXZ, previousTime,
+                    rippleSurfaceWeight);
             float3 up = float3(0.0, 1.0, 0.0);
             // A water film on a vertical wall must not be bent toward the world up vector. Only upward-facing
             // geometry receives the broad wetness flattening; puddles already require a horizontal surface.
@@ -415,9 +493,12 @@ public RainSurface rainApplySurfaceWetness(
             float3 previousFlattened = normalize(flattenedBase + previousStreakTilt);
             float3 puddleNormal = normalize(float3(-currentGradient.x, 1.0, -currentGradient.y));
             float3 previousPuddleNormal = normalize(float3(-previousGradient.x, 1.0, -previousGradient.y));
-            float3 wetNormal = normalize(lerp(flattened, puddleNormal, puddle * 0.90));
+            // Puddles take the full ripple normal; wet surfaces receive a lighter film perturbation
+            // so highlights and DLSS-RR reflection motion react on damp ground as well as puddles.
+            float rippleNormalWeight = lerp(surfaceWetness * 0.28, 0.90, puddle);
+            float3 wetNormal = normalize(lerp(flattened, puddleNormal, rippleNormalWeight));
             float3 wetPreviousNormal = normalize(lerp(previousFlattened, previousPuddleNormal,
-                    puddle * 0.90));
+                    rippleNormalWeight));
 
             if (detail >= 1.5 && rain.snowResidual > 0.0) {
                 float upFacing = rainSmoothstep(0.30, 0.85, geometricNormal.y);

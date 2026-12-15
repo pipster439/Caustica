@@ -68,6 +68,10 @@
 	"caustica.options.rain.streakDistance.tooltip": "Distance in blocks over which crisp rain streaks fade smoothly to zero. Beyond this range, distant rain is represented by volumetric rain fog and mist.",
 	"caustica.options.rain.streaksQuality": "Rain Streak Quality",
 	"caustica.options.rain.streaksQuality.tooltip": "Crisp rain streak detail: Low uses fewer depth bands and coarser cells, Medium is the default, High uses more bands with finer, more irregular streak placement.",
+	"caustica.options.rain.ripplesEnabled": "Raindrop Ripples \u0026 Splashes",
+	"caustica.options.rain.ripplesEnabled.tooltip": "Draw multi-ring raindrop ripples and fine splash highlights where rain lands on wet surfaces and puddles. Puddles receive strong normal perturbation while wet surfaces get a lighter ripple film.",
+	"caustica.options.rain.ripplesQuality": "Raindrop Ripple Quality",
+	"caustica.options.rain.ripplesQuality.tooltip": "Ripple and splash detail: Low uses two concentric rings, Medium adds a third ring and fine splash detail, High adds a fourth ring and extra high-frequency micro-ripples.",
 
 	"caustica.options.caustics.header": "Water Caustics",
 	"caustica.options.caustics.enabled": "Chromatic Water Caustics",

@@ -85,6 +85,7 @@ public final class CausticaConfig {
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
             Rt.Weather.UNDERWATER_GODRAYS_ENABLED, Rt.Weather.SUPPRESS_VANILLA_PARTICLES,
             Rt.Weather.RAIN_STREAKS_ENABLED, Rt.Weather.RAIN_STREAK_DISTANCE, Rt.Weather.RAIN_STREAK_QUALITY,
+            Rt.Weather.RAIN_RIPPLES_ENABLED, Rt.Weather.RAIN_RIPPLES_QUALITY,
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA, Rt.Sky.DIMENSION_SKY_ENABLED,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Weather.CLOUD_SMOOTH_TRANSITIONS, Rt.Weather.CLOUD_TRANSITION_SECONDS,
@@ -1105,6 +1106,13 @@ public final class CausticaConfig {
             /** 0 = Low, 1 = Medium, 2 = High: streak band count, cell density, and jitter detail. */
             public static final IntSetting RAIN_STREAK_QUALITY =
                     intChoice("caustica.rt.weather.rainStreaks.quality", "weather.rain-streaks.quality", 1,
+                            List.of(0, 1, 2));
+            /** Multi-ring raindrop ripple normals on wet surfaces and puddles, plus splash highlights. */
+            public static final BooleanSetting RAIN_RIPPLES_ENABLED =
+                    bool("caustica.rt.weather.rainRipples.enabled", "weather.rain-ripples.enabled", true);
+            /** 0 = Low (2 rings), 1 = Medium (3 rings + fine splash), 2 = High (4 rings + extra fine detail). */
+            public static final IntSetting RAIN_RIPPLES_QUALITY =
+                    intChoice("caustica.rt.weather.rainRipples.quality", "weather.rain-ripples.quality", 1,
                             List.of(0, 1, 2));
 
             private Weather() {
