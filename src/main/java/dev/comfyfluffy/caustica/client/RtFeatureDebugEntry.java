@@ -4,6 +4,7 @@ import dev.comfyfluffy.caustica.CausticaConfig;
 import dev.comfyfluffy.caustica.rt.RtComposite;
 import dev.comfyfluffy.caustica.rt.SkyEnvironment;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
+import dev.comfyfluffy.caustica.rt.pipeline.RtDlssRr;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
 import net.minecraft.client.Minecraft;
@@ -88,6 +89,57 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 + (CausticaConfig.Rt.Terrain.LOD_ENABLED.get() ? "on" : "off")
                 + " q=" + CausticaConfig.Rt.Terrain.LOD_QUALITY.get()
                 + " " + (terrain == null ? "not-ready" : terrain.lodStats().toString()));
+        int[] dlssRrRender = RtDlssRr.INSTANCE.activeRenderSize();
+        String dlssRrRenderText = dlssRrRender == null ? "none" : dlssRrRender[0] + "x" + dlssRrRender[1];
+        int dlssRrQuality = CausticaConfig.Rt.DlssRr.QUALITY.get();
+        displayer.addLine(String.format(java.util.Locale.ROOT,
+                "Caustica Wave2: dlssRr=%s ready=%s q=%d(%s) render=%s | gi=%s(%s) cones=%s(%s) lodDynLights=%s foliage=%s(r=%s,s=%s) particles=%s ctm=%s",
+                CausticaConfig.Rt.DlssRr.ENABLED.get() ? "on" : "off",
+                RtDlssRr.INSTANCE.isReady(),
+                dlssRrQuality,
+                dlssQualityName(dlssRrQuality),
+                dlssRrRenderText,
+                settingValue("lights.restir.gi.enabled", "caustica.rt.restir.gi.enabled", "caustica.rt.restir.giEnabled"),
+                settingValue("lights.restir.gi.quality", "caustica.rt.restir.gi.quality", "caustica.rt.restir.giQuality"),
+                settingValue("fog.local-light-cones.enabled"),
+                settingValue("fog.local-light-cones.strength"),
+                settingValue("terrain.lod.dynamic-lights"),
+                settingValue("world.waving-foliage.enabled"),
+                settingValue("world.waving-foliage.radius"),
+                settingValue("world.waving-foliage.strength"),
+                settingValue("world.ambient-particles.enabled"),
+                settingValue("materials.connected-textures.enabled")));
+    }
+
+    private static String settingValue(String tomlPath, String... keys) {
+        CausticaConfig.ensureRegistered();
+        for (CausticaConfig.RuntimeSetting<?> setting : CausticaConfig.settings()) {
+            if (tomlPath.equals(setting.tomlPath())) {
+                return formatSettingValue(setting);
+            }
+            for (String key : keys) {
+                if (key.equals(setting.key())) {
+                    return formatSettingValue(setting);
+                }
+            }
+        }
+        return "absent";
+    }
+
+    private static String formatSettingValue(CausticaConfig.RuntimeSetting<?> setting) {
+        Object value = setting.get();
+        return value == null ? "null" : value.toString();
+    }
+
+    private static String dlssQualityName(int quality) {
+        return switch (quality) {
+            case 0 -> "Performance";
+            case 1 -> "Balanced";
+            case 2 -> "Quality";
+            case 3 -> "UltraPerformance";
+            case 5 -> "DLAA";
+            default -> "Unknown(" + quality + ")";
+        };
     }
 
     @Override
