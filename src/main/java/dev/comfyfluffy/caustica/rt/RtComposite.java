@@ -1600,7 +1600,8 @@ public final class RtComposite {
                     && terrain.lightCount() > 0 && terrain.lightBufferAddress() != 0L;
             boolean restirOn = restirRequested() && reservoirFrame.currentAddress() != 0L;
             int restirConfig = RtReservoirBuffer.packConfig(restirOn,
-                    CausticaConfig.Rt.Lights.RESTIR_QUALITY.value(), reservoirFrame.resetHistory(), risPoolOn);
+                    CausticaConfig.Rt.Lights.RESTIR_QUALITY.value(), reservoirFrame.resetHistory(), risPoolOn,
+                    CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.value());
             ByteBuffer pushConstants = stack.malloc(WorldPushConstantsData.BYTE_SIZE);
             new WorldPushConstantsData(pushBuf.deviceAddress, terrain.tableAddress(), fe.geomTableAddr(),
                     RtMaterialRegistry.INSTANCE.tableAddress(),

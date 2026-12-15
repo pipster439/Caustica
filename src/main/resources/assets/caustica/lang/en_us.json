@@ -108,6 +108,8 @@
 	"caustica.options.lighting.risCandidates.tooltip": "Block-emitter candidates resampled per shading vertex, from 0 (disabled) up to 32. Higher values reduce noise at higher cost.",
 	"caustica.options.lighting.restirTilePool": "RIS Tile Candidate Pool",
 	"caustica.options.lighting.restirTilePool.tooltip": "Presample light candidates once per 16x16 tile and resample each pixel from that tile pool, removing dependent light-grid lookups from the RIS loop while preserving unbiased weighting.",
+	"caustica.options.lighting.restirDisocclusionBoost": "Disocclusion Candidate Boost",
+	"caustica.options.lighting.restirDisocclusionBoost.tooltip": "Temporarily raise the initial RIS candidate count (at least 16, doubled up to the 32-candidate pool cap) for pixels whose temporal reprojection validation fails, reducing noise in newly exposed regions.",
 
 	"caustica.options.exposure.header": "Dark Adaptation",
 	"caustica.options.exposure.underwaterBias": "Underwater Exposure Bias",

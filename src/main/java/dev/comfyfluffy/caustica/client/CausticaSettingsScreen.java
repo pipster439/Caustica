@@ -131,6 +131,8 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Lights.RESTIR_QUALITY));
         list.addBig(boolOption("caustica.options.lighting.restirTilePool",
                 CausticaConfig.Rt.Lights.RESTIR_TILE_POOL));
+        list.addBig(boolOption("caustica.options.lighting.restirDisocclusionBoost",
+                CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST));
 
         list.addHeader(Component.translatable("caustica.options.exposure.header"));
         list.addBig(floatOption("caustica.options.exposure.underwaterBias",

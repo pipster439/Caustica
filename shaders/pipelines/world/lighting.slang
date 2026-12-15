@@ -59,9 +59,11 @@ public static const uint RESTIR_CONFIG_ENABLED = 1u;
 public static const uint RESTIR_CONFIG_QUALITY_SHIFT = 1u;
 public static const uint RESTIR_CONFIG_RESET = 1u << 3u;
 public static const uint RESTIR_CONFIG_TILE_POOL = 1u << 4u;
+public static const uint RESTIR_CONFIG_DISOCLUSION_BOOST = 1u << 5u;
 // Tile candidate pool geometry, mirrored by RtRisPool.
 public static const uint RIS_TILE_SIZE = 16u;
 public static const uint RIS_POOL_SIZE = 32u;
+public static const uint RIS_DISOCLUSION_MIN_CANDIDATES = 16u;
 // Spatial/temporal reuse is disabled across teleports and large camera cuts; reprojection
 // validation rejects ordinary motion that leaves the view cone.
 public static const float RESTIR_MAX_CAMERA_JUMP = 16.0;
@@ -77,6 +79,7 @@ public static const float RESTIR_MAX_ESTIMATE_LUMINANCE = HALF_MAX;
 public struct RestirSettings {
     public bool enabled;
     public bool resetHistory;
+    public bool disocclusionBoost;
     public uint quality;
     public uint spatialRadius;
     public uint spatialSamples;
@@ -95,6 +98,7 @@ public RestirSettings restirSettings() {
     uint config = pc.restirConfig;
     s.enabled = (config & RESTIR_CONFIG_ENABLED) != 0u && pc.reservoirCurrAddr != 0;
     s.resetHistory = (config & RESTIR_CONFIG_RESET) != 0u || pc.reservoirPrevAddr == 0;
+    s.disocclusionBoost = (config & RESTIR_CONFIG_DISOCLUSION_BOOST) != 0u;
     s.quality = (config >> RESTIR_CONFIG_QUALITY_SHIFT) & 3u;
     if (s.quality == 0u) {
         s.spatialRadius = 1u;
@@ -325,11 +329,21 @@ public float3 evalSampleContrib(float3 sp, float3 lnrm, float3 le, float area, f
 // are loaded from the presampled tile pool. Each pool slot is a stratified draw from the tile's
 // local/global mixture proposal q and carries its exact q(light), so sampling distinct slots with a
 // per-pixel permutation keeps the RIS estimator unbiased without per-pixel grid traversal.
+//
+// risInitialWithCandidates takes the explicit candidate count so callers can raise M for
+// disoccluded pixels; both the tile-pool and per-pixel paths scale to any count up to RIS_POOL_SIZE.
 public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
                      float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
                      inout uint seed, inout uint proposalSeed) {
+    return risInitialWithCandidates(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+            pixelCoord, dimensions, min(worldPush.risCandidates, RIS_POOL_SIZE), seed, proposalSeed);
+}
+
+public Reservoir risInitialWithCandidates(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
+                     float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
+                     uint candidateCount, inout uint seed, inout uint proposalSeed) {
     Reservoir r = resEmpty();
-    uint candidateCount = min(worldPush.risCandidates, RIS_POOL_SIZE);
+    candidateCount = min(candidateCount, RIS_POOL_SIZE);
     r.M = float(candidateCount);
     if (candidateCount == 0u || worldPush.lightCount == 0u || pc.lightBufAddr == 0) {
         return r;
@@ -487,59 +501,78 @@ public void shadeRestirPrimary(float3 hitPos, float3 n, float3 v, float3 rd,
     uint frameTag = worldPush.frameIndex;
     float3 hitCamRel = hitPos - worldPush.camOffset;
     uint2 pixelCoord = uint2(pixelIndex % dimensions.x, pixelIndex / dimensions.x);
-
-    Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
-            pixelCoord, dimensions, seed, proposalSeed);
-    float wSum = r.wSum;
-    float mTotal = r.M;
-    bool hasSample = r.phat > 0.0 && r.W > 0.0;
-
     float depth = length(hitCamRel);
     float3 currentHitRelPrevCam = hitCamRel + worldPush.camDelta;
+
     bool canReuse = !settings.resetHistory && pc.reservoirPrevAddr != 0
             && all(isfinite(worldPush.camDelta))
             && length(worldPush.camDelta) <= RESTIR_MAX_CAMERA_JUMP;
+    int2 prevPix = int2(0, 0);
+    bool hasPrevPixel = false;
+    RestirReservoir center = {};
+    bool temporalValid = false;
     if (canReuse) {
         float4 prevClip = mul(worldPush.prevViewProj, float4(currentHitRelPrevCam, 1.0));
         if (prevClip.w > 1.0e-6) {
             float2 prevNdc = prevClip.xy / prevClip.w;
             float2 prevUv = prevNdc * 0.5 + 0.5;
             if (all(prevUv >= float2(0.0)) && all(prevUv < float2(1.0))) {
-                int2 prevPix = int2(prevUv * float2(dimensions));
+                prevPix = int2(prevUv * float2(dimensions));
                 if (prevPix.x >= 0 && prevPix.y >= 0
                         && prevPix.x < int(dimensions.x) && prevPix.y < int(dimensions.y)) {
+                    hasPrevPixel = true;
                     uint prevIndex = uint(prevPix.y) * dimensions.x + uint(prevPix.x);
-                    RestirReservoir center = restirLoadRecord(prevIndex);
-                    if (restirSurfaceMatches(center, frameTag, n, currentHitRelPrevCam, depth,
-                            RESTIR_TEMPORAL_NORMAL_COS, RESTIR_TEMPORAL_DEPTH_SCALE)) {
-                        float centerM = min(center.M, settings.maxM);
-                        restirMergeSample(r, wSum, mTotal, hasSample, center, centerM,
-                                restirVisibilityWeight(center.lastVisibility),
-                                hitPos, n, v, rd, diffAlb, F0, rough, sss, seed);
-                    }
-                    uint spatialSamples = settings.spatialSamples;
-                    for (uint i = 0u; i < spatialSamples; ++i) {
-                        int2 offset = restirSpatialOffset(i, settings.spatialRadius);
-                        int2 neighborPix = prevPix + offset;
-                        if (neighborPix.x < 0 || neighborPix.y < 0
-                                || neighborPix.x >= int(dimensions.x)
-                                || neighborPix.y >= int(dimensions.y)) {
-                            continue;
-                        }
-                        uint neighborIndex = uint(neighborPix.y) * dimensions.x + uint(neighborPix.x);
-                        RestirReservoir neighbor = restirLoadRecord(neighborIndex);
-                        if (!restirSurfaceMatches(neighbor, frameTag, n, currentHitRelPrevCam, depth,
-                                RESTIR_SPATIAL_NORMAL_COS, RESTIR_SPATIAL_DEPTH_SCALE)) {
-                            continue;
-                        }
-                        float neighborM = min(neighbor.M, settings.maxM);
-                        float misWeight = settings.reuseStrength
-                                * restirVisibilityWeight(neighbor.lastVisibility);
-                        restirMergeSample(r, wSum, mTotal, hasSample, neighbor, neighborM,
-                                misWeight, hitPos, n, v, rd, diffAlb, F0, rough, sss, seed);
-                    }
+                    center = restirLoadRecord(prevIndex);
+                    temporalValid = restirSurfaceMatches(center, frameTag, n, currentHitRelPrevCam, depth,
+                            RESTIR_TEMPORAL_NORMAL_COS, RESTIR_TEMPORAL_DEPTH_SCALE);
                 }
             }
+        }
+    }
+
+    // Newly exposed pixels have no valid temporal history. Raise their initial RIS candidate count
+    // (at least 16, doubled up to the 32-entry pool cap) so disoccluded regions do not feed a
+    // single history-less reservoir's high-variance sample straight into DLSS-RR. r.M reflects the
+    // actual candidate count in both the tile-pool and per-pixel paths, keeping the RIS weights
+    // unbiased.
+    uint baseCandidates = min(worldPush.risCandidates, RIS_POOL_SIZE);
+    uint candidateCount = baseCandidates;
+    if (settings.disocclusionBoost && !temporalValid && baseCandidates > 0u) {
+        candidateCount = min(max(baseCandidates * 2u, RIS_DISOCLUSION_MIN_CANDIDATES), RIS_POOL_SIZE);
+    }
+    Reservoir r = risInitialWithCandidates(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
+            pixelCoord, dimensions, candidateCount, seed, proposalSeed);
+    float wSum = r.wSum;
+    float mTotal = r.M;
+    bool hasSample = r.phat > 0.0 && r.W > 0.0;
+
+    if (hasPrevPixel) {
+        if (temporalValid) {
+            float centerM = min(center.M, settings.maxM);
+            restirMergeSample(r, wSum, mTotal, hasSample, center, centerM,
+                    restirVisibilityWeight(center.lastVisibility),
+                    hitPos, n, v, rd, diffAlb, F0, rough, sss, seed);
+        }
+        uint spatialSamples = settings.spatialSamples;
+        for (uint i = 0u; i < spatialSamples; ++i) {
+            int2 offset = restirSpatialOffset(i, settings.spatialRadius);
+            int2 neighborPix = prevPix + offset;
+            if (neighborPix.x < 0 || neighborPix.y < 0
+                    || neighborPix.x >= int(dimensions.x)
+                    || neighborPix.y >= int(dimensions.y)) {
+                continue;
+            }
+            uint neighborIndex = uint(neighborPix.y) * dimensions.x + uint(neighborPix.x);
+            RestirReservoir neighbor = restirLoadRecord(neighborIndex);
+            if (!restirSurfaceMatches(neighbor, frameTag, n, currentHitRelPrevCam, depth,
+                    RESTIR_SPATIAL_NORMAL_COS, RESTIR_SPATIAL_DEPTH_SCALE)) {
+                continue;
+            }
+            float neighborM = min(neighbor.M, settings.maxM);
+            float misWeight = settings.reuseStrength
+                    * restirVisibilityWeight(neighbor.lastVisibility);
+            restirMergeSample(r, wSum, mTotal, hasSample, neighbor, neighborM,
+                    misWeight, hitPos, n, v, rd, diffAlb, F0, rough, sss, seed);
         }
     }
 

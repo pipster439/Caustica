@@ -96,6 +96,7 @@ public final class CausticaConfig {
             Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Lights.DYNAMIC_LIGHT_QUALITY,
             Rt.Lights.RESTIR_ENABLED, Rt.Lights.RESTIR_QUALITY, Rt.Lights.RESTIR_TILE_POOL,
+            Rt.Lights.RESTIR_DISOCLUSION_BOOST,
             Rt.Materials.TAIL_MIPS, Rt.Materials.PARALLAX_ENABLED,
             Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
             Rt.Materials.DIELECTRIC_EMISSION,
@@ -1160,6 +1161,9 @@ public final class CausticaConfig {
             /** Presample a shared candidate pool per screen tile instead of per-pixel grid walks. */
             public static final BooleanSetting RESTIR_TILE_POOL =
                     bool("caustica.rt.restir.tilePool", "lights.restir.tile-pool", true);
+            /** Temporarily raise initial RIS candidates when temporal reprojection validation fails. */
+            public static final BooleanSetting RESTIR_DISOCLUSION_BOOST =
+                    bool("caustica.rt.restir.disocclusionBoost", "lights.restir.disocclusion-boost", true);
             public static final BooleanSetting DYNAMIC_LIGHTS =
                     bool("caustica.rt.dynamicLights", "lights.dynamic.enabled", true);
             /** Light the screen-fixed first-person held item from its emission and nearby dynamic lights. */

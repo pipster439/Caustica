@@ -32,6 +32,8 @@ public final class RtReservoirBuffer {
     public static final int CONFIG_QUALITY_SHIFT = 1;
     public static final int CONFIG_RESET = 1 << 3;
     public static final int CONFIG_TILE_POOL = 1 << 4;
+    public static final int CONFIG_DISOCLUSION_BOOST = 1 << 5;
+    public static final int DISOCLUSION_MIN_CANDIDATES = 16;
 
     private Slot[] slots;
     private int width = -1;
@@ -73,12 +75,31 @@ public final class RtReservoirBuffer {
         return q == QUALITY_LOW ? 16.0f : (q == QUALITY_MEDIUM ? 32.0f : 64.0f);
     }
 
+    /**
+     * Initial RIS candidate count used for pixels whose temporal reprojection validation failed.
+     * Mirrors the disocclusion boost in {@code lighting.slang}: doubles the configured count with a
+     * floor of {@value #DISOCLUSION_MIN_CANDIDATES}, capped by the tile candidate pool size.
+     */
+    public static int disocclusionCandidateCount(int candidates, int poolSize) {
+        if (candidates <= 0 || poolSize <= 0) {
+            return 0;
+        }
+        int base = Math.clamp(candidates, 0, poolSize);
+        return Math.min(Math.max(base * 2, DISOCLUSION_MIN_CANDIDATES), poolSize);
+    }
+
     public static int packConfig(boolean enabled, int quality, boolean resetHistory, boolean tilePool) {
+        return packConfig(enabled, quality, resetHistory, tilePool, false);
+    }
+
+    public static int packConfig(boolean enabled, int quality, boolean resetHistory, boolean tilePool,
+                                 boolean disocclusionBoost) {
         int q = Math.clamp(quality, QUALITY_LOW, QUALITY_HIGH);
         return (enabled ? CONFIG_ENABLED : 0)
                 | (q << CONFIG_QUALITY_SHIFT)
                 | (resetHistory ? CONFIG_RESET : 0)
-                | (tilePool ? CONFIG_TILE_POOL : 0);
+                | (tilePool ? CONFIG_TILE_POOL : 0)
+                | (disocclusionBoost ? CONFIG_DISOCLUSION_BOOST : 0);
     }
 
     /**

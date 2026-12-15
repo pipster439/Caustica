@@ -53,6 +53,28 @@ final class RtReservoirBufferTest {
         assertEquals(2, (high >> RtReservoirBuffer.CONFIG_QUALITY_SHIFT) & 3);
         assertEquals(0, high & RtReservoirBuffer.CONFIG_RESET);
         assertEquals(0, high & RtReservoirBuffer.CONFIG_TILE_POOL);
+        assertEquals(0, high & RtReservoirBuffer.CONFIG_DISOCLUSION_BOOST);
+
+        int boosted = RtReservoirBuffer.packConfig(true, RtReservoirBuffer.QUALITY_MEDIUM,
+                false, true, true);
+        assertEquals(1 << 5, RtReservoirBuffer.CONFIG_DISOCLUSION_BOOST);
+        assertTrue((boosted & RtReservoirBuffer.CONFIG_DISOCLUSION_BOOST) != 0);
+        int notBoosted = RtReservoirBuffer.packConfig(true, RtReservoirBuffer.QUALITY_MEDIUM,
+                false, true, false);
+        assertEquals(0, notBoosted & RtReservoirBuffer.CONFIG_DISOCLUSION_BOOST);
+    }
+
+    @Test
+    void disocclusionBoostRaisesCandidatesWithinTheTilePoolCap() {
+        assertEquals(0, RtReservoirBuffer.disocclusionCandidateCount(0, 32));
+        assertEquals(0, RtReservoirBuffer.disocclusionCandidateCount(8, 0));
+        assertEquals(16, RtReservoirBuffer.disocclusionCandidateCount(8, 32));
+        assertEquals(16, RtReservoirBuffer.disocclusionCandidateCount(4, 32));
+        assertEquals(32, RtReservoirBuffer.disocclusionCandidateCount(16, 32));
+        assertEquals(32, RtReservoirBuffer.disocclusionCandidateCount(24, 32));
+        assertEquals(32, RtReservoirBuffer.disocclusionCandidateCount(32, 32));
+        assertEquals(16, RtReservoirBuffer.disocclusionCandidateCount(8, 16));
+        assertEquals(1, RtReservoirBuffer.disocclusionCandidateCount(1, 1));
     }
 
     @Test

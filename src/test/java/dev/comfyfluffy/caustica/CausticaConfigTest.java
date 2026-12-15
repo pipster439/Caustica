@@ -212,6 +212,8 @@ final class CausticaConfigTest {
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.restir.tile-pool")));
         assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.restir.disocclusion-boost")));
+        assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.dynamic.quality")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("overlay.block-outline.enabled")));
@@ -397,10 +399,13 @@ final class CausticaConfigTest {
         CausticaConfig.ensureRegistered();
         CausticaConfig.IntSetting candidates = CausticaConfig.Rt.Lights.RIS_CANDIDATES;
         CausticaConfig.BooleanSetting tilePool = CausticaConfig.Rt.Lights.RESTIR_TILE_POOL;
+        CausticaConfig.BooleanSetting disocclusionBoost = CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST;
         assertEquals(8, candidates.defaultValue());
         assertEquals(true, tilePool.defaultValue());
+        assertEquals(true, disocclusionBoost.defaultValue());
         int previousCandidates = candidates.value();
         boolean previousPool = tilePool.value();
+        boolean previousBoost = disocclusionBoost.value();
         try {
             candidates.set(100);
             assertEquals(32, candidates.value());
@@ -412,9 +417,14 @@ final class CausticaConfigTest {
             assertEquals(false, tilePool.value());
             tilePool.set(true);
             assertEquals(true, tilePool.value());
+            disocclusionBoost.set(false);
+            assertEquals(false, disocclusionBoost.value());
+            disocclusionBoost.set(true);
+            assertEquals(true, disocclusionBoost.value());
         } finally {
             candidates.set(previousCandidates);
             tilePool.set(previousPool);
+            disocclusionBoost.set(previousBoost);
         }
     }
 
