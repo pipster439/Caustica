@@ -1467,9 +1467,9 @@ public final class VisualTestDriver {
         command(client, "setblock 814 121 808 minecraft:torch");
         command(client, "setblock 818 121 804 minecraft:torch");
         command(client, "fill 811 120 805 813 120 805 minecraft:lava");
-        command(client, "summon minecraft:blaze 808.5 122.0 806.5 {PersistenceRequired:1b}");
-        command(client, "summon minecraft:blaze 816.5 122.0 804.5 {PersistenceRequired:1b}");
-        command(client, "summon minecraft:magma_cube 812.5 121.0 806.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:blaze 808.5 122.0 806.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}");
+        command(client, "summon minecraft:blaze 816.5 122.0 804.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}");
+        command(client, "summon minecraft:magma_cube 812.5 121.0 806.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}");
         command(client, "tp @s 803.5 121.0 806.5 -90 4");
         command(client, "item replace entity @s weapon.mainhand with minecraft:air");
         command(client, "item replace entity @s weapon.offhand with minecraft:torch");
