@@ -83,6 +83,7 @@ public final class CausticaConfig {
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Weather.FOG_HALF_RES_ENABLED, Rt.Weather.FOG_HALF_RES_QUALITY,
+            Rt.Weather.LOCAL_LIGHT_CONES_ENABLED, Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
             Rt.Weather.UNDERWATER_GODRAYS_ENABLED, Rt.Weather.SUPPRESS_VANILLA_PARTICLES,
             Rt.Weather.RAIN_STREAKS_ENABLED, Rt.Weather.RAIN_STREAK_DISTANCE, Rt.Weather.RAIN_STREAK_QUALITY,
@@ -1147,6 +1148,13 @@ public final class CausticaConfig {
             public static final IntSetting FOG_HALF_RES_QUALITY =
                     intChoice("caustica.rt.weather.fogHalfResQuality", "fog.half-res.quality", 1,
                             List.of(0, 1, 2));
+            /** Local point and area lights scatter volumetric halos and cones through fog, cave dust, and rain. */
+            public static final BooleanSetting LOCAL_LIGHT_CONES_ENABLED =
+                    bool("caustica.rt.weather.localLightConesEnabled", "fog.local-light-cones.enabled", true);
+            /** Scattering multiplier for local light cones; zero disables their contribution. */
+            public static final FloatSetting LOCAL_LIGHT_CONES_STRENGTH =
+                    clampedFloat("caustica.rt.weather.localLightConesStrength", "fog.local-light-cones.strength",
+                            1.0f, 0.0f, 4.0f);
 
             private Weather() {
             }

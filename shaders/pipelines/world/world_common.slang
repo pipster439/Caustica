@@ -100,7 +100,8 @@ public struct WorldPush {
     // angles above; the guide pass uses this history to reproject the moving celestial sphere and clouds.
     public float4   skyPrev;
     // x rain streak control (0 disabled, else 1 + quality 0..2; see rainStreakQuality), y rain
-    // streak fade distance in blocks (16..48), z/w reserved.
+    // streak fade distance in blocks (16..48), z local light cone scattering strength (0 disables
+    // volumetric local-light scattering), w reserved.
     public float4   sunUv;
     public float4   moonUv;           // reserved atlas rect; procedural discs do not sample it
     // Volumetric weather. The CPU anchors the cloud domain to the camera's world XZ modulo 4096 so

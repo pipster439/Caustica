@@ -1616,6 +1616,8 @@ public final class RtComposite {
             float rainStreakControl = CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.value()
                     ? 1f + CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.value() : 0f;
             float rainStreakDistance = CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.value();
+            float localLightConesStrength = CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.value()
+                    ? CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.value() : 0f;
             float rainRippleControl = CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.value()
                     ? 1f + CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.value() : 0f;
             float rainEntityShelter = CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.value() ? 1f : 0f;
@@ -1638,7 +1640,7 @@ public final class RtComposite {
                     sky.look2(),
                     sky.look3(),
                     sky.skyPrev(),
-                    new Float4(rainStreakControl, rainStreakDistance, 0f, 0f),
+                    new Float4(rainStreakControl, rainStreakDistance, localLightConesStrength, 0f),
                     sky.moonUv(),
                     new Float4(effectiveCloudCoverage, effectiveCloudDensity,
                             weather.cloudBaseRelative(), weather.cloudThickness()),

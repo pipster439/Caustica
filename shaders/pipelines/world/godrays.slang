@@ -12,10 +12,6 @@ import weather;
 
 public static const float GODRAY_SHADOW_DISTANCE = 256.0;
 
-public interface IWeatherShadowTracer {
-    VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax);
-}
-
 public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
         float3 ro, float3 rd, float tMin, float tMax, SkyState sky,
         CelestialLight light, bool allowShafts, int qualityOverride,

@@ -573,6 +573,38 @@ final class CausticaConfigTest {
     }
 
     @Test
+    void localLightConesDefaultsAndStrengthClamp() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting enabled = CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED;
+        CausticaConfig.FloatSetting strength = CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH;
+        assertEquals(true, enabled.defaultValue());
+        assertEquals(1.0f, strength.defaultValue(), 1.0e-6f);
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("fog.local-light-cones.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("fog.local-light-cones.strength")));
+        boolean previousEnabled = enabled.value();
+        float previousStrength = strength.value();
+        try {
+            enabled.set(false);
+            assertEquals(false, enabled.value());
+            enabled.set(true);
+            assertEquals(true, enabled.value());
+            strength.set(0.0f);
+            assertEquals(0.0f, strength.value(), 1.0e-6f);
+            strength.set(2.5f);
+            assertEquals(2.5f, strength.value(), 1.0e-6f);
+            strength.set(-1.0f);
+            assertEquals(0.0f, strength.value(), 1.0e-6f);
+            strength.set(9.0f);
+            assertEquals(4.0f, strength.value(), 1.0e-6f);
+        } finally {
+            enabled.set(previousEnabled);
+            strength.set(previousStrength);
+        }
+    }
+
+    @Test
     void causticsSnowAndPrecipitationSettingsHaveExpectedDefaultsAndChoices() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting caustics = CausticaConfig.Rt.Weather.CAUSTICS_ENABLED;

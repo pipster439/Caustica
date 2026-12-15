@@ -9,7 +9,32 @@
 module weather;
 
 import world_common;
+import world_core;
 import sky;
+
+// Shadow visibility contract shared by the fog march's local-light shadow rays: raygen traces
+// world SBT shadows, the half-resolution fog compute pass traces inline RayQuery shadows.
+public interface IWeatherShadowTracer {
+    VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax);
+}
+
+// Unshadowed tracer for fog evaluations that cannot trace rays (cloud-deck slab integration).
+public struct WeatherNoShadowTracer : IWeatherShadowTracer {
+    public VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax) {
+        VisibilityResult result;
+        result.transmittance = float3(1.0);
+        result.waterHitT = -1.0;
+        return result;
+    }
+};
+
+public float weatherLocalLightConesStrength(WorldPush push) {
+    return max(push.sunUv.z, 0.0);
+}
+
+public bool weatherLocalLightConesEnabled(WorldPush push) {
+    return weatherLocalLightConesStrength(push) > 1.0e-4;
+}
 
 public static const uint WEATHER_FLAG_CLOUDS = 1u << 8u;
 public static const uint WEATHER_FLAG_FOG = 1u << 9u;
@@ -460,10 +485,30 @@ public float weatherFogTimeScale(WorldPush push, SkyState state) {
     return 1.0 + 0.35 * twilight + 0.20 * night + 0.20 * snow;
 }
 
-public void weatherFogSigmas(float3 p, WorldPush push, float densityBase, float baseY, float falloff,
-                             float densityScale, out float surfaceSigma, out float caveSigma) {
+// Mean-one animated rain-sheet modulation of the surface fog layer. Two periodic low-frequency
+// waves in the wind-advected world-XZ domain create vertical rain curtains that drift and fall;
+// the wave numbers and speeds are chosen so the pattern wraps seamlessly with the weather domain
+// period and animation clock. Snow and clear weather leave the factor at one.
+public float weatherRainCurtainFactor(float3 p, WorldPush push) {
+    float rain = saturate(push.weatherMotion.w) * (1.0 - weatherSnowAmount(push));
+    if (rain <= 1.0e-4) {
+        return 1.0;
+    }
+    float2 worldXZ = p.xz + weatherRebaseOriginXZ(push) - push.weatherAdvection.xy;
+    float worldY = p.y + push.rainOcclusion.y;
+    float t = push.weatherMotion.z;
+    float phaseA = worldXZ.x * 0.3926991 + worldXZ.y * 0.1963495 - t * 1.7 + worldY * 0.11;
+    float phaseB = -worldXZ.x * 0.1963495 + worldXZ.y * 0.7853982 + t * 1.1 + worldY * 0.23;
+    float sheet = 0.5 + 0.25 * sin(phaseA) + 0.25 * sin(phaseB * 2.0 + 1.7);
+    float curtain = lerp(0.65, 1.35, smoothstep(0.2, 0.8, sheet));
+    return lerp(1.0, curtain, rain * 0.9);
+}
+
+public void weatherFogSigmasWithOpen(float3 p, WorldPush push, float densityBase, float baseY, float falloff,
+                                     float densityScale, out float open, out float surfaceSigma, out float caveSigma) {
     surfaceSigma = 0.0;
     caveSigma = 0.0;
+    open = 1.0;
     float caveDensity = max(push.weatherFogExtra.z, 0.0);
     bool surfaceOn = weatherFogEnabled(push);
     if (!surfaceOn && caveDensity <= 0.0) {
@@ -471,15 +516,21 @@ public void weatherFogSigmas(float3 p, WorldPush push, float densityBase, float 
     }
     float occlusion = saturate(push.weatherFogExtra.y);
     bool needsOpen = (surfaceOn && occlusion > 0.0) || caveDensity > 0.0;
-    float open = needsOpen ? weatherColumnOpen(p, push) : 1.0;
+    open = needsOpen ? weatherColumnOpen(p, push) : 1.0;
     if (surfaceOn) {
         float height = max(p.y - baseY, 0.0);
         float baseDensity = densityBase * exp(-min(falloff * height, 60.0)) * densityScale;
-        surfaceSigma = baseDensity * lerp(1.0, open, occlusion);
+        surfaceSigma = baseDensity * lerp(1.0, open, occlusion) * weatherRainCurtainFactor(p, push);
     }
     if (caveDensity > 0.0) {
         caveSigma = caveDensity * (1.0 - open);
     }
+}
+
+public void weatherFogSigmas(float3 p, WorldPush push, float densityBase, float baseY, float falloff,
+                             float densityScale, out float surfaceSigma, out float caveSigma) {
+    float open;
+    weatherFogSigmasWithOpen(p, push, densityBase, baseY, falloff, densityScale, open, surfaceSigma, caveSigma);
 }
 
 /** Sky-view atmosphere without the visible celestial sprites. Used as the cloud/fog/water ambient source. */
@@ -1717,7 +1768,10 @@ float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 m
     float storm = weatherStormAmount(push);
     float3 local = float3(0.0);
     uint count = min(push.dynamicLightState.x, push.dynamicLightState.y);
-    if (dynamicLightAddr != 0 && (push.flags & WORLD_FLAG_DYNAMIC_LIGHTS) != 0u && count > 0u) {
+    // With local light cones active, nearby emitters are integrated along the fog march with phase,
+    // occlusion, and density weighting; keeping the midpoint point-light sum would double count.
+    if (!weatherLocalLightConesEnabled(push) && dynamicLightAddr != 0
+            && (push.flags & WORLD_FLAG_DYNAMIC_LIGHTS) != 0u && count > 0u) {
         ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(dynamicLightAddr);
         uint maxLights = min(count, 16u);
         for (uint i = 0u; i < maxLights; ++i) {
@@ -1741,6 +1795,259 @@ float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 m
         ambient += weatherLightningIlluminance(push) * 0.012;
     }
     return min(max(ambient + localBt709, float3(0.0)), float3(HALF_MAX));
+}
+
+public static const int WEATHER_LOCAL_LIGHT_MAX = 8;
+public static const float WEATHER_LOCAL_LIGHT_RADIUS = 20.0;
+public static const float WEATHER_LOCAL_LIGHT_QUERY_RADIUS = 36.0;
+
+// Device addresses for the static emitter light buffer and grid, published per dispatch by the
+// world raygen and half-resolution fog passes from the same WorldPushConstants block.
+public struct WeatherLocalLightBuffers {
+    public uint64_t lightBufAddr;
+    public uint64_t lightGridCellAddr;
+    public uint64_t lightGridSpanAddr;
+    public uint64_t lightLocalAliasAddr;
+};
+public static WeatherLocalLightBuffers weatherLocalLightBuffers = {};
+
+public struct WeatherLocalLight {
+    public float3 pos;         // terrain rebase space
+    public float3 intensity;   // ACEScg luminous intensity (cd)
+    public float3 normal;      // emitter normal for static rectangle lights; zero for isotropic points
+    public float radius;
+    public float sourceRadius;
+    public float weight;
+    public bool areaLight;
+    public bool valid;
+};
+
+public struct WeatherLocalLightSet {
+    public WeatherLocalLight lights[WEATHER_LOCAL_LIGHT_MAX];
+    public int count;
+};
+
+float weatherUnpackUnsignedFloat(uint bits, uint mantissaBits) {
+    uint mantissaMask = (1u << mantissaBits) - 1u;
+    uint mantissa = bits & mantissaMask;
+    uint exponent = (bits >> mantissaBits) & 31u;
+    if (exponent == 0u) {
+        return float(mantissa) * exp2(float(1 - 15 - int(mantissaBits)));
+    }
+    return (1.0 + float(mantissa) / float(1u << mantissaBits))
+            * exp2(float(int(exponent) - 15));
+}
+
+float3 weatherLightRadiance(Light light) {
+    uint packed = light.le;
+    return float3(weatherUnpackUnsignedFloat(packed & 0x7ffu, 6u),
+            weatherUnpackUnsignedFloat((packed >> 11u) & 0x7ffu, 6u),
+            weatherUnpackUnsignedFloat((packed >> 22u) & 0x3ffu, 5u));
+}
+
+float3 weatherLightHalfU(Light light) {
+    return float3(unpackHalf2(light.halfUxy), unpackHalf2(light.halfUzVx).x);
+}
+
+float3 weatherLightHalfV(Light light) {
+    return float3(unpackHalf2(light.halfUzVx).y, unpackHalf2(light.halfVyz));
+}
+
+void weatherInsertLocalLight(inout WeatherLocalLightSet set, WeatherLocalLight cand, int maxCount) {
+    if (maxCount <= 0) {
+        return;
+    }
+    if (set.count >= maxCount && cand.weight <= set.lights[maxCount - 1].weight) {
+        return;
+    }
+    int insertAt = min(set.count, maxCount - 1);
+    while (insertAt > 0 && cand.weight > set.lights[insertAt - 1].weight) {
+        if (insertAt < maxCount) {
+            set.lights[insertAt] = set.lights[insertAt - 1];
+        }
+        insertAt--;
+    }
+    set.lights[insertAt] = cand;
+    if (set.count < maxCount) {
+        set.count++;
+    }
+}
+
+// Collects the nearest volumetric-scattering candidates once per fog march: up to three static
+// emitter rectangle lights from the dense light grid around the query point, plus nearby active
+// dynamic lights (held items, burning entities, emissive mobs). The static spans are bounded and
+// strided when a cell references many lit sections so the per-ray cost stays fixed.
+WeatherLocalLightSet weatherGatherLocalLights(float3 query, WorldPush push, uint64_t dynamicLightAddr) {
+    WeatherLocalLightSet set;
+    set.count = 0;
+    WeatherLocalLightBuffers buffers = weatherLocalLightBuffers;
+    float queryRadiusSq = WEATHER_LOCAL_LIGHT_QUERY_RADIUS * WEATHER_LOCAL_LIGHT_QUERY_RADIUS;
+    if (buffers.lightBufAddr != 0 && buffers.lightGridCellAddr != 0 && buffers.lightGridSpanAddr != 0
+            && push.lightCount > 0u && push.lightGridOrigin.w > 0.0
+            && push.lightGridDims.x > 0 && push.lightGridDims.y > 0 && push.lightGridDims.z > 0) {
+        int3 coord = int3(floor((query - push.lightGridOrigin.xyz) / push.lightGridOrigin.w));
+        if (coord.x >= 0 && coord.y >= 0 && coord.z >= 0
+                && coord.x < push.lightGridDims.x && coord.y < push.lightGridDims.y
+                && coord.z < push.lightGridDims.z) {
+            uint linear = (uint(coord.z) * uint(push.lightGridDims.y) + uint(coord.y))
+                    * uint(push.lightGridDims.x) + uint(coord.x);
+            LightGridCell cell = ConstPtr<LightGridCell>(buffers.lightGridCellAddr)[linear];
+            if (cell.spanCount > 0u) {
+                ConstPtr<LightGridSpan> spans = ConstPtr<LightGridSpan>(buffers.lightGridSpanAddr);
+                ConstPtr<Light> lightBuf = ConstPtr<Light>(buffers.lightBufAddr);
+                uint spanLimit = min(cell.spanCount, 12u);
+                uint stride = max(1u, (cell.spanCount + spanLimit - 1u) / spanLimit);
+                for (uint si = 0u; si < cell.spanCount && si / stride < spanLimit; si += stride) {
+                    LightGridSpan spanEntry = spans[cell.spanOffset + si];
+                    uint firstLight = spanEntry.firstLight;
+                    uint lightCount = spanEntry.packedLightCounts & 0xFFFFu;
+                    if (lightCount == 0u || firstLight >= push.lightCount) {
+                        continue;
+                    }
+                    Light probe = lightBuf[firstLight];
+                    float3 probePos = probe.pos + push.lightRebase.xyz;
+                    float3 probeDelta = probePos - query;
+                    if (dot(probeDelta, probeDelta) > queryRadiusSq) {
+                        continue;
+                    }
+                    uint inspect = min(lightCount, 6u);
+                    for (uint li = 0u; li < inspect; ++li) {
+                        uint lightIndex = firstLight + li;
+                        if (lightIndex >= push.lightCount) {
+                            break;
+                        }
+                        Light l = lightBuf[lightIndex];
+                        float3 le = weatherLightRadiance(l);
+                        float lum = dot(le, ACESCG_LUMA);
+                        if (!(lum > 1.0e-6)) {
+                            continue;
+                        }
+                        float3 halfU = weatherLightHalfU(l);
+                        float3 halfV = weatherLightHalfV(l);
+                        float3 crossUv = cross(halfU, halfV);
+                        float area = 4.0 * length(crossUv);
+                        if (!(area > 1.0e-5)) {
+                            continue;
+                        }
+                        float3 pos = l.pos + push.lightRebase.xyz;
+                        float3 delta = pos - query;
+                        float distSq = dot(delta, delta);
+                        if (distSq > queryRadiusSq) {
+                            continue;
+                        }
+                        float3 normal = crossUv * rsqrt(max(dot(crossUv, crossUv), 1.0e-12));
+                        if ((l.section & 0x40000000u) != 0u) {
+                            normal = -normal;
+                        }
+                        WeatherLocalLight cand;
+                        cand.pos = pos;
+                        cand.intensity = le * area;
+                        cand.normal = normal;
+                        cand.radius = WEATHER_LOCAL_LIGHT_RADIUS;
+                        cand.sourceRadius = clamp(0.5 * sqrt(area), 0.15, 1.0);
+                        cand.weight = lum * area / max(distSq, 1.0);
+                        cand.areaLight = true;
+                        cand.valid = true;
+                        weatherInsertLocalLight(set, cand, 3);
+                    }
+                }
+            }
+        }
+    }
+    uint count = min(push.dynamicLightState.x, push.dynamicLightState.y);
+    if (dynamicLightAddr != 0 && (push.flags & WORLD_FLAG_DYNAMIC_LIGHTS) != 0u && count > 0u) {
+        ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(dynamicLightAddr);
+        uint maxLights = min(count, 16u);
+        for (uint i = 0u; i < maxLights; ++i) {
+            DynamicLight l = lights[i];
+            if ((l.flags & 1u) == 0u || !(l.radius > 0.0)) {
+                continue;
+            }
+            float radius = min(l.radius, WEATHER_LOCAL_LIGHT_RADIUS);
+            float3 delta = l.pos - query;
+            float distSq = dot(delta, delta);
+            if (distSq >= (WEATHER_LOCAL_LIGHT_QUERY_RADIUS + radius)
+                    * (WEATHER_LOCAL_LIGHT_QUERY_RADIUS + radius)) {
+                continue;
+            }
+            float lum = dot(l.intensity, ACESCG_LUMA);
+            if (!(lum > 1.0e-6)) {
+                continue;
+            }
+            WeatherLocalLight cand;
+            cand.pos = l.pos;
+            cand.intensity = l.intensity;
+            cand.normal = float3(0.0);
+            cand.radius = radius;
+            cand.sourceRadius = float((l.flags >> 8u) & 0xFFu) * 0.01;
+            cand.weight = lum / max(distSq, 1.0);
+            cand.areaLight = false;
+            cand.valid = true;
+            weatherInsertLocalLight(set, cand, WEATHER_LOCAL_LIGHT_MAX);
+        }
+    }
+    return set;
+}
+
+// In-scattered BT.709 radiance from the gathered local lights at one fog sample. Each light is
+// modulated by its range window, emitter-normal cosine for area emitters, a forward-scattering
+// phase function, density-weighted extinction along the light-to-sample path, and a shadow ray
+// for the nearest candidates (one at Low/Medium, two at High) so walls and ceilings carve cones.
+public float3 weatherLocalLightSource<T : IWeatherShadowTracer>(
+        float3 p, float3 rd, WorldPush push, WeatherLocalLightSet set,
+        float sigma, int quality, T tracer) {
+    float strength = weatherLocalLightConesStrength(push);
+    if (strength <= 1.0e-4 || set.count <= 0) {
+        return float3(0.0);
+    }
+    int maxLights = quality <= 0 ? 4 : (quality == 1 ? 6 : WEATHER_LOCAL_LIGHT_MAX);
+    int count = min(set.count, maxLights);
+    int maxShadowed = quality >= 2 ? 2 : 1;
+    int shadowed = 0;
+    float3 sum = float3(0.0);
+    for (int i = 0; i < count; ++i) {
+        WeatherLocalLight l = set.lights[i];
+        if (!l.valid) {
+            continue;
+        }
+        float3 toLight = l.pos - p;
+        float distSq = dot(toLight, toLight);
+        float radius = max(l.radius, 0.01);
+        if (distSq <= 1.0e-6 || distSq >= radius * radius) {
+            continue;
+        }
+        float dist = sqrt(distSq);
+        float3 wi = toLight / dist;
+        float cosLight = l.areaLight ? saturate(dot(l.normal, -wi)) : 1.0;
+        if (cosLight <= 0.0) {
+            continue;
+        }
+        float window = 1.0 - smoothstep(0.72, 1.0, dist / radius);
+        if (window <= 0.0) {
+            continue;
+        }
+        float phase = 0.35 * WEATHER_INV_PI + 0.65 * weatherPhase(dot(wi, rd), 0.55);
+        float sourceRadius = max(l.sourceRadius, 0.05);
+        float scatterDist = max(dist, sourceRadius);
+        float pathExtinction = exp(-min(sigma * scatterDist, 20.0));
+        float3 contribution = l.intensity
+                * (window * cosLight * phase * pathExtinction / (scatterDist * scatterDist));
+        float lum = dot(contribution, ACESCG_LUMA);
+        if (!(lum > 1.0e-4)) {
+            continue;
+        }
+        if (shadowed < maxShadowed) {
+            float shadowMax = dist - sourceRadius - 0.05;
+            if (shadowMax > 0.02) {
+                VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax);
+                contribution *= vis.transmittance;
+            }
+            shadowed++;
+        }
+        sum += contribution;
+    }
+    sum *= strength;
+    return min(max(acesCgToBt709(sum), float3(0.0)), float3(HALF_MAX));
 }
 
 public bool weatherGodRaysEnabled(WorldPush push) {
@@ -1790,19 +2097,21 @@ public float weatherShaftTransmittanceAt(Sampler2D cloudTransmittanceMap, float3
  * enabled, single scattering toward the dominant celestial light is shadow-traced in raygen so solid
  * terrain, leaf cutouts, cave mouths, and tinted glass shape visible light shafts.
  */
-public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
-                                        SkyState state, CelestialLight light, bool allowGodRays,
-                                        Sampler2D skyViewLut, uint64_t dynamicLightAddr,
-                                        Sampler2D cloudTransmittanceMap) {
+public WeatherFogSample weatherMarchFog<T : IWeatherShadowTracer>(float3 ro, float3 rd, float tMin, float tMax,
+                                                                 WorldPush push, SkyState state, CelestialLight light,
+                                                                 bool allowGodRays, Sampler2D skyViewLut,
+                                                                 uint64_t dynamicLightAddr,
+                                                                 Sampler2D cloudTransmittanceMap, T tracer) {
     return weatherMarchFogWithQuality(ro, rd, tMin, tMax, push, state, light, allowGodRays,
-            skyViewLut, dynamicLightAddr, cloudTransmittanceMap, -1);
+            skyViewLut, dynamicLightAddr, cloudTransmittanceMap, -1, tracer);
 }
 
-public WeatherFogSample weatherMarchFogWithQuality(float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
-                                                   SkyState state, CelestialLight light, bool allowGodRays,
-                                                   Sampler2D skyViewLut, uint64_t dynamicLightAddr,
-                                                   Sampler2D cloudTransmittanceMap,
-                                                   int qualityOverride) {
+public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
+        float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
+        SkyState state, CelestialLight light, bool allowGodRays,
+        Sampler2D skyViewLut, uint64_t dynamicLightAddr,
+        Sampler2D cloudTransmittanceMap,
+        int qualityOverride, T tracer) {
     WeatherFogSample result;
     result.color = float3(0.0);
     result.transmittance = 1.0;
@@ -1853,6 +2162,13 @@ public WeatherFogSample weatherMarchFogWithQuality(float3 ro, float3 rd, float t
     float3 caveSource = caveOn
             ? weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr)
             : float3(0.0);
+    WeatherLocalLightSet localLights;
+    localLights.count = 0;
+    bool localCones = weatherLocalLightConesEnabled(push) && (surfaceOn || caveOn);
+    if (localCones) {
+        float3 query = ro + rd * (start + clamp((end - start) * 0.5, 0.0, 12.0));
+        localLights = weatherGatherLocalLights(query, push, dynamicLightAddr);
+    }
 
     float transmittance = 1.0;
     float3 color = float3(0.0);
@@ -1870,6 +2186,9 @@ public WeatherFogSample weatherMarchFogWithQuality(float3 ro, float3 rd, float t
         }
         float stepT = exp(-min(sigma * dt, 60.0));
         float3 source = (fogSource * surfaceSigma + caveSource * caveSigma) / sigma;
+        if (localCones && localLights.count > 0) {
+            source += weatherLocalLightSource(p, rd, push, localLights, sigma, quality, tracer);
+        }
         color += transmittance * source * (1.0 - stepT);
         transmittance *= stepT;
         if (transmittance < 0.01) {
@@ -1911,16 +2230,16 @@ public WeatherFogSample weatherMarchFogWithQuality(float3 ro, float3 rd, float t
     return result;
 }
 
-WeatherMediaSample weatherApplyFog(WeatherMediaSample media, float3 ro, float3 rd,
+WeatherMediaSample weatherApplyFog<T : IWeatherShadowTracer>(WeatherMediaSample media, float3 ro, float3 rd,
                                    float t0, float t1, WorldPush push, SkyState state,
                                    CelestialLight light, bool allowGodRays,
                                    Sampler2D skyViewLut, uint64_t dynamicLightAddr,
-                                   Sampler2D cloudTransmittanceMap) {
+                                   Sampler2D cloudTransmittanceMap, T tracer) {
     if (t1 <= t0) {
         return media;
     }
     WeatherFogSample fog = weatherMarchFog(ro, rd, t0, t1, push, state, light, allowGodRays,
-            skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+            skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
     media.color = fog.color + fog.transmittance * media.color;
     media.transmittance *= fog.transmittance;
     return media;
@@ -1938,11 +2257,12 @@ WeatherMediaSample weatherApplyDeck(WeatherMediaSample media, WeatherCloudSample
  * sky. Fog inside a deck interval is integrated by the deck march itself, while the segments around the
  * decks are filled here, so no height range is counted twice or skipped.
  */
-WeatherMediaSample weatherCompositeMedia(WeatherMediaSample media, float3 ro, float3 rd, float tMax,
+WeatherMediaSample weatherCompositeMedia<T : IWeatherShadowTracer>(
+                                         WeatherMediaSample media, float3 ro, float3 rd, float tMax,
                                          WorldPush push, SkyState state, CelestialLight light,
                                          float rayConeSpread, bool allowGodRays,
                                          Sampler2D skyViewLut, uint64_t dynamicLightAddr,
-                                         Sampler2D cloudTransmittanceMap) {
+                                         Sampler2D cloudTransmittanceMap, T tracer) {
     tMax = max(tMax, 0.0);
     float fogLimit = min(max(push.weatherFog.w, 0.0), tMax);
     WeatherCloudSample low = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, false,
@@ -1952,52 +2272,55 @@ WeatherMediaSample weatherCompositeMedia(WeatherMediaSample media, float3 ro, fl
 
     if (!low.intersects && !high.intersects) {
         return weatherApplyFog(media, ro, rd, 0.0, fogLimit, push, state, light, allowGodRays,
-                skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+                skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
     }
 
     if (low.intersects && high.intersects) {
         if (low.entryDistance <= high.entryDistance) {
             media = weatherApplyFog(media, ro, rd, high.exitDistance, fogLimit, push, state, light,
-                    allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+                    allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
             media = weatherApplyDeck(media, high);
             media = weatherApplyFog(media, ro, rd, low.exitDistance, high.entryDistance,
-                    push, state, light, allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+                    push, state, light, allowGodRays, skyViewLut, dynamicLightAddr,
+                    cloudTransmittanceMap, tracer);
             media = weatherApplyDeck(media, low);
             return weatherApplyFog(media, ro, rd, 0.0, low.entryDistance, push, state, light,
-                    allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+                    allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
         }
         media = weatherApplyFog(media, ro, rd, low.exitDistance, fogLimit, push, state, light,
-                allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+                allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
         media = weatherApplyDeck(media, low);
         media = weatherApplyFog(media, ro, rd, high.exitDistance, low.entryDistance,
-                push, state, light, allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+                push, state, light, allowGodRays, skyViewLut, dynamicLightAddr,
+                cloudTransmittanceMap, tracer);
         media = weatherApplyDeck(media, high);
         return weatherApplyFog(media, ro, rd, 0.0, high.entryDistance, push, state, light,
-                allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+                allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
     }
 
     WeatherCloudSample deck = low.intersects ? low : high;
     media = weatherApplyFog(media, ro, rd, deck.exitDistance, fogLimit, push, state, light,
-            allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+            allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
     media = weatherApplyDeck(media, deck);
     return weatherApplyFog(media, ro, rd, 0.0, deck.entryDistance, push, state, light, allowGodRays,
-            skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+            skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
 }
 
 /**
  * Composite weather over a finite segment that ends at a surface. The returned in-scattered color and
  * transmittance multiply the surface contribution in the caller's path throughput.
  */
-public WeatherMediaSample weatherCompositeSegment(float3 ro, float3 rd, float tMax, WorldPush push,
+public WeatherMediaSample weatherCompositeSegment<T : IWeatherShadowTracer>(
+                                                  float3 ro, float3 rd, float tMax, WorldPush push,
                                                   SkyState state, CelestialLight light,
                                                   float rayConeSpread, bool allowGodRays,
                                                   Sampler2D skyViewLut, uint64_t dynamicLightAddr,
-                                                  Sampler2D cloudTransmittanceMap) {
+                                                  Sampler2D cloudTransmittanceMap, T tracer) {
     WeatherMediaSample media;
     media.color = float3(0.0);
     media.transmittance = 1.0;
     return weatherCompositeMedia(media, ro, rd, tMax, push, state, light, rayConeSpread, allowGodRays,
-            skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+            skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
 }
 
 /**
@@ -2073,14 +2396,15 @@ public WeatherMediaAces weatherMergeFogCloudsAces(float3 fogColorAces, float fog
  * weatherStormSunScale(); this function owns only the participating media. Building from the far side
  * backward keeps opacity energy-conserving even when the camera sits between or inside the decks.
  */
-public float3 weatherCompositeSky(float3 background, float3 ro, float3 rd, WorldPush push,
+public float3 weatherCompositeSky<T : IWeatherShadowTracer>(
+                                  float3 background, float3 ro, float3 rd, WorldPush push,
                                   SkyState state, CelestialLight light, float rayConeSpread,
                                   bool allowGodRays, Sampler2D skyViewLut, uint64_t dynamicLightAddr,
-                                  Sampler2D cloudTransmittanceMap) {
+                                  Sampler2D cloudTransmittanceMap, T tracer) {
     WeatherMediaSample media;
     media.color = background;
     media.transmittance = 1.0;
     media = weatherCompositeMedia(media, ro, rd, 10000.0, push, state, light, rayConeSpread,
-            allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap);
+            allowGodRays, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, tracer);
     return media.color;
 }

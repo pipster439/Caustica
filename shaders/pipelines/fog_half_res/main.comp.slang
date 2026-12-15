@@ -159,9 +159,10 @@ float representativeSceneDistanceAndNormal(uint2 halfPix, uint2 renderDims, floa
 [noinline]
 WeatherFogSample fogHalfResMarch(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts,
                                  int quality) {
+    FogRayQueryShadowTracer tracer;
     return weatherMarchFogWithQuality(ro, rd, tMin, tMax, worldPush, fogPathSky,
             fogPathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
-            cloudTransmittanceMap, quality);
+            cloudTransmittanceMap, quality, tracer);
 }
 
 [noinline]
@@ -175,6 +176,10 @@ float3 fogHalfResShafts(float3 ro, float3 rd, float tMin, float tMax, bool allow
 [numthreads(8, 8, 1)]
 void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     worldPush = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    weatherLocalLightBuffers.lightBufAddr = pc.lightBufAddr;
+    weatherLocalLightBuffers.lightGridCellAddr = pc.lightGridCellAddr;
+    weatherLocalLightBuffers.lightGridSpanAddr = pc.lightGridSpanAddr;
+    weatherLocalLightBuffers.lightLocalAliasAddr = pc.lightLocalAliasAddr;
     uint renderW, renderH, halfW, halfH;
     gDepth.GetDimensions(renderW, renderH);
     fogHalfRes.GetDimensions(halfW, halfH);

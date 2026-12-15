@@ -138,6 +138,7 @@ public final class VisualTestDriver {
             case "cloud-motion" -> buildCloudMotion(client);
             case "fog-tail" -> buildFogTail(client);
             case "fog-half-res" -> buildFogHalfRes(client);
+            case "local-light-cones" -> buildLocalLightCones(client);
             case "perf-fog-clouds" -> buildPerfFogClouds(client);
             case "perf-daily" -> buildPerfDaily(client);
             case "restir-stress" -> buildRestirStress(client);
@@ -1729,6 +1730,198 @@ public final class VisualTestDriver {
         };
     }
 
+    private static void buildLocalLightCones(Minecraft client) {
+        prepareOverworld(client, "18000");
+        command(client, "forceload add -24 -24 24 24");
+        command(client, "fill -24 119 -24 24 119 24 grass_block");
+        command(client, "fill -12 120 -12 -12 123 -12 stone");
+        command(client, "fill 12 120 -12 12 123 -12 stone");
+        command(client, "fill 2 124 -8 10 124 -2 stone");
+        command(client, "fill 10 120 -8 10 123 -2 stone");
+        command(client, "setblock -6 120 0 minecraft:glowstone");
+        command(client, "setblock -2 120 4 minecraft:lantern");
+        command(client, "setblock 3 120 2 minecraft:torch");
+        command(client, "setblock 6 120 -5 minecraft:lantern");
+        command(client, "setblock 4 120 -7 minecraft:torch");
+        command(client, "setblock 12 120 -5 minecraft:glowstone");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:torch");
+        command(client, "tp @s 0.5 120.0 14.5 180 6");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.65f);
+            CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.set(1.0f);
+            CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(true);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.012f);
+            CausticaConfig.Rt.Weather.FOG_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL.set(true);
+            CausticaConfig.Rt.Weather.FOG_OCCLUSION.set(1.0f);
+            CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(0.012f);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.GODRAY_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);
+            CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(true);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.set(true);
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(1.0f);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "rain-night-off");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(true));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "rain-night-on");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(0.5f));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "rain-night-strength-low");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(2.0f));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "rain-night-strength-high");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.FOG_QUALITY.set(0);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "rain-night-quality-low");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_QUALITY.set(2));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "rain-night-quality-high");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(false);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "rain-night-halfres-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(false);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.022f);
+            CausticaConfig.Rt.Weather.FOG_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(false);
+        });
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "fog-off");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(true));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-on");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(2.0f));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-strength-high");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(1.0f));
+
+        // Sealed dark room: roof heightmap suppresses the outdoor fog layer, leaving cave dust lit by
+        // the placed static emitters and the held torch.
+        command(client, "fill -16 119 -16 16 126 16 stone");
+        command(client, "fill -15 120 -15 15 124 15 air");
+        command(client, "setblock -8 120 -4 minecraft:lantern");
+        command(client, "setblock 8 120 -4 minecraft:glowstone");
+        command(client, "setblock 0 120 -10 minecraft:torch");
+        command(client, "setblock 4 120 2 minecraft:torch");
+        command(client, "setblock 10 120 -5 minecraft:glowstone");
+        command(client, "tp @s 0.5 120.0 11.5 180 4");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.012f);
+            CausticaConfig.Rt.Weather.FOG_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_OCCLUSION.set(1.0f);
+            CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(0.012f);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.set(true);
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
+        });
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "cave-off");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(true));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "cave-on");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_QUALITY.set(0));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "cave-quality-low");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_QUALITY.set(2));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "cave-quality-high");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0012f);
+            CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(0.012f);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(true);
+        });
+    }
+
     private static void buildPorosity(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "forceload add -16 -16 16 16");
@@ -3017,7 +3210,7 @@ public final class VisualTestDriver {
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} snowEnabled={} precipQuality={} causticsEnabled={} causticQuality={} fogEnabled={} fogDensity={} fogQuality={} fogTail={} fogOcclusion={} fogHalfResEnabled={} fogHalfResQuality={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} cloudTransmittanceMapEnabled={} cloudTransmittanceMapQuality={} cloudFastHigh={} sunSize={} sunQuality={} sunCorona={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} snowEnabled={} precipQuality={} causticsEnabled={} causticQuality={} fogEnabled={} fogDensity={} fogQuality={} fogTail={} fogOcclusion={} fogHalfResEnabled={} fogHalfResQuality={} localLightConesEnabled={} localLightConesStrength={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} cloudTransmittanceMapEnabled={} cloudTransmittanceMapQuality={} cloudFastHigh={} sunSize={} sunQuality={} sunCorona={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
@@ -3034,6 +3227,8 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.FOG_OCCLUSION.get(),
                 CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.get(),
                 CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.get(),
+                CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.get(),
+                CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.get(),
                 CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.get(),
                 CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.get(),
                 CausticaConfig.Rt.Weather.GODRAYS_ENABLED.get(),

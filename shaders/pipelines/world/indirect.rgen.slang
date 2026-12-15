@@ -259,8 +259,9 @@ WeatherMediaAces fullResFogFallback(float3 ro, float3 rd, float tScene, SkyState
                                     CelestialLight light, bool allowShafts) {
     int quality = clamp(int(worldPush.weatherFogExtra.x), 0, 2);
     float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
+    WorldWeatherShadowTracer tracer;
     WeatherFogSample fog = weatherMarchFogWithQuality(ro, rd, 0.0, fogLimit, worldPush, sky, light,
-            allowShafts, skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap, quality);
+            allowShafts, skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap, quality, tracer);
     float3 shafts = weatherGodRayShafts(ro, rd, 0.0, tScene, sky, light, allowShafts);
     WeatherMediaAces result;
     result.color = bt709ToAcesCg(fog.color + shafts);
@@ -437,9 +438,11 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 L += throughput * weatherRadiance;
                 throughput *= merged.transmittance;
             } else {
+                WorldWeatherShadowTracer weatherTracer;
                 WeatherMediaSample weather = weatherCompositeSegment(
                         ro, rd, segmentT, worldPush, pathSky, pathCelestialLight, rayConeSpread,
-                        allowShafts, skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap);
+                        allowShafts, skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap,
+                        weatherTracer);
                 float3 weatherRadiance = bt709ToAcesCg(weather.color
                         + weatherGodRayShafts(ro, rd, 0.0, segmentT, pathSky, pathCelestialLight,
                                 allowShafts));
@@ -999,6 +1002,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
 [shader("raygeneration")]
 void main() {
     worldPush = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    weatherLocalLightBuffers.lightBufAddr = pc.lightBufAddr;
+    weatherLocalLightBuffers.lightGridCellAddr = pc.lightGridCellAddr;
+    weatherLocalLightBuffers.lightGridSpanAddr = pc.lightGridSpanAddr;
+    weatherLocalLightBuffers.lightLocalAliasAddr = pc.lightLocalAliasAddr;
     // Derive this dispatch's directional light once. The same transmittance LUT drives terrain lighting
     // and the visible sun/moon, keeping atmospheric tint consistent across both consumers.
     SkyState pathSky = skyState(worldPush);
@@ -1087,10 +1094,12 @@ void main() {
                         prefixTransmittance = merged.transmittance;
                         pixelPrefixTransmittance = prefixTransmittance;
                     } else {
+                        WorldWeatherShadowTracer prefixTracer;
                         WeatherMediaSample prefix = weatherCompositeSegment(
                                 camOrigin, camDir, prefixDistance, worldPush, pathSky,
                                 pathCelestialLight, segment.rayConeSpread, true,
-                                skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap);
+                                skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap,
+                                prefixTracer);
                         prefixRadiance = bt709ToAcesCg(prefix.color
                                 + weatherGodRayShafts(camOrigin, camDir, 0.0, prefixDistance, pathSky,
                                         pathCelestialLight, true));
