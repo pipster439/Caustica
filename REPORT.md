@@ -1,6 +1,6 @@
-做完了什么：主清单 10 项（雾遮蔽与洞穴尘雾、丁达尔光柱、可调太阳与日冕、AAA 体积云、LabPBR 法线与高光修复、DLSS FG 2x/3x/4x、ReSTIR DI、LOD 修复与质量档、下界/末地天空、雨雪粒子与光照互动及水面焦散）全部实现并验收；另按约定完成 3 个额外项（云/雾 DLSS-RR 运动矢量、解析雾尾、LabPBR 孔隙度湿润）。全部在独立分支 `feat/aaa-visual-upgrade`，`main` 未动。
-没做完什么：`IDEAS.md` 中其余 35 条想法及额外候选 C、E 按约定未做；未在 HDR 显示器上复测 FG/HDR；4x FG 的实显帧率受本机 60Hz 刷新率限制（内部 4x 生成与 FIFO 输出已验证）；LOD 合成场景和少数最重视角 FPS 略低于 120（见性能汇总）。
-哪里需要我看：① 验收使用本地 `run/config/caustica.toml`（云 32 步/6 光步、密度 0.8、detail 4；DLSS-RR `quality=3` 即 Ultra Performance 640×360→1920×1080），代码默认配置更轻但 DLSS 默认 Performance(960×540)，默认档 FPS 会不同；② 云 High 质量档在本配置下只有 54 FPS，High 档较吃性能；③ 4x FG 需在你的 120Hz+ 显示器上确认实显效果；④ 下界天穹只在露天/基岩顶上方可见，屋顶下按设计为猩红雾；⑤ 方块 LabPBR 没有单独开关/质量档（由资源包是否提供 `_n`/`_s` 决定，实体 PBR 有开关）。
+做完了什么：主清单 10 项（雾遮蔽与洞穴尘雾、丁达尔光柱、可调太阳与日冕、AAA 体积云、LabPBR 法线与高光修复、DLSS FG 2x/3x/4x、ReSTIR DI、LOD 修复与质量档、下界/末地天空、雨雪粒子与光照互动及水面焦散）全部实现并验收；3 个额外项（云/雾 DLSS-RR 运动矢量、解析雾尾、LabPBR 孔隙度湿润）与 2 项验收修复（手持发光物品、远景 LOD 颜色/裙墙）及维度天空开关已完成；IDEAS 续作完成 5 项大气/天气/水体、5 项 LabPBR 材质、5 项 LOD、2 项 ReSTIR/动态光提案及 2 项 DLSS FG 生命周期/交换链修复，每项均有独立 commit、运行期开关/质量档与前后对比图（见第 8 节）。全部在独立分支 `feat/aaa-visual-upgrade`，`main` 未动。
+没做完什么：IDEAS 中仍保留未做项——大气 #1 半分辨率雾缓冲、#2 云透射图、#10 体积雨幕/火把光锥；材质 #1 专用线性/各向异性采样器、#4 最大分辨率规范页/BC 存储、#8 完整 LOD 材质数据、#9 裁剪射线锥 LOD/AO 分离；DLSS/ReSTIR #1 半分辨率空间/GI reservoirs；雨 #5 雨滴种群与溅射、#7 后处理雨丝时域累积；以及部分项中的子项（#3 焦散未扩展到 RIS/动态光/天空填充、#6 材质 JSON 覆盖位未完全改权威路径、#5 LOD 动态点光 NEE 仍关闭、#7 HDR+MFG 未在 HDR 显示器复测）。此外本机 60Hz 刷新率限制了 4x FG 实显上限，LOD High/部分重云视角仍可能低于 120 FPS。
+哪里需要我看：① 验收使用本地 `run/config/caustica.toml`（云 32 步/6 光步、DLSS-RR Ultra Performance 640×360→1080p）与本地测试资源包，代码默认配置更轻；② 4x FG 需在你的 120Hz+ 显示器上确认实显观感与延迟，HDR 路径未在 HDR 屏复测；③ 新 LabPBR 功能（尾 mip/POM/电介质发光/GGX/水材质）需带 `_n`/`_s`/`water_still_*` 的资源包才会生效，测试包与 `options.txt` 已恢复关闭；④ 纯正确性项（TBN 测试、无底面水体边界、DLSS/FG 状态重置、交换链格式）用单测+日志证据，无独立视觉差异图；⑤ 尾 mip / 水 PBR / 电介质 GGX 的 A/B 视觉差异较细（指标见 8.3），已在报告给出量化对比；⑥ 部分 IDEAS 仍留待后续，清单与 commit 见 `IDEAS.md`。
 
 ---
 
@@ -276,7 +276,7 @@
 2. **4x FG 实显**：本机测试显示器 60Hz，FIFO 下总 present 被刷新率限制为 60（15 实帧 × 4 = 60），已验证 `interpOk=45`、`fallback=0`、日志 `multiFrameCount 3 (4x)`；需要在 120Hz+ 显示器上确认实际观感与延迟。
 3. **HDR**：HDR+FG 路径已实现但测试机走 SDR 交换链（`HDR: recreating swapchain as native SDR`），未在 HDR 显示器复测。
 4. **下界天空**：下界天穹只在基岩顶上方/露天可见，屋顶下按设计是猩红雾，不是 bug。
-5. **LabPBR 开关/档位**：方块 LabPBR 无独立开关/质量档，由资源包 `_n`/`_s` 是否存在启用；实体 PBR 有开关。若需要显式开关可后续加。
+5. **LabPBR 开关/档位**：主清单阶段方块 LabPBR 由资源包 `_n`/`_s` 是否存在启用；续作新增 `materials.tail-mips`、`materials.parallax.enabled/quality/depth`、`materials.dielectric-emission`、`materials.dielectric-ggx`、`materials.water-pbr` 开关/档位（见第 8 节），仍需资源包提供对应贴图才会产生可见效果。
 6. **LOD**：合成场景 `terrain-lod` 用于检查接缝/缓存/覆盖与质量档，已用修正后的验收驱动重测：`lod-on` 122–124、`Low` 123 达标，`High` 116、`off-after` 113 略低于 120（该场景为高空 64 区块 LOD 覆盖压测，不同于固定地面场景）。
 7. **测试资源包**：`run/resourcepacks/labpbr_test` 保留在本地但已在 `options.txt` 关闭；雪场景用 `fillbiome snowy_plains` 后已恢复 `plains`。
 
@@ -296,3 +296,187 @@ $env:JAVA_TOOL_OPTIONS='-Xmx8G -XX:+UseCompactObjectHeaders -XX:+AlwaysPreTouch 
 
 - 测试脚本：`src/main/java/dev/comfyfluffy/caustica/client/VisualTestDriver.java`。
 - 图像/日志归档：`audit_artifacts/aaa/`；最终固定场景：`audit_artifacts/aaa/final/`。
+
+## 8. IDEAS 续作、验收修复与逐项前后对比
+
+本节覆盖用户补充的“每项给前后对比图”验收标准：所有新增功能均提供运行期开关/质量档、独立 commit、固定场景前后对比图与量化差异；纯正确性修复（无视觉差异或无法用图像表达）给出单测、F3/日志与说明。图像对比指标由 `audit_artifacts/aaa/tools/final_metrics.py` 计算：`meanAbs` 为逐像素 RGB 绝对差均值（0–255），`diffPx>8` 为任一通道差值超过 8 的像素占比。
+
+### 8.1 验收修复前后对比
+
+#### 手持发光物品变黑（HUD 开启）
+
+- 提交：`ad1a1386`（修复）、`46cade48`（单测）、`d938e811`（`lights.held-item.enabled` 开关 + A/B 捕获）。
+- 原因：第一人称手持物品由原版光栅管线画进 UI overlay，不走 RT 世界着色；原版光栅只使用静态方块/天空光照，且 RT 路径取消 `LevelRenderer.render()` 后 `Lighting.Entry.LEVEL` 未安装，导致暗室手持发光物品近乎全黑。
+- 修复：`GameRendererMixin` 在 `renderItemInHand` 注入光坐标，取原版方块光、手持物品自发光（`DynamicLightRules` 配置的发光物品）与附近动态点光（`DynamicLightAccumulator.lightLevelAt`）最大值；手渲染前恢复 `Lighting.Entry.LEVEL` 世界方向光。新增 `lights.held-item.enabled` 开关与设置界面条目。
+- 验证（`audit_artifacts/aaa/hand-fix/`，HUD 开启，`dynamic-close` 场景）：关闭开关（修复前）手持荧石区域暗像素（亮度 <25）占 50.1%，开启后降至 0.2%；整图 `meanAbs=8.86`、`diffPx>8=13.15%`；动态光关闭时手持荧石仍自发光可见（物品区域 p90=119.3、p99=187.3，最大 213）。用户反馈原图 `audit_artifacts/aaa/hand-fix/before-user-report.jpg` 作为问题前证据。
+
+![手持发光-修复前（开关关闭）](audit_artifacts/aaa/hand-fix/02-dynamic-close-mainhand-glowstone-near-wall-before.png)
+![手持发光-修复后（开关开启）](audit_artifacts/aaa/hand-fix/01-dynamic-close-mainhand-glowstone-near-wall.png)
+![手持发光-动态光关闭仍自发光](audit_artifacts/aaa/hand-fix/03-dynamic-close-mainhand-glowstone-near-wall-lights-off.png)
+
+#### 远景 LOD 区块独立与颜色错误
+
+- 提交：`1688c459`（颜色与裙墙修复）、`25765711`（自然地形对比场景）。
+- 原因：旧 LOD 摘要用 `BlockTintSource`/`MapColor` 直接作为颜色（产生粉绿/灰块），且 mesher 对 tile 外边界、缺失摘要（未加载/部分 tile）以及内部缺邻居位置生成直落世界最低点的全高裙墙，看起来像独立浮空板。
+- 修复：`LodSummaryExtractor` 读取方块顶面实际贴图（`BlockStateModelSet` + `BakedQuad.materialInfo().sprite()`）按 alpha 加权平均并乘以生物群系染色，缓存结果；`LodDiskCodec.VERSION=3` 使旧缓存失效；`LodMesher` 删除 tile 外边界/缺失邻居的全高裙墙，仅保留真实高度差的悬崖面。
+- 验证（`audit_artifacts/aaa/lod-fix/`，`terrain-lod` 场景旧图 `audit_artifacts/aaa/lod/` 对比）：
+  - 旧 `lod-on`：亮绿像素 8.20%、粉绿像素 11.53%、远景列方差 38.9；新 `lod-on`：亮绿 0.00%、粉绿 3.45%、列方差 9.7（LOD 关闭基线 8.4）。
+  - 新 `lod-quality-low/high` 亮绿均为 0.00%（旧 10.47%/9.01%）；自然地形 `lod-natural` 关闭/开启 `meanAbs=7.56`、`diffPx>8=28.8%`，远景与近景色调一致。
+  - 用户反馈原图 `audit_artifacts/aaa/lod-fix/before-user-report.jpg` 作为问题前证据。
+
+![LOD-修复前（旧合成场景）](audit_artifacts/aaa/lod/03-terrain-lod-lod-on.png)
+![LOD-修复后（新合成场景）](audit_artifacts/aaa/lod-fix/03-terrain-lod-lod-on.png)
+![LOD-自然地形关闭](audit_artifacts/aaa/lod-fix/01-lod-natural-off.png)
+![LOD-自然地形开启](audit_artifacts/aaa/lod-fix/02-lod-natural-on.png)
+
+#### 下界 / 末地天空（补充开关与前后对比）
+
+- 提交：`7e524f49`（`sky.dimension-sky` 开关 + A/B 捕获）。
+- 验证（`audit_artifacts/aaa/sky-ab/`，`accept-nether`/`accept-end` 同场景切换）：下界关闭（地球天空）mean RGB `[130.3,134.7,143.2]` → 开启（猩红余烬天穹）`[78.8,29.8,13.3]`，`meanAbs=95.66`、`diffPx>8=99.62%`；末地关闭（地球天空）`[107.5,110.2,111.6]` → 开启（靛蓝星云虚空）`[43.4,35.5,59.4]`，`meanAbs=64.53`、`diffPx>8=98.06%`。
+
+![下界天空-关闭（地球天空）](audit_artifacts/aaa/sky-ab/01-accept-nether-nether-before.png)
+![下界天空-开启（维度天空）](audit_artifacts/aaa/sky-ab/03-accept-nether-nether.png)
+![末地天空-关闭（地球天空）](audit_artifacts/aaa/sky-ab/01-accept-end-end-before.png)
+![末地天空-开启（维度天空）](audit_artifacts/aaa/sky-ab/03-accept-end-end.png)
+
+### 8.2 主清单逐项前后对比索引
+
+| 主清单项 | 前（关闭/旧） | 后（开启/新） | 指标/说明 |
+| --- | --- | --- | --- |
+| 体积雾遮蔽 | `final/05-accept-cave-opening-fog-occlusion-off.png` | `final/01-accept-cave-opening.png` | 雾遮蔽开/关 |
+| 洞穴尘雾 | `final/07-accept-cave-opening-cave-dust-off.png` | `final/01-accept-cave-opening.png` | 洞穴尘雾开关 |
+| 丁达尔光柱 | `final/03-accept-cave-opening-shafts-off.png` | `final/01-accept-cave-opening.png` | 光柱开/关 |
+| 太阳大小与日冕 | `final/25-accept-sun-noon-legacy.png` | `final/27-accept-sun-noon.png` / `29-accept-sun-noon-large.png` | 0.4x 旧版 vs 2.5x/5x |
+| 体积云 | `final/41-accept-clouds-shadow-off.png` / `43-...quality-low.png` | `final/39-accept-clouds-shadow-on.png` / `45-...quality-high.png` | 云影/质量档 |
+| LabPBR 法线高光 | `materials/before-01-dynamic-close-mainhand-glowstone-near-wall.png` | `materials/01-dynamic-close-mainhand-glowstone-near-wall.png` | 资源包关/开，差异热图 `materials/diff-wall-pack-on-vs-off.png` |
+| DLSS 帧生成 2x→4x | `fg/final-2x/02-accept-rain-rain-outdoor-debug.png` | `fg/final-4x/02-accept-rain-rain-outdoor-debug.png` | F3 `fg=2x` vs `fg=4x`；最终构建日志 2x `real=30 gen=30` vs 4x `real=15 gen=45` |
+| ReSTIR DI | `restir/off/01-accept-cave-cave-opening.png` | `restir/01-accept-cave-cave-opening.png` | 关/开 A/B |
+| LOD 修复 | `lod/03-terrain-lod-lod-on.png`（旧） | `lod-fix/03-terrain-lod-lod-on.png`（新） | 见 8.1 |
+| 下界/末地天空 | `sky-ab/01-accept-nether-nether-before.png` / `sky-ab/01-accept-end-end-before.png` | `sky-ab/03-accept-nether-nether.png` / `sky-ab/03-accept-end-end.png` | 见 8.1 |
+| 雨/雪/焦散 | `rain-ab/01-...off.png` / `snow/09-...disabled.png` / `caustics/05-...off.png` | `rain-ab/02-...on.png` / `snow/01-...outdoor.png` / `caustics/03-...high.png` | 见 4.10 |
+| 额外 A 云运动矢量 | `extras/motion-before/03-cloud-motion-cloud-motion-view.png` | `extras/motion-after/08-cloud-motion-cloud-motion-view.png` | 运动矢量偏差指标见 5 |
+| 额外 B 解析雾尾 | `extras/fog-tail/01-fog-tail-fog-tail-off.png` | `extras/fog-tail/03-fog-tail-fog-tail-on.png` | 雾尾开/关 |
+| 额外 D LabPBR 孔隙度 | `extras/porosity/porous2/03-porosity-porosity-wet-off.png` | `extras/porosity/porous2/01-porosity-porosity-wet-on.png` | 多孔湿润开/关 |
+
+### 8.3 IDEAS 续作实现与前后对比
+
+所有续作项均保留原有主清单行为不变，新增开关/质量档默认开启（除 `lights.dynamic.quality` 默认 1 为加权采样）。新增固定场景：`lod-features`、`lod-cache`、`lightning-ab`、`wetness-details-ab`、`wetness-secondary-ab`、`underwater-shafts-ab`、`weather-wrap-ab`、`materials-ideas`、`restir-pool`、`dynamic-light-quality`；均通过 `VisualTestDriver` 运行并保存干净截图与 F3 调试截图。
+
+#### 8.3.1 LOD 续作（缓存、发光/熔岩、侧面材质、坡度法线、无底面水体边缘）
+
+| 提交 | 功能 | 运行期开关/配置键 |
+| --- | --- | --- |
+| `559a66a9` | 256 MiB 字节均衡磁盘缓存 + 设置/重载令牌增量更新 | `terrain.lod.disk-cache.max-mib`（8..1024，默认 256） |
+| `c13df387` | LOD 发光方块与熔岩表面（`LOD_PRIM_EMISSIVE/LAVA`，摘要 v4） | `terrain.lod.emissive.enabled` |
+| `9e941d48` | LOD 悬崖侧面材质（摘要 v5，草方块侧面/原木树皮等） | `terrain.lod.side-materials.enabled` |
+| `e560c4cd` | LOD 顶面地形梯度坡度法线 | `terrain.lod.slope-normals.enabled` |
+| `e186f65c` | 无底面水体（海洋）LOD 海床边保持开放，不生成直落裙墙 | 代码修复 + `LodMesherTest` |
+| `88c20eee` | `lod-features` / `lod-cache` A/B 场景 | — |
+
+- 场景 `lod-features`（`audit_artifacts/aaa/ideas/lod/`，关闭云层并冻结曝光，FPS 227–256）：
+  - 侧面材质：`meanAbs=3.59`、`diffPx>8=14.29%`、`max=137`。
+  - 发光/熔岩：`meanAbs=1.61`、`diffPx>8=0.89%`、`max=174`。
+  - 坡度法线：`meanAbs=2.16`、`diffPx>8=4.73%`、`max=124`。
+  - 质量档切换（Immediate → High 重建 → 恢复）：`meanAbs=1.22 / 1.23`、`diffPx>8=0.77% / 0.81%`、`max=112 / 127`，`fps=254–256`。
+- 场景 `lod-cache`（FPS 252–260）：日志中缓存开启时 `tiles=126, summaries=1652, diskLoadsCompleted=1660, summaryExtractions=2919`；关闭缓存后新区域 `summaries=993, summaryExtractions=4025`（`diskLoadsCompleted` 不再增长）；再次开启缓存后 `summaries=1633, diskLoadsCompleted=2300`（+640 磁盘加载）而 `summaryExtractions` 仅 +117，证明缓存命中生效。缓存开/关与开/再次开启截图 `meanAbs=3.87 / 3.09`（差异来自流式加载/时域降噪，不影响功能证据）。
+- 无底面水体海床边缘：无直接视觉差异（运行时海洋场景难以稳定构造），由 `LodMesherTest` 单元测试（floorless water 边界）覆盖；缓存/设置增量由 `LodDiskCacheTest` 等单测覆盖。
+
+![LOD 侧面材质-关](audit_artifacts/aaa/ideas/lod/01-lod-features-lod-side-materials-off.png)
+![LOD 侧面材质-开](audit_artifacts/aaa/ideas/lod/03-lod-features-lod-side-materials-on.png)
+![LOD 发光与熔岩-关](audit_artifacts/aaa/ideas/lod/05-lod-features-lod-emissive-off.png)
+![LOD 发光与熔岩-开](audit_artifacts/aaa/ideas/lod/07-lod-features-lod-emissive-on.png)
+![LOD 坡度法线-关](audit_artifacts/aaa/ideas/lod/09-lod-features-lod-slope-normals-off.png)
+![LOD 坡度法线-开](audit_artifacts/aaa/ideas/lod/11-lod-features-lod-slope-normals-on.png)
+![LOD 质量切换-立即](audit_artifacts/aaa/ideas/lod/13-lod-features-lod-quality-change-immediate.png)
+![LOD 质量切换-High 重建后](audit_artifacts/aaa/ideas/lod/15-lod-features-lod-quality-high-rebuilt.png)
+![LOD 磁盘缓存-开启](audit_artifacts/aaa/ideas/lod/03-lod-cache-lod-cache-on.png)
+![LOD 磁盘缓存-关闭](audit_artifacts/aaa/ideas/lod/05-lod-cache-lod-cache-off.png)
+![LOD 磁盘缓存-再次开启](audit_artifacts/aaa/ideas/lod/07-lod-cache-lod-cache-on-after.png)
+
+#### 8.3.2 大气/天气/雨雪/水体续作
+
+| 提交 | 功能 | 运行期开关/配置键 |
+| --- | --- | --- |
+| `41abaa71` | 双精度风场推进与动画时间环绕（避免长时间世界 f32 量化） | `weather.precision-wrap`（默认 true） |
+| `77c2f848` | 雷暴瞬态闪电（3.2s 槽位、0.95s 多回击包络，驱动云/雾/地形/雨/水洼） | `weather.lightning.enabled/strength/quality` |
+| `c1b6cda9` | 垂直墙面雨痕/滴水、坡面/高度水洼聚集、雪融湿润过渡 | `weather.wetness-details.enabled/quality` |
+| `b5056d77` | 次级光线逐命中天空可见性探测（反射/间接表面遮蔽处保持干燥） | `weather.wetness-secondary-probe` |
+| `a4b1d7ce` | 水下波浪折射光柱、折射模糊与按深度着色水体填充 | `fog.god-rays.underwater`（复用 god-ray quality/strength） |
+
+- 双精度环绕（`weather-wrap-ab`，FPS 184）：大时间 `2,000,000,000` tick 下关闭 = `windOffset=(3072,1024), animationSeconds=1.0E8, rainTime=1.0E8`；开启 = `windOffset=(2956.24,1139.76), animationSeconds=3105.8362, rainTime=8448`。图像 `meanAbs=10.70`、`diffPx>8=45.38%`、`max=64`；`WeatherSystemTest` 覆盖长时间环绕无跳变。
+- 闪电（`lightning-ab`，FPS 146–147）：手动雷暴 `thunder=1`，日志预测并命中峰值 `peak tick=215374, intensity=0.8933`；关闭/开启 `meanAbs=52.84`、`diffPx>8=99.62%`、`max=125`；平均 RGB `[116.9,82.5,30.6] → [138.9,127.6,120.3]`；质量档 0/1/2（低环境闪光/中阴影光柱/高云层补光）均可在设置界面切换。
+- 湿润细节（`wetness-details-ab`，FPS 155–157）：关闭/开启 `meanAbs=8.11`、`diffPx>8=27.64%`、`max=140`；中/高 `meanAbs=8.60`、`diffPx>8=31.52%`、`max=127`；场景含垂直石墙、突出墙柱、1 格凹坑水洼，关闭真实雨丝以隔离表面细节；融雪→湿润过渡在 `WeatherSystem.snowResidual` 与 `rain.slang` 路径实现（本场景未单独切换雪→雨，主清单雪场景已验证积雪）。
+- 次级湿润探测（`wetness-secondary-ab`，FPS 189–190）：雨水在屋檐外湿地面形成水洼，反射屋檐下的白色羊毛墙；关闭探测（复用主命中天空曝光，墙被错误打湿）→ 开启（逐命中向上探测命中屋顶，墙保持干燥）。`meanAbs=10.16`、`diffPx>8=64.43%`、`max=225`，平均 RGB `[92.0,95.9,104.0] → [93.0,98.4,109.1]`，差异集中在下半屏反射区域。
+- 水下光柱/折射模糊/深度填充（`underwater-shafts-ab`，FPS 190）：关闭/开启 `meanAbs=25.93`、`diffPx>8=75.34%`、`max=159`，平均 RGB `[76.3,102.2,155.6] → [118.1,128.5,164.7]`；High/Low 对比 `meanAbs=1.16`、`diffPx>8=0.30%`、`max=98`。
+
+![闪电-关闭](audit_artifacts/aaa/ideas/weather/01-lightning-ab-lightning-off.png)
+![闪电-开启（峰值帧）](audit_artifacts/aaa/ideas/weather/03-lightning-ab-lightning-on.png)
+![湿润细节-关闭](audit_artifacts/aaa/ideas/weather/01-wetness-details-ab-wetness-details-off.png)
+![湿润细节-开启](audit_artifacts/aaa/ideas/weather/03-wetness-details-ab-wetness-details-on.png)
+![湿润细节-High](audit_artifacts/aaa/ideas/weather/05-wetness-details-ab-wetness-details-high.png)
+![次级湿润探测-关闭](audit_artifacts/aaa/ideas/weather/01-wetness-secondary-ab-wetness-secondary-off.png)
+![次级湿润探测-开启](audit_artifacts/aaa/ideas/weather/03-wetness-secondary-ab-wetness-secondary-on.png)
+![水下光柱-关闭](audit_artifacts/aaa/ideas/weather/01-underwater-shafts-ab-underwater-shafts-off.png)
+![水下光柱-开启](audit_artifacts/aaa/ideas/weather/03-underwater-shafts-ab-underwater-shafts-on.png)
+![水下光柱-Low](audit_artifacts/aaa/ideas/weather/05-underwater-shafts-ab-underwater-shafts-low.png)
+![双精度环绕-关闭](audit_artifacts/aaa/ideas/weather/01-weather-wrap-ab-precision-wrap-off.png)
+![双精度环绕-开启](audit_artifacts/aaa/ideas/weather/02-weather-wrap-ab-precision-wrap-on.png)
+
+#### 8.3.3 材质 LabPBR 续作
+
+| 提交 | 功能 | 运行期开关/配置键 |
+| --- | --- | --- |
+| `19055350` | LabPBR green/V 约定与双面 TBN 一致性测试（纯验证） | 无运行期开关（测试 `RtTbnTest` / `RtLabPbrTest`） |
+| `17710b33` | 逐 sprite 尾部 mip 图集（法线/高光/粗糙度收敛到 1×1） | `materials.tail-mips` |
+| `ba51f30d` | 基于法线贴图 alpha 高度场的视差遮挡映射（POM） | `materials.parallax.enabled/quality/depth` |
+| `b979e36b` | 电介质界面发光保留与着色（玻璃/冰/水） | `materials.dielectric-emission` |
+| `eb1690ca` | 粗糙电介质 GGX 反射/折射 + `water_still` 水材质页 | `materials.dielectric-ggx`、`materials.water-pbr` |
+
+- 测试资源包：本地 `run/resourcepacks/labpbr_test`（`stone_n/s`、`glass_s`、`ice_s`、`water_still_s/n`，本地忽略目录）；`pack.mcmeta` 已按 26.2 要求补 `min_format/max_format`；截图后 `run/options.txt` 已恢复 `resourcePacks:[]`。日志确认 `spec=4 normal=2 tailPages=1 tailSprites=150 labPbrEmission=65`。
+- 尾 mip（`tail-mips-off/on`，FPS 158–159）：`meanAbs=1.00`、`diffPx>8=0.23%`、`max=63`（远景收敛差异较小但存在，局部 4998 像素差值 >8）。
+- 视差 POM（`parallax-off/on/high`，FPS 147–159）：关闭/开启 `meanAbs=4.39`、`diffPx>8=14.12%`、`max=129`；Medium/High `meanAbs=1.05`、`diffPx>8=0.18%`、`max=38`。
+- 电介质发光（`dielectric-emission-off/on`，FPS 146，夜间固定 EV=-13）：`meanAbs=85.50`、`diffPx>8=80.53%`、`max=212`，平均 RGB `[0.2,0.2,0.2] → [65.1,78.8,113.3]`。
+- 水 PBR（`water-pbr-off/on`，FPS 153–154）：`meanAbs=1.10`、`diffPx>8=0.30%`、`max=59`；电介质 GGX 水面视角 `meanAbs=1.07`、`diffPx>8=0.53%`、`max=42`；玻璃墙视角 `meanAbs=2.56`、`diffPx>8=7.74%`、`max=68`（FPS 149–159）。
+- TBN 验证项为纯正确性测试，前后画面按设计相同，无独立视觉差异；由 `RtTbnTest`（green/+V、red/U、双面 parity、镜像 UV、掠射夹紧、AO/height）与 `RtLabPbrTest`（金属/非金属/发射/SSS 边界）覆盖，并在 `materials-ideas` 日志中确认资源包被正确加载（`spec=4, normal=2`）。
+
+![POM-关闭](audit_artifacts/aaa/ideas/materials/01-materials-ideas-parallax-off.png)
+![POM-开启](audit_artifacts/aaa/ideas/materials/03-materials-ideas-parallax-on.png)
+![POM-High](audit_artifacts/aaa/ideas/materials/05-materials-ideas-parallax-high.png)
+![尾 mip-关闭](audit_artifacts/aaa/ideas/materials/07-materials-ideas-tail-mips-off.png)
+![尾 mip-开启](audit_artifacts/aaa/ideas/materials/09-materials-ideas-tail-mips-on.png)
+![水 PBR-关闭](audit_artifacts/aaa/ideas/materials/11-materials-ideas-water-pbr-off.png)
+![水 PBR-开启](audit_artifacts/aaa/ideas/materials/13-materials-ideas-water-pbr-on.png)
+![电介质 GGX 水面-关闭](audit_artifacts/aaa/ideas/materials/15-materials-ideas-dielectric-ggx-off.png)
+![电介质 GGX 水面-开启](audit_artifacts/aaa/ideas/materials/17-materials-ideas-dielectric-ggx-on.png)
+![玻璃 GGX-关闭](audit_artifacts/aaa/ideas/materials/19-materials-ideas-glass-ggx-off.png)
+![玻璃 GGX-开启](audit_artifacts/aaa/ideas/materials/21-materials-ideas-glass-ggx-on.png)
+![电介质发光-关闭](audit_artifacts/aaa/ideas/materials/23-materials-ideas-dielectric-emission-off.png)
+![电介质发光-开启](audit_artifacts/aaa/ideas/materials/25-materials-ideas-dielectric-emission-on.png)
+
+#### 8.3.4 ReSTIR / DLSS 帧生成续作
+
+| 提交 | 功能 | 运行期开关/配置键 |
+| --- | --- | --- |
+| `adff178b` | 16×16 tile 预采样 RIS 候选池（`ris_pool/main.comp.slang`）+ `RIS_CANDIDATES` 上限 32 | `lights.restir.tile-pool`、`lights.ris-candidates`（0..32，默认 8） |
+| `e31e96e4` | 动态光源 Vose alias 加权提案 + 质量档（0 Uniform / 1 Weighted / 2 Weighted RIS 4 候选 1 阴影光线） | `lights.dynamic.quality`（默认 1） |
+| `404d24d4` | DLSSG 使用真实交换链 VkFormat、读取前 barrier、UI 帧门控、resize 前 waitIdle | `caustica.rt.fg` / `caustica.rt.fg.multiFrameCount` |
+| `ddefae0a` | destroy 时重置全部 FG/RR probe/failure/session 状态（幂等） | 生命周期修复 |
+
+- RIS 候选池（`restir-pool`，FPS 150–154）：关闭/开启 `meanAbs=1.36`、`diffPx>8=0.70%`、`max=165`；开启候选 8/16 `meanAbs=1.82`、`diffPx>8=1.65%`、`max=172`。候选池保持无偏（平均 RGB 基本一致，差异为噪声模式与采样分布）；日志确认 `risCandidates=8/16, restirEnabled=true, restirTilePool=false/true`。
+- 动态光提案（`dynamic-light-quality`，FPS 142–143）：Uniform/Weighted `meanAbs=3.32`、`diffPx>8=7.38%`、`max=161`；Weighted/Weighted RIS `meanAbs=2.96`、`diffPx>8=6.37%`、`max=158`；日志确认 `dynamicLightQuality=0/1/2`。
+- DLSSG 交换链格式/生命周期修复为非视觉正确性项：由 `RtDlssFgTest`（含反射测试：format/count/size 失效重建、destroy 重置状态）覆盖；最终构建 4x 日志确认 `DLSS-FG feature created: 1920x1081 (render 640x360, nativeSwapchainFormat 44, multiFrameCount 3 (4x), driver max 5)`，2x 日志确认 `nativeSwapchainFormat 44, multiFrameCount 1 (2x)`。最终 2x/4x 运行日志：2x `real=30 gen=30 totalPresentFps=60 interpOk=30 fallback=0`；4x `real=15 gen=45 totalPresentFps=60 interpOk=45 fallback=0`（本机 60Hz 刷新率封顶）；F3 调试对比图见下，差异 `meanAbs=15.0`、`diffPx>8=71.78%`（含 F3 `fg=2x/fg=4x` 文本与帧间差异）。
+
+![ReSTIR tile pool-关闭](audit_artifacts/aaa/ideas/restir/01-restir-pool-ris-pool-off.png)
+![ReSTIR tile pool-开启](audit_artifacts/aaa/ideas/restir/03-restir-pool-ris-pool-on.png)
+![ReSTIR tile pool-16 候选](audit_artifacts/aaa/ideas/restir/05-restir-pool-ris-pool-on-m16.png)
+![动态光 Uniform](audit_artifacts/aaa/ideas/restir/01-dynamic-light-quality-dynamic-quality-uniform.png)
+![动态光 Weighted](audit_artifacts/aaa/ideas/restir/03-dynamic-light-quality-dynamic-quality-weighted.png)
+![动态光 Weighted RIS](audit_artifacts/aaa/ideas/restir/05-dynamic-light-quality-dynamic-quality-weighted-ris.png)
+![FG 2x 调试界面](audit_artifacts/aaa/fg/final-2x/02-accept-rain-rain-outdoor-debug.png)
+![FG 4x 调试界面](audit_artifacts/aaa/fg/final-4x/02-accept-rain-rain-outdoor-debug.png)
+
+#### 8.3.5 非视觉正确性项与最终构建验证
+
+- 纯正确性/生命周期项无独立视觉前后对比图，证据类型如下：`19055350`（TBN 契约单测）、`e186f65c`（无底面水体边界单测）、`559a66a9`（缓存/设置增量单测 + `lod-cache` 日志与截图）、`ddefae0a`（DLSS/FG 状态重置反射单测）、`404d24d4`（交换链格式单测 + FG 运行日志 `nativeSwapchainFormat 44`）。`materials-ideas` 的 F3 调试截图同时展示材质开关状态。
+- 最终构建在合并全部提交后执行 `.\gradlew.bat compileShaders compileJava test --console=plain`：BUILD SUCCESSFUL（shader 编译通过，全部 Java 单元测试通过）。
+- 新增场景帧率（1080p，DLSS-RR Ultra Performance，RT 输出）：LOD 227–260、天气/湿润 146–190、材质 146–159、ReSTIR 142–154；主清单含云场景此前实测 120–147 FPS（云 High 档 54 FPS 为已知性能热点），保持 5070 Ti 1080p 目标区间。所有新功能默认开启，可在设置界面或 `-Dcaustica.*`/`config/caustica.toml` 单独关闭或调档。
