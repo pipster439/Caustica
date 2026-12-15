@@ -9,7 +9,10 @@ import bindings;
 import math;
 import rng;
 import light_sampling;
+import math;
+import rng;
 import trace;
+import water;
 import dynamic_lights;
 
 public struct Reservoir {
@@ -516,6 +519,17 @@ Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 di
 // sample's side of the surface.
 public float3 shadeReservoirDetailed(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb,
                       float3 F0, float rough, bool twoSided, float sss, out float3 visibilityOut) {
+    return shadeReservoirDetailedUnderwater(s, hitPos, n, v, rd, diffAlb, F0, rough, twoSided,
+            sss, visibilityOut, false, float3(0.0, 0.0, 0.0));
+}
+
+// Underwater receivers attenuate the shadow ray's in-water segment with the current medium
+// extinction and apply the wave-refraction caustic when the ray crosses the water surface. The
+// binary visibility used by reservoir reuse stays unchanged (water never blocks a shadow ray), so
+// the final shaded winner carries the same absorption and focusing as celestial/dynamic NEE.
+public float3 shadeReservoirDetailedUnderwater(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd,
+                      float3 diffAlb, float3 F0, float rough, bool twoSided, float sss,
+                      out float3 visibilityOut, bool underwater, float3 waterExtinction) {
     visibilityOut = float3(0.0, 0.0, 0.0);
     if (s.W <= 0.0 || s.phat <= 0.0) {
         return float3(0.0, 0.0, 0.0);
@@ -534,9 +548,17 @@ public float3 shadeReservoirDetailed(Reservoir s, float3 hitPos, float3 n, float
     float3 origin = hitPos + side * n * SURF_BIAS;
     float3 toL = s.pos - origin;
     float dist = length(toL);
+    float3 dir = toL / dist;
     // Stop just short of the sample point so the ray doesn't self-occlude on the emitter's own face.
-    VisibilityResult shadow = visibility(origin, toL / dist, dist * 0.999);
+    VisibilityResult shadow = visibility(origin, dir, dist * 0.999);
     float3 vis = shadow.transmittance;
+    if (underwater) {
+        float inWaterDist = shadow.waterHitT > 0.0 ? shadow.waterHitT : dist;
+        vis *= exp(-max(waterExtinction, float3(0.0)) * inWaterDist);
+        if (shadow.waterHitT > 0.0 && (worldPush.flags & 16u) != 0u) {
+            vis *= waterCaustic(origin + dir * shadow.waterHitT, dir, shadow.waterHitT);
+        }
+    }
     visibilityOut = vis;
     return contrib * vis * s.W;
 }
@@ -545,6 +567,14 @@ public float3 shadeReservoir(Reservoir s, float3 hitPos, float3 n, float3 v, flo
                       float3 F0, float rough, bool twoSided, float sss) {
     float3 vis;
     return shadeReservoirDetailed(s, hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss, vis);
+}
+
+public float3 shadeReservoirUnderwater(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd,
+                      float3 diffAlb, float3 F0, float rough, bool twoSided, float sss,
+                      bool underwater, float3 waterExtinction) {
+    float3 vis;
+    return shadeReservoirDetailedUnderwater(s, hitPos, n, v, rd, diffAlb, F0, rough, twoSided,
+            sss, vis, underwater, waterExtinction);
 }
 
 // Primary-hit ReSTIR DI. Generates the initial RIS reservoir, reuses the reprojected previous-frame
@@ -556,6 +586,17 @@ public void shadeRestirPrimary(float3 hitPos, float3 n, float3 v, float3 rd,
                                float3 diffAlb, float3 F0, float rough, float sss,
                                uint2 dimensions, uint pixelIndex,
                                inout uint seed, inout uint proposalSeed,
+                               out float3 directRadiance) {
+    shadeRestirPrimaryUnderwater(hitPos, n, v, rd, diffAlb, F0, rough, sss,
+            dimensions, pixelIndex, seed, proposalSeed, false,
+            float3(0.0, 0.0, 0.0), directRadiance);
+}
+
+public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, float3 rd,
+                               float3 diffAlb, float3 F0, float rough, float sss,
+                               uint2 dimensions, uint pixelIndex,
+                               inout uint seed, inout uint proposalSeed,
+                               bool underwater, float3 waterExtinction,
                                out float3 directRadiance) {
     RestirSettings settings = restirSettings();
     uint frameTag = worldPush.frameIndex;
@@ -645,8 +686,8 @@ public void shadeRestirPrimary(float3 hitPos, float3 n, float3 v, float3 rd,
         r.W = min(r.W, maxW);
         r.wSum = wSum;
         float3 visVec;
-        directRadiance = shadeReservoirDetailed(r, hitPos, n, v, rd, diffAlb, F0, rough,
-                false, sss, visVec);
+        directRadiance = shadeReservoirDetailedUnderwater(r, hitPos, n, v, rd, diffAlb, F0, rough,
+                false, sss, visVec, underwater, waterExtinction);
         float visibility = clamp(max(visVec.r, max(visVec.g, visVec.b)), 0.0, 1.0);
         restirStoreRecord(pixelIndex, restirMakeRecord(r, hitCamRel, n, frameTag, visibility));
     } else {

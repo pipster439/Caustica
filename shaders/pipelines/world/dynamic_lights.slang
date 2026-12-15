@@ -11,6 +11,7 @@ import bindings;
 import math;
 import rng;
 import trace;
+import water;
 
 public static const uint DYNAMIC_LIGHT_ACTIVE = 1u;
 public static const uint DYNAMIC_LIGHT_WATER_SENSITIVE = 1u << 1u;
@@ -153,13 +154,32 @@ DynamicLightCandidate evaluateDynamicLight(DynamicLight light, float3 hitPos, fl
 }
 
 float3 shadeDynamicLightCandidate(DynamicLightCandidate c) {
+    return shadeDynamicLightCandidate(c, false, float3(0.0, 0.0, 0.0));
+}
+
+// Underwater receivers attenuate the in-water part of the shadow ray with the current medium's
+// Beer-Lambert extinction. When the ray crosses the water surface to reach an above-water emitter,
+// the same wave-refraction caustic used by celestial NEE focuses the transmitted light at the exit
+// point. Submerged emitters get absorption over the whole shadow segment and no surface caustic.
+float3 shadeDynamicLightCandidate(DynamicLightCandidate c, bool underwater, float3 waterExtinction) {
     if (!c.valid) {
         return float3(0.0, 0.0, 0.0);
     }
     float3 vis = float3(1.0, 1.0, 1.0);
     if (c.castShadow) {
-        vis = visibility(c.origin, c.shadowDelta / c.shadowDistance,
-                c.shadowDistance - c.sourceRadius, c.shadowCullMask).transmittance;
+        float3 dir = c.shadowDelta / c.shadowDistance;
+        VisibilityResult shadow = visibility(c.origin, dir,
+                c.shadowDistance - c.sourceRadius, c.shadowCullMask);
+        vis = shadow.transmittance;
+        if (underwater) {
+            float inWaterDist = shadow.waterHitT > 0.0 ? shadow.waterHitT : c.shadowDistance;
+            vis *= exp(-max(waterExtinction, float3(0.0)) * inWaterDist);
+            if (shadow.waterHitT > 0.0 && (worldPush.flags & 16u) != 0u) {
+                vis *= waterCaustic(c.origin + dir * shadow.waterHitT, dir, shadow.waterHitT);
+            }
+        }
+    } else if (underwater) {
+        vis *= exp(-max(waterExtinction, float3(0.0)) * c.shadowDistance);
     }
     return c.contribution * vis;
 }
@@ -172,6 +192,14 @@ float3 shadeDynamicLightCandidate(DynamicLightCandidate c) {
 public float3 shadeDynamicLightsNee(float3 hitPos, float3 n, float3 v,
                                     float3 diffAlb, float3 F0, float rough,
                                     bool twoSided, inout uint seed) {
+    return shadeDynamicLightsNeeUnderwater(hitPos, n, v, diffAlb, F0, rough, twoSided, seed,
+            false, float3(0.0, 0.0, 0.0));
+}
+
+public float3 shadeDynamicLightsNeeUnderwater(float3 hitPos, float3 n, float3 v,
+                                    float3 diffAlb, float3 F0, float rough,
+                                    bool twoSided, inout uint seed,
+                                    bool underwater, float3 waterExtinction) {
     if (!dynamicLightsActive()) {
         return float3(0.0, 0.0, 0.0);
     }
@@ -213,7 +241,8 @@ public float3 shadeDynamicLightsNee(float3 hitPos, float3 n, float3 v,
             return float3(0.0, 0.0, 0.0);
         }
         // (1/M) * wSum * f(winner) / phat(winner), with visibility folded into f(winner).
-        return shadeDynamicLightCandidate(winner) * (wSum / (float(candidateCount) * phatWinner));
+        return shadeDynamicLightCandidate(winner, underwater, waterExtinction)
+                * (wSum / (float(candidateCount) * phatWinner));
     }
 
     uint index;
@@ -234,5 +263,5 @@ public float3 shadeDynamicLightsNee(float3 hitPos, float3 n, float3 v,
     if (!candidate.valid) {
         return float3(0.0, 0.0, 0.0);
     }
-    return shadeDynamicLightCandidate(candidate) * estimatorScale;
+    return shadeDynamicLightCandidate(candidate, underwater, waterExtinction) * estimatorScale;
 }

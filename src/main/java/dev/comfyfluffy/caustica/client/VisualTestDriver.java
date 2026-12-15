@@ -131,6 +131,7 @@ public final class VisualTestDriver {
             case "restir-pool" -> buildRestirPool(client);
             case "restir-fixes" -> buildRestirFixes(client);
             case "restir-gi" -> buildRestirGi(client);
+            case "caustics-water" -> buildCausticsWater(client);
             case "dynamic-light-quality" -> buildDynamicLightQuality(client);
             case "snow" -> buildSnow(client);
             case "cloud-motion" -> buildCloudMotion(client);
@@ -2133,6 +2134,114 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.set(true);
             CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.set(1);
             CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.set(false);
+        });
+    }
+
+    private static void buildCausticsWater(Minecraft client) {
+        command(client, "gamemode spectator");
+        command(client, "gamerule advance_time false");
+        command(client, "time set 6000");
+        command(client, "weather clear");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "kill @e[type=minecraft:blaze]");
+        command(client, "kill @e[type=minecraft:magma_cube]");
+        command(client, "forceload add 148 -16 180 16");
+        // Open-air water pool with a smooth quartz floor and a dynamic blaze light hovering above
+        // the surface, so caustics are exercised through the water surface by both sky fill/direct
+        // light and the dynamic point light.
+        command(client, "fill 156 118 -4 172 118 12 stone");
+        command(client, "fill 157 119 -3 171 119 11 smooth_quartz");
+        command(client, "fill 156 119 -4 172 124 -4 stone");
+        command(client, "fill 156 119 12 172 124 12 stone");
+        command(client, "fill 156 119 -4 156 124 12 stone");
+        command(client, "fill 172 119 -4 172 124 12 stone");
+        command(client, "fill 157 120 -3 171 123 11 water");
+        command(client, "fill 157 124 -3 171 124 11 air");
+        command(client, "summon minecraft:blaze 164 126 4");
+        command(client, "tp @s 164.5 120.8 8.5 180 28");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2);
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(false);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 120, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-noon-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(0);
+        });
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-noon-low");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-noon-medium");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(2));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-noon-high");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(false);
+        });
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-noon-dynamic-off");
+
+        command(client, "time set 18000");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(false);
+            setFrozenManualEv(3.0f);
+        });
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "caustics-midnight-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(0);
+        });
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-midnight-low");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-midnight-medium");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(2));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-midnight-high");
+        step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "caustics-midnight-dynamic-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
         });
     }
 

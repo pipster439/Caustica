@@ -343,11 +343,13 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
     if (localRisOn) {
         Reservoir r = risInitialPerPixel(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
                 seed, proposalSeed);
-        L += shadeReservoir(r, hitPos, n, v, rd, diffAlb, F0, rough, false, sss);
+        L += shadeReservoirUnderwater(r, hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
+                medium.water, medium.extinction);
     }
 
     if (!farLod) {
-        L += shadeDynamicLights(hitPos, n, v, diffAlb, F0, rough, false, seed);
+        L += shadeDynamicLightsNeeUnderwater(hitPos, n, v, diffAlb, F0, rough, false, seed,
+                medium.water, medium.extinction);
     }
 
     if (sss > 0.0 && !farLod) {

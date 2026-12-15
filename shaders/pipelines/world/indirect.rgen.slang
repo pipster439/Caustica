@@ -261,6 +261,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
     // diffuse-sampled continuation rays — those are already covered by the sun NEE, so the tiny disc
     // would be a double-counted firefly. Reset true on every specular/water bounce, false on a diffuse one.
     bool showCelestial = seg.showCelestial;
+    // True while the current path segment was spawned as a diffuse continuation from an underwater
+    // receiver. If that segment refracts out through the water surface, its sky/above-water radiance
+    // is focused by the same wave caustic as direct light (the non-sun sky fill term).
+    bool underwaterSkyFill = false;
     bool hasCelestialLight = max(celestialLight.illuminance.r,
             max(celestialLight.illuminance.g, celestialLight.illuminance.b)) > 0.0;
     // Pass B treats every hit it sees as one indirect-depth step, regardless of material or selected
@@ -288,6 +292,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
 #endif
 
         bool miss = payload.hitT < 0.0;
+        bool skyFillRay = underwaterSkyFill;
+        underwaterSkyFill = false;
         if (miss && medium.current.water) {
             // A ray still in water should leave through a water interface. A miss instead means the
             // streamed/open volume has no known exit; do not reinterpret that unknown region as air
@@ -519,6 +525,15 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 rd = normalize(transmittedDir);
                 ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, transmitBias);
                 rayConeSpread = refractedConeSpread;
+                // Sky fill from an underwater diffuse receiver leaves through the wave surface: focus
+                // it once at the exit point with the chromatic caustic field. Celestial direct light
+                // already carries its own caustic through NEE and the sun disc is hidden on diffuse
+                // rays, so this term never double-counts the direct sun.
+                if (skyFillRay && isWater && !entering && medium.current.water) {
+                    if (waterWaves) {
+                        throughput *= waterCaustic(hitPos, rd, payload.hitT);
+                    }
+                }
                 // Crossing into or out of the volume. Absorption is the medium's job from here, so the
                 // tint is NOT also multiplied into the throughput — that would double-count it.
                 if (entering) {
@@ -616,11 +631,13 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 float3 v = -rd;
                 Reservoir r = risInitial(hitPos, n, v, rd, albedo, float3(0.0, 0.0, 0.0), 1.0,
                                          true, 0.0, pix, dimensions, seed, proposalSeed);
-                L += throughput * shadeReservoir(r, hitPos, n, v, rd, albedo, float3(0.0, 0.0, 0.0), 1.0,
-                                                 true, 0.0);
+                L += throughput * shadeReservoirUnderwater(r, hitPos, n, v, rd, albedo,
+                                                 float3(0.0, 0.0, 0.0), 1.0, true, 0.0,
+                                                 medium.current.water, medium.current.extinction);
             }
-            L += throughput * shadeDynamicLights(hitPos, n, -rd, albedo,
-                    float3(0.0, 0.0, 0.0), 1.0, true, seed);
+            L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, -rd, albedo,
+                    float3(0.0, 0.0, 0.0), 1.0, true, seed,
+                    medium.current.water, medium.current.extinction);
 
             if (bounce >= maxBounces) {
                 break;
@@ -630,6 +647,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             rd = cosineDir(n, seed);
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse receiver: direct sun/moon was handled by NEE above
+            underwaterSkyFill = medium.current.water;
             continue;
         }
 
@@ -784,8 +802,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             bool primaryRestir = restirActive() && bounce == 0 && hitDepth == 0 && sampleIndex == 0u;
             if (primaryRestir) {
                 float3 directRadiance;
-                shadeRestirPrimary(hitPos, n, v, rd, diffAlb, F0, rough, activeSss,
-                        dimensions, pixelIndex, seed, proposalSeed, directRadiance);
+                shadeRestirPrimaryUnderwater(hitPos, n, v, rd, diffAlb, F0, rough, activeSss,
+                        dimensions, pixelIndex, seed, proposalSeed,
+                        medium.current.water, medium.current.extinction, directRadiance);
                 // One reservoir per pixel replaces the per-sample primary emitter RIS estimate;
                 // scale by spp so the final /spp store preserves the direct-light energy.
                 L += throughput * directRadiance * float(max(worldPush.spp, 1u));
@@ -793,15 +812,17 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             } else if (!(restirActive() && bounce == 0 && hitDepth == 0)) {
                 Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
                                          pix, dimensions, seed, proposalSeed);
-                L += throughput * shadeReservoir(r, hitPos, n, v, rd, diffAlb, F0, rough, false,
-                                                 activeSss);
+                L += throughput * shadeReservoirUnderwater(r, hitPos, n, v, rd, diffAlb, F0,
+                                                 rough, false, activeSss,
+                                                 medium.current.water, medium.current.extinction);
             }
         }
         // Dynamic point lights use the same Cook–Torrance split as celestial NEE, with one uniformly
         // selected light per vertex and a finite support radius. Their shadow rays go through the same
         // TLAS, so held items and burning mobs cast real ray-traced shadows.
         if (!skipDirectLighting && !farLod) {
-            L += throughput * shadeDynamicLights(hitPos, n, v, diffAlb, F0, rough, false, seed);
+            L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, v, diffAlb, F0, rough,
+                    false, seed, medium.current.water, medium.current.extinction);
         }
 
         // Thin-surface SSS transmission. Light entering from the back face scatters through toward the
@@ -886,6 +907,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             rd = cosineDir(n, seed);
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
+            underwaterSkyFill = medium.current.water;
             if (giCoveredDiffuse) {
                 giSkipDirectBounce = bounce + 1;
             }
