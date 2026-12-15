@@ -278,7 +278,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                         float3 prefixRadiance,
                         float prefixTransmittance,
                         inout bool restirWritten,
-                        inout bool restirGiWritten) {
+                        inout bool restirGiWritten,
+                        inout bool restirGiNonOwnerCached,
+                        inout bool restirGiNonOwnerCovered) {
     // The primary pass consumes the camera-to-dielectric interface and queues the post-interface
     // branches. The media in front of that interface is therefore not part of any segment traced here,
     // so the caller integrates it once and hands in the in-scatter and transmittance. Both Fresnel
@@ -433,7 +435,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                         clouds, ro, worldPush);
                 float3 weatherRadiance = merged.color;
                 if (miss) {
-                    float3 sky = payloadSky();
+                    float3 sky = skipDirectLighting ? float3(0.0) : payloadSky();
                     L += throughput * (weatherRadiance + merged.transmittance * sky);
                     break;
                 }
@@ -449,7 +451,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                         + weatherGodRayShafts(ro, rd, 0.0, segmentT, pathSky, pathCelestialLight,
                                 allowShafts));
                 if (miss) {
-                    float3 sky = payloadSky();
+                    float3 sky = skipDirectLighting ? float3(0.0) : payloadSky();
                     L += throughput * (weatherRadiance + weather.transmittance * sky);
                     break;
                 }
@@ -461,8 +463,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // world.rmiss writes clear-sky radiance (gradient + sun/moon disc + stars) into the payload's
             // surface words as a full float3, so this is absolute scene units with nothing to undo. The
             // packed show-celestial flag decides whether this path segment may see the bright disc.
-            // GI already includes clear-sky misses on the bounce it replaces, so the main path skips
-            // the duplicate sky term there; weather media composites its own sky and breaks above.
+            // GI already includes sky misses (attenuated by the same weather transmittance when weather
+            // media are active), so the main path skips the duplicate sky term there; weather media
+            // still adds its in-scatter and breaks above.
             if (!skipDirectLighting) {
                 L += throughput * payloadSky();
             }
@@ -947,12 +950,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             }
         }
 
-        // ReSTIR GI resamples the diffuse lobe's first bounce direct lighting (and clear-sky fill on a
-        // secondary miss) across pixels and frames. Owner pixels compute/write the reservoir once per
-        // frame and scale the estimate by spp; non-owner half-resolution pixels deterministically
-        // validate the previous owner record for every sample so coverage stays consistent, and add
-        // the estimate once. Invalid non-owner records fall back to the main-path bounce-1 direct
-        // lighting below instead of darkening silhouettes or freshly reset frames.
+        // ReSTIR GI resamples the diffuse lobe's first bounce direct lighting and sky fill across
+        // pixels and frames. Owner pixels compute/write the reservoir once per frame and scale the
+        // estimate by spp; non-owner half-resolution pixels validate the previous owner record once
+        // at sampleIndex 0, cache its coverage for the remaining samples of the pixel, and add the
+        // estimate once. Invalid non-owner records fall back to the main-path bounce-1 direct lighting
+        // below instead of darkening silhouettes or freshly reset frames.
         bool giCoveredDiffuse = false;
         if (restirGiActive() && bounce == 0 && hitDepth == 0 && !farLod && maxBounces >= 1
                 && luminance(diffAlb) > 1.0e-4 && !exactSpecular) {
@@ -964,12 +967,18 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 bool owner = restirGiOwner(pix, giSettings);
                 bool giCovered = false;
                 float3 giRadiance = float3(0.0);
-                if (sampleIndex == 0u || !owner) {
+                if (sampleIndex == 0u) {
                     giRadiance = shadeRestirGi(hitPos, n, medium.current,
                             rayConeWidth, rayConeSpread, pix, dimensions,
                             restirGiWritten, giCovered);
-                } else {
+                    if (!owner) {
+                        restirGiNonOwnerCached = true;
+                        restirGiNonOwnerCovered = giCovered;
+                    }
+                } else if (owner) {
                     giCovered = true;
+                } else if (restirGiNonOwnerCached) {
+                    giCovered = restirGiNonOwnerCovered;
                 }
                 giCoveredDiffuse = giCovered;
                 if (giCovered && sampleIndex == 0u) {
@@ -1163,11 +1172,14 @@ void main() {
                 }
             }
         }
+        bool restirGiNonOwnerCached = false;
+        bool restirGiNonOwnerCovered = false;
         for (uint s = 0u; s < spp; ++s) {
             frameRadiance += tracePath(segment, uint2(pix), dimensions, pixelIndex,
                     s + leaf * spp, pathSky, pathCelestialLight, waterSkyRadiance,
                     hasPrefix ? prefixRadiance : float3(0.0),
-                    hasPrefix ? prefixTransmittance : 1.0, restirWritten, restirGiWritten);
+                    hasPrefix ? prefixTransmittance : 1.0, restirWritten, restirGiWritten,
+                    restirGiNonOwnerCached, restirGiNonOwnerCovered);
         }
         if (packed.nextRecord == PATH_NO_NEXT) {
             break;

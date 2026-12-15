@@ -7,8 +7,9 @@
 // so the finalized estimate is L_o * W; half-resolution non-owner pixels apply the same cosine-pdf
 // ratio between their receiver and the owner record. Dielectric secondary hits contribute zero here
 // because the main path continues through dielectrics for their reflection/refraction radiance.
-// Under weather media or underwater medium, sky misses are excluded from GI and left to the main
-// path's media/caustic compositing so sky fill is counted once.
+// In air, sky misses are resampled with the same approximate weather segment transmittance as the
+// main path; underwater sky misses stay with the main path's dielectric/caustic compositing so sky
+// fill is counted once.
 module restir_gi;
 
 import world_common;
@@ -179,12 +180,143 @@ public bool restirGiPrimaryMatches(RestirGiReservoir rec, uint frameTag, float3 
     return dot(delta, delta) <= tolerance * tolerance;
 }
 
+// Cloud-deck transmittance over one slab-crossing segment. Only invoked when the segment actually
+// intersects the deck; two midpoint density samples approximate the deck optical depth used by the
+// main path's cloud march while keeping reservoir validation cheap.
+[noinline]
+float restirGiCloudDeckTransmittance(float3 ro, float3 rd, float tMax, bool high) {
+    bool enabled = high ? weatherHighCloudsEnabled(worldPush) : weatherLowCloudsEnabled(worldPush);
+    if (!enabled) {
+        return 1.0;
+    }
+    float baseY = high ? weatherHighCloudBaseY(worldPush) : weatherLowCloudBaseY(worldPush);
+    float thickness = high ? worldPush.weatherHighClouds.w : worldPush.weatherClouds.w;
+    if (!(thickness > 0.0)) {
+        return 1.0;
+    }
+    float topY = baseY + thickness;
+    float y0 = ro.y - baseY;
+    float y1 = ro.y - topY;
+    float t0;
+    float t1;
+    if (abs(rd.y) < 1.0e-5) {
+        if (y0 >= 0.0 && y1 <= 0.0) {
+            t0 = 0.0;
+            t1 = tMax;
+        } else {
+            return 1.0;
+        }
+    } else {
+        float a = -y0 / rd.y;
+        float b = -y1 / rd.y;
+        t0 = max(min(a, b), 0.0);
+        t1 = min(max(a, b), tMax);
+    }
+    if (!(t1 > t0)) {
+        return 1.0;
+    }
+    float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
+    float dt = (t1 - t0) * 0.5;
+    float opticalDepth = 0.0;
+    for (int i = 0; i < 2; ++i) {
+        float t = t0 + (float(i) + 0.5) * dt;
+        float3 p = ro + rd * t;
+        float density = high ? weatherHighCloudDensity(p, worldPush, true)
+                             : weatherLowCloudDensity(p, worldPush, true);
+        if (density > 0.0) {
+            opticalDepth += density * extinction * dt;
+        }
+    }
+    return exp(-min(opticalDepth, 60.0));
+}
+
+// Approximate weather transmittance (height fog, cave dust, and cloud decks) along the segment from
+// the primary receiver to a secondary vertex or sky point. Mirrors the main path's
+// weatherCompositeSegment transmittance: fog uses the same density field and tail rule with two
+// samples for short secondary segments and four samples plus a two-sample tail for sky rays; cloud
+// decks add slab optical depth only when the segment crosses them.
+[noinline]
+float3 restirGiWeatherTransmittance(float3 primaryHit, float3 secondaryPos, bool sky) {
+    if (!weatherCloudsEnabled(worldPush) && !weatherAnyFogEnabled(worldPush)) {
+        return float3(1.0);
+    }
+    float3 delta = secondaryPos - primaryHit;
+    float dist2 = dot(delta, delta);
+    if (!(dist2 > 1.0e-12)) {
+        return float3(1.0);
+    }
+    float dist = sqrt(dist2);
+    float3 rd = delta / dist;
+    float tMax = sky ? 10000.0 : dist;
+    float transmittance = 1.0;
+    if (weatherAnyFogEnabled(worldPush)) {
+        float fogLimit = max(worldPush.weatherFog.w, 0.0);
+        float start = 0.0;
+        float end = min(tMax, fogLimit);
+        if (end > start) {
+            int steps = sky ? 4 : 2;
+            float dt = (end - start) / float(steps);
+            float baseY = weatherFogBaseY(worldPush);
+            float densityBase = max(worldPush.weatherFog.x, 0.0);
+            float falloff = max(worldPush.weatherFog.z, 0.0);
+            float densityScale = weatherFogTimeScale(worldPush, skyState(worldPush));
+            float opticalDepth = 0.0;
+            for (int i = 0; i < steps; ++i) {
+                float t = start + (float(i) + 0.5) * dt;
+                float3 p = primaryHit + rd * t;
+                float surfaceSigma;
+                float caveSigma;
+                weatherFogSigmas(p, worldPush, densityBase, baseY, falloff, densityScale,
+                        surfaceSigma, caveSigma);
+                float sigma = surfaceSigma + caveSigma;
+                if (sigma > 0.0) {
+                    opticalDepth += min(sigma * dt, 60.0);
+                }
+            }
+            if (weatherFogEnabled(worldPush)
+                    && (worldPush.flags & WORLD_FLAG_FOG_TAIL) != 0u
+                    && tMax > fogLimit + 1.0e-3) {
+                float tailLimit = max(fogLimit, 512.0);
+                float tailEnd = min(tMax, fogLimit + tailLimit);
+                float tailLen = tailEnd - fogLimit;
+                if (tailLen > 0.0) {
+                    int tailSamples = 2;
+                    float tailDt = tailLen / float(tailSamples);
+                    for (int j = 0; j < tailSamples; ++j) {
+                        float t = fogLimit + (float(j) + 0.5) * tailDt;
+                        float3 p = primaryHit + rd * t;
+                        float surfaceSigma;
+                        float caveSigma;
+                        weatherFogSigmas(p, worldPush, densityBase, baseY, falloff, densityScale,
+                                surfaceSigma, caveSigma);
+                        if (surfaceSigma > 0.0) {
+                            opticalDepth += min(surfaceSigma * tailDt, 60.0);
+                        }
+                    }
+                }
+            }
+            transmittance *= exp(-min(opticalDepth, 60.0));
+        }
+    }
+    if (weatherCloudsEnabled(worldPush)) {
+        transmittance *= restirGiCloudDeckTransmittance(primaryHit, rd, tMax, false);
+        transmittance *= restirGiCloudDeckTransmittance(primaryHit, rd, tMax, true);
+    }
+    return float3(saturate(transmittance));
+}
+
 public float3 restirGiSegmentRadiance(float3 rawRadiance, bool sky, float3 primaryHit,
                                       float3 secondaryPos, Medium medium) {
+    if (max(rawRadiance.r, max(rawRadiance.g, rawRadiance.b)) <= 0.0) {
+        return float3(0.0);
+    }
     float3 result = rawRadiance;
     if (!sky && any(medium.extinction > 0.0)) {
         float dist = length(secondaryPos - primaryHit);
         result *= exp(-medium.extinction * dist);
+    }
+    if (!medium.water) {
+        result *= restirGiWeatherTransmittance(primaryHit, secondaryPos, sky);
     }
     return result;
 }
@@ -485,10 +617,9 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
     float3 primaryRel = primaryHit - worldPush.camOffset;
     float depth = length(primaryRel);
     float3 currentRelPrevCam = primaryRel + worldPush.camDelta;
-    // Sky fill is resampled only in clear air; with weather media or underwater medium the main
-    // path composites the sky/weather/caustic term once on its own bounce-1 ray.
-    bool skyAllowed = !medium.water
-            && !weatherCloudsEnabled(worldPush) && !weatherAnyFogEnabled(worldPush);
+    // Sky fill is resampled in air with the same approximate weather segment transmittance as the
+    // main path; underwater sky fill stays with the main path's dielectric/caustic compositing.
+    bool skyAllowed = !medium.water;
 
     if (!restirGiOwner(pix, settings)) {
         uint giIndex = giCoord.y * giRes.x + giCoord.x;
