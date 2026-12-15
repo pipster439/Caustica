@@ -41,9 +41,17 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float2 delta = (uv - 0.5) * (2.0 * WEATHER_CLOUD_MAP_RADIUS);
     float2 domainXZ = weatherCloudMapCenterDomain(push) + delta;
     float3 refPoint = weatherCloudPointFromDomainXZ(domainXZ, weatherCloudMapReferenceY(push), push);
-    float lowT = weatherLowCloudsEnabled(push)
-            ? weatherCloudMapDeckTransmittance(refPoint, lightDir, push, false, quality) : 1.0;
-    float highT = weatherHighCloudsEnabled(push)
-            ? weatherCloudMapDeckTransmittance(refPoint, lightDir, push, true, quality) : 1.0;
+    float lowT = 1.0;
+    if (weatherLowCloudsEnabled(push)) {
+        WeatherCloudParams lowParams = weatherMakeCloudParams(push, false);
+        lowT = weatherCloudMapDeckTransmittancePrepared(refPoint, lightDir, push, lowParams, false,
+                quality);
+    }
+    float highT = 1.0;
+    if (weatherHighCloudsEnabled(push)) {
+        WeatherCloudParams highParams = weatherMakeCloudParams(push, true);
+        highT = weatherCloudMapDeckTransmittancePrepared(refPoint, lightDir, push, highParams, true,
+                quality);
+    }
     cloudMapOut[tid.xy] = float4(lowT, highT, saturate(lowT * highT), 1.0);
 }

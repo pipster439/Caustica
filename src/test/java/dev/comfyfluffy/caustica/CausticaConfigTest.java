@@ -533,6 +533,46 @@ final class CausticaConfigTest {
     }
 
     @Test
+    void cloudTransmittanceMapAndFastHighDefaults() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting mapEnabled = CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED;
+        CausticaConfig.IntSetting mapQuality = CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY;
+        CausticaConfig.BooleanSetting fastHigh = CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH;
+        assertEquals(true, mapEnabled.defaultValue());
+        assertEquals(0, mapQuality.defaultValue());
+        assertEquals(true, fastHigh.defaultValue());
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("clouds.transmittance-map.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("clouds.transmittance-map.quality")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("clouds.fast-high")));
+        boolean previousEnabled = mapEnabled.value();
+        int previousQuality = mapQuality.value();
+        boolean previousFast = fastHigh.value();
+        try {
+            mapEnabled.set(false);
+            assertEquals(false, mapEnabled.value());
+            mapEnabled.set(true);
+            assertEquals(true, mapEnabled.value());
+            mapQuality.set(1);
+            assertEquals(1, mapQuality.value());
+            mapQuality.set(2);
+            assertEquals(2, mapQuality.value());
+            mapQuality.set(5);
+            assertEquals(0, mapQuality.value());
+            fastHigh.set(false);
+            assertEquals(false, fastHigh.value());
+            fastHigh.set(true);
+            assertEquals(true, fastHigh.value());
+        } finally {
+            mapEnabled.set(previousEnabled);
+            mapQuality.set(previousQuality);
+            fastHigh.set(previousFast);
+        }
+    }
+
+    @Test
     void causticsSnowAndPrecipitationSettingsHaveExpectedDefaultsAndChoices() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting caustics = CausticaConfig.Rt.Weather.CAUSTICS_ENABLED;

@@ -1180,10 +1180,21 @@ public final class VisualTestDriver {
         step(client, 30, () -> {
         });
         captureWithDebug(client, "clouds-high-map-fast-high");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(1));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "clouds-high-map-quality-medium");
         step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(2));
         step(client, 30, () -> {
         });
         captureWithDebug(client, "clouds-high-map-quality-high");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);
+            CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(false);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "clouds-high-map-low-fast-high-off");
         step(client, 0, () -> {
             CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(true);
             CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);

@@ -1779,18 +1779,19 @@ public final class RtComposite {
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // sky LUT writes visible to raygen/miss
 
+            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world primary trace");
+                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.tracePrimary")) {
+                active.trace(cmd, renderW, renderH, pushConstants, 0);
+            }
+            VulkanCommandEncoder.memoryBarrier(cmd, stack); // continuation/guide writes visible to pass B
+            // The cloud map is only consumed by the half-res fog compute and indirect trace, so it is
+            // recorded after the primary trace instead of stalling the primary trace behind its barrier.
             if (cloudMapActive) {
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "cloud map");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.cloudMap")) {
                     cloudMapPipeline.dispatch(cmd, pushConstants);
                 }
             }
-
-            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world primary trace");
-                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.tracePrimary")) {
-                active.trace(cmd, renderW, renderH, pushConstants, 0);
-            }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack); // continuation/guide writes visible to pass B
             if (fogHalfResActive) {
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "fog half-res");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.fogHalfRes")) {
