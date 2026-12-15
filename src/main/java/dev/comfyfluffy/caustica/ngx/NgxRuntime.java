@@ -210,15 +210,23 @@ public final class NgxRuntime {
             }
         }
         // Remove cached feature libraries that are not part of the active bundle so the loader can
-        // only pick up bundled libraries from this mod version.
-        if (!bundled.isEmpty()) {
-            try (Stream<Path> files = Files.list(dir)) {
-                for (Path path : files.toList()) {
-                    String name = path.getFileName().toString();
-                    if (PLATFORM_NATIVES.isFeatureLibrary(name) && !bundled.contains(name)) {
-                        Files.deleteIfExists(path);
-                        CausticaMod.LOGGER.warn("Removed stale unbundled NGX library {}", path);
-                    }
+        // only pick up bundled libraries from this mod version. An empty bundle removes every
+        // cached feature library so stale DLLs cannot be loaded.
+        removeUnbundledFeatureLibraries(dir, bundled);
+    }
+
+    /**
+     * Deletes cached feature libraries in {@code dir} that are not part of {@code bundled}. An empty
+     * {@code bundled} set removes every cached feature library so missing-library warnings replace
+     * any stale DLL left in the extraction cache.
+     */
+    static void removeUnbundledFeatureLibraries(Path dir, Set<String> bundled) throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            for (Path path : files.toList()) {
+                String name = path.getFileName().toString();
+                if (PLATFORM_NATIVES.isFeatureLibrary(name) && !bundled.contains(name)) {
+                    Files.deleteIfExists(path);
+                    CausticaMod.LOGGER.warn("Removed stale unbundled NGX library {}", path);
                 }
             }
         }
