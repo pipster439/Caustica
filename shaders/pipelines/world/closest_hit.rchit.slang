@@ -646,7 +646,20 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     uint pid = PrimitiveIndex() + sec.triBase[GeometryIndex()];
     TerrainPrim pr = ConstPtr<TerrainPrim>(sec.primAddr)[pid];
     MaterialHeader materialHeader = ConstPtr<MaterialHeader>(pc.materialTableAddr)[pr.materialId];
+    float3 tp0 = HitTriangleVertexPosition(0);
+    float3 tp1 = HitTriangleVertexPosition(1);
+    float3 tp2 = HitTriangleVertexPosition(2);
     float3 windingNormal = normalize(pr.normal.xyz);
+    if ((pr.flags & TERRAIN_PRIM_FOLIAGE) != 0u) {
+        // Waving foliage moves its BLAS vertices in place; derive the shading normal from the
+        // deformed triangle so lighting and the normal-map TBN follow the sway instead of the
+        // rest-pose material normal.
+        float3 deformed = cross(tp1 - tp0, tp2 - tp0);
+        float len2 = dot(deformed, deformed);
+        if (len2 > 1.0e-16) {
+            windingNormal = deformed * (1.0 / sqrt(len2));
+        }
+    }
     float3 n = windingNormal;
     float3 tint = pr.tint.rgb;
 
@@ -667,9 +680,6 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     float2 uv2 = uvs[3u * pid + 2u];
     float3 bary = float3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
     float2 uv = bary.x * uv0 + bary.y * uv1 + bary.z * uv2;
-    float3 tp0 = HitTriangleVertexPosition(0);
-    float3 tp1 = HitTriangleVertexPosition(1);
-    float3 tp2 = HitTriangleVertexPosition(2);
     float blockLod = rayConeTextureLod(rayCone, texSizePx(blockAlbedoAtlas), tp0, tp1, tp2, uv0, uv1, uv2);
 
     // The unflipped face normal drives the normal-map TBN; the viewer-oriented geometric normal

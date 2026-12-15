@@ -30,6 +30,9 @@ final class AmbientParticlesTest {
         assertTrue(AmbientParticles.isFireflyHostPath("cornflower"));
         assertFalse(AmbientParticles.isFireflyHostPath("stone"));
         assertFalse(AmbientParticles.isFireflyHostPath("potted_poppy"));
+        assertFalse(AmbientParticles.isFireflyHostPath("azalea_leaves"));
+        assertFalse(AmbientParticles.isFireflyHostPath("flowering_azalea_leaves"));
+        assertFalse(AmbientParticles.isFireflyHostPath("lily_pad"));
         assertFalse(AmbientParticles.isFireflyHostPath(""));
     }
 
@@ -44,6 +47,9 @@ final class AmbientParticlesTest {
         assertNotEquals(oak, birch);
         assertNotEquals(birch, cherry);
         assertNotEquals(cherry, pale);
+        assertNotEquals(AmbientParticles.leafTintRgb("azalea_leaves"),
+                AmbientParticles.leafTintRgb("flowering_azalea_leaves"));
+        assertEquals(0xB58BC9, AmbientParticles.leafTintRgb("flowering_azalea_leaves"));
         assertEquals(oak, AmbientParticles.leafTintRgb("custom_leaves"));
         assertEquals(0xFF000000 | oak, AmbientParticles.leafArgb("oak_leaves"));
     }

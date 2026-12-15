@@ -144,6 +144,32 @@ final class ConnectedTexturesTest {
     }
 
     @Test
+    void rotatedUvCropsAlongEachEdgeDirection() {
+        float[] local = {
+                0, 0, 1,
+                1, 0, 1,
+                1, 1, 1,
+                0, 1, 1
+        };
+        // 90-degree rotation: local X maps to -V, local Y maps to +U.
+        float[] uv = {
+                0, 1,
+                0, 0,
+                1, 0,
+                1, 1
+        };
+        ConnectedTextures.insetConnectedEdges(local, uv, 0, 1,
+                false, true, false, true, 16, 16, 1.0f);
+        float inset = 1f / 16f;
+        assertArrayEquals(new float[]{
+                0, 1,
+                0, inset,
+                1 - inset, inset,
+                1 - inset, 1
+        }, uv, 1.0e-6f);
+    }
+
+    @Test
     void unconnectedQuadLeavesUvsUntouched() {
         float[] local = {
                 0, 0, 1,

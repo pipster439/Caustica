@@ -228,6 +228,8 @@ public final class RtTerrain {
     private long lastFrameStreamNanos;
     private int ctmRefreshGeneration = -1;
     private int ctmRefreshTicker;
+    private int foliageRefreshGeneration = -1;
+    private int foliageRefreshTicker;
 
     private RtTerrain() {
         missingIndex.defaultReturnValue(NO_MISSING_INDEX);
@@ -546,7 +548,7 @@ public final class RtTerrain {
             handleDirtySection(g.key, NO_DIRTY_GROUP);
             budget--;
         }
-        if (!anyMismatch && inFlight.isEmpty()) {
+        if (!anyMismatch) {
             ctmRefreshGeneration = generation;
         }
     }
@@ -561,6 +563,10 @@ public final class RtTerrain {
             return;
         }
         int generation = WavingFoliage.auditGeneration();
+        foliageRefreshTicker++;
+        if (generation == foliageRefreshGeneration && (foliageRefreshTicker & 31) != 0) {
+            return;
+        }
         double radius = WavingFoliage.auditRadius();
         int minSx = (int) Math.floor((pbx - radius) / 16.0);
         int maxSx = (int) Math.floor((pbx + radius) / 16.0);
@@ -569,22 +575,29 @@ public final class RtTerrain {
         int minSz = (int) Math.floor((pbz - radius) / 16.0);
         int maxSz = (int) Math.floor((pbz + radius) / 16.0);
         int budget = FOLIAGE_AUDIT_ENQUEUE_BUDGET;
+        boolean anyMismatch = false;
         for (int sx = minSx; sx <= maxSx && budget > 0; sx++) {
             for (int sz = minSz; sz <= maxSz && budget > 0; sz++) {
                 for (int sy = minSy; sy <= maxSy && budget > 0; sy++) {
                     long key = sectionKey(sx, sy, sz);
                     SectionGeom g = resident.get(key);
-                    if (g == null || g.foliageUpdatable || g.foliageAuditGeneration == generation
-                            || inFlight.containsKey(key) || queuedReextract.contains(key)) {
+                    if (g == null || g.foliageUpdatable || g.foliageAuditGeneration == generation) {
                         continue;
                     }
                     if (!WavingFoliage.sectionWithinAuditRange(g.sx, g.sy, g.sz, pbx, pby, pbz)) {
+                        continue;
+                    }
+                    anyMismatch = true;
+                    if (inFlight.containsKey(key) || queuedReextract.contains(key)) {
                         continue;
                     }
                     handleDirtySection(key, NO_DIRTY_GROUP);
                     budget--;
                 }
             }
+        }
+        if (!anyMismatch) {
+            foliageRefreshGeneration = generation;
         }
     }
 
@@ -698,10 +711,10 @@ public final class RtTerrain {
                     float lx = base[p];
                     float ly = base[p + 1];
                     float lz = base[p + 2];
-                    WavingFoliage.displacement(g.sx + lx, g.sy + ly, g.sz + lz,
+                    WavingFoliage.displacement(g.sx + (double) lx, g.sy + (double) ly, g.sz + (double) lz,
                             WavingFoliage.metaKind(meta[vi]), WavingFoliage.metaWeight(meta[vi]),
                             time, windX, windZ, thunder, strength, quality,
-                            (float) camX, (float) camY, (float) camZ, radius, foliageDispScratch);
+                            camX, camY, camZ, radius, foliageDispScratch);
                     float dx = foliageDispScratch[0];
                     float dy = foliageDispScratch[1];
                     float dz = foliageDispScratch[2];
@@ -738,7 +751,9 @@ public final class RtTerrain {
             RtAccel.recordPipelineBarrier(cmd, stack,
                     VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR
                             | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                    VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT,
+                    VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR
+                            | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR
+                            | VK_ACCESS_2_SHADER_READ_BIT,
                     VK_PIPELINE_STAGE_2_TRANSFER_BIT
                             | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
                     VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
@@ -2100,6 +2115,7 @@ public final class RtTerrain {
         foliageCandidates.clear();
         foliageCandidateKeys.clear();
         ctmRefreshGeneration = -1;
+        foliageRefreshGeneration = -1;
         // LOD table generations retired through the executor are now in LodSectionTable's recycle queue;
         // destroyAfterIdle can release both that queue and the current table/geometry with the device idle.
         lodTerrain.destroyAfterIdle();
@@ -2180,6 +2196,7 @@ public final class RtTerrain {
         RtRainHeightmap.INSTANCE.markDirty();
         terrainEpoch++;
         ctmRefreshGeneration = -1;
+        foliageRefreshGeneration = -1;
         lodTerrain.clearAsync(ctx);
 
         // Token maps are render-thread ownership, so clearing them makes every old completion unpublishable
@@ -2228,6 +2245,7 @@ public final class RtTerrain {
         foliageCandidates.clear();
         foliageCandidateKeys.clear();
         ctmRefreshGeneration = -1;
+        foliageRefreshGeneration = -1;
         windowValid = false;
 
         table.capacity = 0;

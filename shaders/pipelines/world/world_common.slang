@@ -77,7 +77,7 @@ public struct WorldPush {
     // bit20 dielectric emission, bit21 dielectric GGX, bit22 water material page,
     // bit23 cutout ray-cone LOD, bit24 AO separated from specular/emission, bit25 half-res camera fog/god-rays,
     // bit26 cloud transmittance map active, bit27 fast-high cloud lighting path,
-    // bit28 far-LOD dynamic point-light NEE; bit29 ambient effects buffer published.
+    // bit28 LOD dynamic-light NEE, bit29 ambient effects buffer published (waterfall mist / cave-drip ripples).
     public uint     flags;
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
@@ -401,7 +401,10 @@ public struct RisPoolPush {
 };
 
 // TerrainPrim.flags bit 0: this emissive quad is in the light buffer (RtLightCollector membership).
+// TerrainPrim.flags bit 1: waving-foliage geometry; closest-hit derives the shading normal from the
+// deformed triangle positions instead of the rest-pose material normal.
 public static const uint TERRAIN_PRIM_IN_LIGHT_BUFFER = 1u;
+public static const uint TERRAIN_PRIM_FOLIAGE = 2u;
 
 // Largest finite half. Producers of fp16 HDR storage clamp to this instead of letting the conversion
 // round up to +inf and propagate as NaN — world.rgen's rgba16f outImage store most of all, which is the

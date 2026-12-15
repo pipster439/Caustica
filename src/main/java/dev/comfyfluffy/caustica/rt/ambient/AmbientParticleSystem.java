@@ -39,7 +39,7 @@ public final class AmbientParticleSystem {
     public static final int TASK_WATER = 4;
     public static final int TASK_CEILING = 8;
 
-    private static final int MAX_SCAN_TASKS = 160;
+    private static final int MAX_SCAN_TASKS = 384;
     private static final int MAX_LEAF_ANCHORS = 64;
     private static final int MAX_FIREFLY_ANCHORS = 48;
     private static final int MAX_WATERFALL_ANCHORS = 8;
@@ -229,8 +229,7 @@ public final class AmbientParticleSystem {
      * lights, particles, and world push constants are published.
      */
     public void update(ClientLevel level, double camX, double camY, double camZ,
-                       WeatherState weather, float waterWaveTime, float previousWaterWaveTime,
-                       float nightFactor, float deltaSeconds) {
+                       WeatherState weather, float nightFactor, float deltaSeconds) {
         boolean enabled = CausticaConfig.Rt.World.AmbientParticles.ENABLED.value();
         if (!enabled || level == null) {
             clear();
@@ -247,8 +246,10 @@ public final class AmbientParticleSystem {
         }
         dt = Math.min(dt, 0.1f);
         simTime += dt;
-        if (simTime > 3600.0f) {
+        if (simTime >= 3600.0f) {
             simTime -= 3600.0f;
+            lastPruneTime -= 3600.0f;
+            lastTaskRebuildTime -= 3600.0f;
         }
         spriteCount = 0;
         lightOffers.clear();
@@ -342,6 +343,7 @@ public final class AmbientParticleSystem {
         lastScanBlockZ = Integer.MIN_VALUE;
         lastTaskRebuildTime = -100.0f;
         lastPruneTime = -100.0f;
+        simTime = 0.0f;
         scanBudgetUsedLastFrame = 0;
     }
 
@@ -402,24 +404,32 @@ public final class AmbientParticleSystem {
     private void rebuildTasks(ClientLevel level, double camX, double camY, double camZ, int radius) {
         tasks.clear();
         taskCursor = 0;
-        int pcx = ((int) Math.floor(camX)) >> 4;
-        int pcz = ((int) Math.floor(camZ)) >> 4;
-        int pcy = ((int) Math.floor(camY)) >> 4;
+        int camBlockX = (int) Math.floor(camX);
+        int camBlockZ = (int) Math.floor(camZ);
         int camBlockY = (int) Math.floor(camY);
-        int chunkRadius = Math.min(3, (radius + 15) / 16);
+        int pcx = camBlockX >> 4;
+        int pcz = camBlockZ >> 4;
+        int pcy = camBlockY >> 4;
+        int chunkRadius = Math.max(1, (int) Math.floor(radius / 16.0) + 1);
+        int sectionRadiusY = chunkRadius;
+        double radiusSq = (double) radius * radius;
         for (int cx = pcx - chunkRadius; cx <= pcx + chunkRadius; cx++) {
             for (int cz = pcz - chunkRadius; cz <= pcz + chunkRadius; cz++) {
-                int dcx = cx - pcx;
-                int dcz = cz - pcz;
-                if (dcx * dcx + dcz * dcz > (chunkRadius + 1) * (chunkRadius + 1)) {
+                if (chunkXZDistanceSq(cx, cz, camX, camZ) > radiusSq) {
                     continue;
                 }
                 if (!level.getChunkSource().hasChunk(cx, cz)
                         || !(level.getChunk(cx, cz) instanceof LevelChunk chunk)) {
                     continue;
                 }
-                for (int sy = pcy - 1; sy <= pcy + 2; sy++) {
+                for (int sy = pcy - sectionRadiusY; sy <= pcy + sectionRadiusY; sy++) {
                     if (sy < level.getMinSectionY() || sy > level.getMaxSectionY()) {
+                        continue;
+                    }
+                    int minX = cx << 4;
+                    int minY = sy << 4;
+                    int minZ = cz << 4;
+                    if (sectionDistanceSq(minX, minY, minZ, camX, camY, camZ) > radiusSq) {
                         continue;
                     }
                     int index = chunk.getSectionIndexFromSectionY(sy);
@@ -427,33 +437,51 @@ public final class AmbientParticleSystem {
                     if (section == null || section.hasOnlyAir()) {
                         continue;
                     }
-                    int minX = cx << 4;
-                    int minY = sy << 4;
-                    int minZ = cz << 4;
+                    int mask = 0;
                     if (section.maybeHas(AmbientParticleSystem::isLeafState)) {
-                        addTask(section, TASK_LEAVES, minX, minY, minZ);
+                        mask |= TASK_LEAVES;
                     }
                     if (section.maybeHas(AmbientParticleSystem::isFireflyHostState)) {
-                        addTask(section, TASK_HOSTS, minX, minY, minZ);
+                        mask |= TASK_HOSTS;
                     }
                     if (section.maybeHas(AmbientParticleSystem::isWaterState)) {
-                        addTask(section, TASK_WATER, minX, minY, minZ);
+                        mask |= TASK_WATER;
                     }
-                    if (minY + 15 >= camBlockY + 1 && section.maybeHas(AmbientParticleSystem::isOpaqueCeilingState)) {
-                        addTask(section, TASK_CEILING, minX, minY, minZ);
+                    if (minY + 15 >= camBlockY + 1
+                            && section.maybeHas(AmbientParticleSystem::isOpaqueCeilingState)) {
+                        mask |= TASK_CEILING;
                     }
-                    if (tasks.size() >= MAX_SCAN_TASKS) {
-                        return;
+                    if (mask != 0) {
+                        addTask(section, mask, minX, minY, minZ);
                     }
                 }
             }
         }
+        if (tasks.size() > MAX_SCAN_TASKS) {
+            tasks.sort((a, b) -> Double.compare(
+                    sectionDistanceSq(a.minX, a.minY, a.minZ, camX, camY, camZ),
+                    sectionDistanceSq(b.minX, b.minY, b.minZ, camX, camY, camZ)));
+            tasks.subList(MAX_SCAN_TASKS, tasks.size()).clear();
+        }
+    }
+
+    private static double chunkXZDistanceSq(int cx, int cz, double camX, double camZ) {
+        double minX = cx << 4;
+        double minZ = cz << 4;
+        double dx = camX < minX ? minX - camX : (camX > minX + 16.0 ? camX - (minX + 16.0) : 0.0);
+        double dz = camZ < minZ ? minZ - camZ : (camZ > minZ + 16.0 ? camZ - (minZ + 16.0) : 0.0);
+        return dx * dx + dz * dz;
+    }
+
+    private static double sectionDistanceSq(int minX, int minY, int minZ,
+                                            double x, double y, double z) {
+        double dx = x < minX ? minX - x : (x > minX + 16.0 ? x - (minX + 16.0) : 0.0);
+        double dy = y < minY ? minY - y : (y > minY + 16.0 ? y - (minY + 16.0) : 0.0);
+        double dz = z < minZ ? minZ - z : (z > minZ + 16.0 ? z - (minZ + 16.0) : 0.0);
+        return dx * dx + dy * dy + dz * dz;
     }
 
     private void addTask(LevelChunkSection section, int mask, int minX, int minY, int minZ) {
-        if (tasks.size() >= MAX_SCAN_TASKS) {
-            return;
-        }
         int poolIndex = tasks.size();
         ScanTask task;
         if (poolIndex < scanTaskPool.size()) {
@@ -759,38 +787,49 @@ public final class AmbientParticleSystem {
         int maxFireflies = (int) Math.max(4, Math.min(AmbientParticles.MAX_FIREFLIES,
                 (10 + 10 * amount) * 0.9f));
         int target = (int) Math.round(maxFireflies * Math.min(1.0f, night * 1.35f));
+        double radiusSq = (double) radius * radius;
+        double evictSq = (double) (radius + 8) * (radius + 8);
         if (target > 0 && fireflies.size() < target && !fireflyAnchors.isEmpty()) {
-            FireflyAnchor anchor = fireflyAnchors.get(rng.nextInt(fireflyAnchors.size()));
-            Firefly f = new Firefly();
-            f.ax = anchor.x + (rng.nextDouble() - 0.5) * 0.8;
-            f.ay = anchor.y;
-            f.az = anchor.z + (rng.nextDouble() - 0.5) * 0.8;
-            f.x = f.ax;
-            f.y = f.ay + 0.25;
-            f.z = f.az;
-            f.prevX = f.x;
-            f.prevY = f.y;
-            f.prevZ = f.z;
-            f.phase = rng.nextFloat() * TAU;
-            f.radius = 0.35f + rng.nextFloat() * 0.55f;
-            f.speed = 0.28f + rng.nextFloat() * 0.32f;
-            int slot = 0;
-            boolean free = false;
-            for (; slot < AmbientParticles.MAX_FIREFLIES; slot++) {
-                boolean used = false;
-                for (Firefly other : fireflies) {
-                    if (other.slot == slot) {
-                        used = true;
-                        break;
-                    }
-                }
-                if (!used) {
-                    free = true;
+            FireflyAnchor anchor = null;
+            for (int attempt = 0; attempt < 6; attempt++) {
+                FireflyAnchor candidate = fireflyAnchors.get(rng.nextInt(fireflyAnchors.size()));
+                if (distSq(candidate.x, candidate.y, candidate.z, camX, camY, camZ) <= radiusSq) {
+                    anchor = candidate;
                     break;
                 }
             }
-            f.slot = free ? slot : fireflies.size() % AmbientParticles.MAX_FIREFLIES;
-            fireflies.add(f);
+            if (anchor != null) {
+                Firefly f = new Firefly();
+                f.ax = anchor.x + (rng.nextDouble() - 0.5) * 0.8;
+                f.ay = anchor.y;
+                f.az = anchor.z + (rng.nextDouble() - 0.5) * 0.8;
+                f.x = f.ax;
+                f.y = f.ay + 0.25;
+                f.z = f.az;
+                f.prevX = f.x;
+                f.prevY = f.y;
+                f.prevZ = f.z;
+                f.phase = rng.nextFloat() * TAU;
+                f.radius = 0.35f + rng.nextFloat() * 0.55f;
+                f.speed = 0.28f + rng.nextFloat() * 0.32f;
+                int slot = 0;
+                boolean free = false;
+                for (; slot < AmbientParticles.MAX_FIREFLIES; slot++) {
+                    boolean used = false;
+                    for (Firefly other : fireflies) {
+                        if (other.slot == slot) {
+                            used = true;
+                            break;
+                        }
+                    }
+                    if (!used) {
+                        free = true;
+                        break;
+                    }
+                }
+                f.slot = free ? slot : fireflies.size() % AmbientParticles.MAX_FIREFLIES;
+                fireflies.add(f);
+            }
         }
         while (fireflies.size() > target) {
             fireflies.remove(fireflies.size() - 1);
@@ -800,7 +839,7 @@ public final class AmbientParticleSystem {
             return;
         }
         float pulseScale = 0.85f * Math.clamp(amount, 0.25f, 1.6f);
-        for (int i = 0; i < fireflies.size(); i++) {
+        for (int i = fireflies.size() - 1; i >= 0; i--) {
             Firefly f = fireflies.get(i);
             f.prevX = f.x;
             f.prevY = f.y;
@@ -811,7 +850,12 @@ public final class AmbientParticleSystem {
             f.y = f.ay + 0.25 + 0.22 * Math.sin(t * 0.63f + f.phase * 1.7f);
             f.z = f.az + Math.sin(t * f.speed + f.phase) * f.radius
                     + 0.22 * Math.cos(t * 0.37f + f.phase * 1.3f);
-            if (distSq(f.x, f.y, f.z, camX, camY, camZ) > (double) radius * radius) {
+            double dist = distSq(f.x, f.y, f.z, camX, camY, camZ);
+            if (dist > evictSq) {
+                fireflies.remove(i);
+                continue;
+            }
+            if (dist > radiusSq) {
                 continue;
             }
             float pulse = AmbientParticles.fireflyPulse(t, f.phase);

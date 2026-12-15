@@ -84,6 +84,55 @@ final class WavingFoliageTest {
     }
 
     @Test
+    void doublePlantsKeepSharedBoundaryWeightContinuous() {
+        float lowerTop = WavingFoliage.swayWeight(WavingFoliage.KIND_GRASS, 1.0f,
+                WavingFoliage.DOUBLE_LOWER, -1.0f);
+        float upperBottom = WavingFoliage.swayWeight(WavingFoliage.KIND_GRASS, 0.0f,
+                WavingFoliage.DOUBLE_UPPER, -1.0f);
+        assertEquals(lowerTop, upperBottom, 1.0e-6f);
+        assertTrue(lowerTop > 0.0f && lowerTop < 1.0f);
+        assertEquals(0.0f, WavingFoliage.swayWeight(WavingFoliage.KIND_GRASS, 0.0f,
+                WavingFoliage.DOUBLE_LOWER, -1.0f), 1.0e-6f);
+        assertEquals(1.0f, WavingFoliage.swayWeight(WavingFoliage.KIND_GRASS, 1.0f,
+                WavingFoliage.DOUBLE_UPPER, -1.0f), 1.0e-6f);
+    }
+
+    @Test
+    void vineWeightRampsContinuouslyBelowColumnTop() {
+        // Top block spans depth 0..1, the next block down spans depth 1..2.
+        float topBottom = WavingFoliage.swayWeight(WavingFoliage.KIND_VINE, 0.0f,
+                WavingFoliage.DOUBLE_SINGLE, 1.0f);
+        float nextTop = WavingFoliage.swayWeight(WavingFoliage.KIND_VINE, 1.0f,
+                WavingFoliage.DOUBLE_SINGLE, 1.0f);
+        assertEquals(topBottom, nextTop, 1.0e-6f);
+        assertEquals(0.0f, WavingFoliage.swayWeight(WavingFoliage.KIND_VINE, 1.0f,
+                WavingFoliage.DOUBLE_SINGLE, 0.0f), 1.0e-6f);
+        assertEquals(1.0f, WavingFoliage.swayWeight(WavingFoliage.KIND_VINE, 0.0f,
+                WavingFoliage.DOUBLE_SINGLE, WavingFoliage.VINE_SWAY_SPAN), 1.0e-6f);
+    }
+
+    @Test
+    void largeWorldCoordinatesRemainStable() {
+        double base = 29_999_000.25;
+        float[] a = new float[3];
+        float[] b = new float[3];
+        assertEquals(1.0f, WavingFoliage.radialWeight(base + 1.25, 2.5, base + 0.5,
+                base, 0.0, base, 28.0f), 1.0e-6f);
+        WavingFoliage.displacement(base + 1.10, 2.5, base + 0.5, WavingFoliage.KIND_GRASS, 1.0f,
+                3.0f, 10.0f, 2.0f, 0.4f, 1.0f, 1,
+                base, 0.0, base, 28.0f, a);
+        WavingFoliage.displacement(base + 1.35, 2.5, base + 0.5, WavingFoliage.KIND_GRASS, 1.0f,
+                3.0f, 10.0f, 2.0f, 0.4f, 1.0f, 1,
+                base, 0.0, base, 28.0f, b);
+        float magA = (float) Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        float magB = (float) Math.sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+        assertTrue(Float.isFinite(magA) && magA > 0.0f);
+        assertTrue(Float.isFinite(magB) && magB > 0.0f);
+        assertTrue(Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > 1.0e-5f,
+                "sub-block offsets must survive at large world coordinates");
+    }
+
+    @Test
     void packedMetadataRoundTrips() {
         int meta = WavingFoliage.packMeta(WavingFoliage.KIND_FLOWER, 0.75f);
         assertEquals(WavingFoliage.KIND_FLOWER, WavingFoliage.metaKind(meta));

@@ -39,7 +39,8 @@ public final class AmbientParticles {
 
     /** True for the small plants that host night fireflies. */
     public static boolean isFireflyHostPath(String path) {
-        if (path == null || path.isEmpty() || path.startsWith("potted_")) {
+        if (path == null || path.isEmpty() || path.startsWith("potted_")
+                || path.endsWith("_leaves") || path.equals("lily_pad")) {
             return false;
         }
         return path.equals("short_grass") || path.equals("tall_grass") || path.equals("fern")
@@ -66,8 +67,8 @@ public final class AmbientParticles {
         if (p.contains("mangrove")) return 0x4F8F3A;
         if (p.contains("cherry")) return 0xE9A6C4;
         if (p.contains("pale_oak")) return 0x9AA69B;
-        if (p.contains("azalea")) return 0x6E9C4B;
         if (p.contains("flowering_azalea")) return 0xB58BC9;
+        if (p.contains("azalea")) return 0x6E9C4B;
         return 0x4E7F32;
     }
 
@@ -102,13 +103,13 @@ public final class AmbientParticles {
     }
 
     /**
-     * Vertical drip speed after falling {@code age} seconds under gravity with quadratic drag.
+     * Vertical distance fallen after {@code age} seconds under gravity with linear drag.
      */
     public static float dripFallDistance(float age) {
         if (!(age > 0.0f)) {
             return 0.0f;
         }
-        // Terminal velocity near 8 blocks/s; closed form of v' = g - k v.
+        // Terminal speed g/k ~ 5.76 blocks/s; closed form of v' = g - k v.
         float g = 9.8f;
         float k = 1.7f;
         return (g / k) * (age - (1.0f - (float) Math.exp(-k * age)) / k);

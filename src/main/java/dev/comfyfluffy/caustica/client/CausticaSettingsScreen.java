@@ -7,6 +7,7 @@ import dev.comfyfluffy.caustica.CausticaConfig.FloatSetting;
 import dev.comfyfluffy.caustica.CausticaConfig.IntSetting;
 import dev.comfyfluffy.caustica.CausticaConfig.StringSetting;
 import dev.comfyfluffy.caustica.CausticaMod;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import net.minecraft.client.Minecraft;
@@ -352,7 +353,7 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
 
     private static OptionInstance<String> connectedTextureBlocksOption() {
         CausticaConfig.StringListSetting setting = CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS;
-        List<String> presets = List.of("default", "glassOnly", "glassBookshelf", "glowingOnly", "custom");
+        List<String> presets = new ArrayList<>(List.of("default", "glassOnly", "glassBookshelf", "glowingOnly"));
         List<String> current = setting.get();
         String initial = "custom";
         if (current.equals(setting.defaultValue())) {
@@ -365,6 +366,9 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 "minecraft:redstone_lamp", "minecraft:glowstone", "minecraft:shroomlight",
                 "minecraft:copper_bulb", "*_froglight"))) {
             initial = "glowingOnly";
+        }
+        if ("custom".equals(initial)) {
+            presets.add("custom");
         }
         return new OptionInstance<>(
                 "caustica.options.materials.connectedTexturesBlocks",

@@ -1555,7 +1555,7 @@ public final class RtComposite {
                     : (float) ((ambientNow - ambientLastNanos) / 1.0e9);
             ambientLastNanos = ambientNow;
             AmbientParticleSystem.INSTANCE.update(level, camX, camY, camZ, weather,
-                    waterWaveTime, priorWaterWaveTime, nightFactor, ambientDt);
+                    nightFactor, ambientDt);
             ambientEffects.update(ctx, AmbientParticleSystem.INSTANCE.rippleOutputs(),
                     AmbientParticleSystem.INSTANCE.mistOutputs(),
                     waterWaveTime, priorWaterWaveTime,

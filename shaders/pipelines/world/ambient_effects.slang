@@ -11,8 +11,8 @@ public static const uint AMBIENT_MAX_MIST = 24u;
 public static const float AMBIENT_RIPPLE_LIFETIME = 2.4;
 
 public struct AmbientRipple {
-    public float4 centerAge; // xy world-anchored XZ, z age seconds, w strength
-    public float4 params;    // x max radius blocks, y ring width, z seed, w reserved
+    public float4 centerAge; // xy world-anchored XZ (column-based, no Y filter), z age seconds, w strength
+    public float4 params;    // x max radius blocks, y ring width, z seed reserved, w reserved
 };
 
 public struct AmbientMist {
@@ -62,6 +62,9 @@ public float2 ambientRippleGradientAt(float2 worldXZ, float sampleTime, float fo
             continue;
         }
         float2 delta = worldXZ - ripple.centerAge.xy;
+        // Ripple centers and sample positions share the 4096-block periodic water domain; take the
+        // shortest wrapped difference so events near x/z == 0 mod 4096 do not split across the seam.
+        delta -= 4096.0 * floor(delta / 4096.0 + 0.5);
         float distance = length(delta);
         float2 radial = delta / max(distance, 1.0e-4);
         float tNorm = saturate(age / AMBIENT_RIPPLE_LIFETIME);

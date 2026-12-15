@@ -32,6 +32,11 @@ public final class WavingFoliage {
     private static final float TAU = (float) (Math.PI * 2.0);
     private static final float INNER_RADIUS_FRACTION = 0.72f;
     private static final int AUDIT_MARGIN_BLOCKS = 24;
+    /** Vertical span over which a hanging vine column ramps from anchored top (0) to free tip (1). */
+    public static final float VINE_SWAY_SPAN = 4.0f;
+    public static final int DOUBLE_SINGLE = 0;
+    public static final int DOUBLE_LOWER = 1;
+    public static final int DOUBLE_UPPER = 2;
 
     private static final ConcurrentHashMap<Block, Integer> KIND_CACHE = new ConcurrentHashMap<>();
 
@@ -152,14 +157,29 @@ public final class WavingFoliage {
         return classifyBlock(block);
     }
 
-    /** Base-to-tip sway weight for a block-local Y coordinate in [0, 1]. */
+    /** Base-to-tip sway weight for a single-block model at block-local Y in [0, 1]. */
     public static float swayWeight(int kind, float blockLocalY) {
+        return swayWeight(kind, blockLocalY, DOUBLE_SINGLE, -1.0f);
+    }
+
+    /**
+     * Base-to-tip sway weight with multi-block continuity.
+     *
+     * @param doubleHalf       {@link #DOUBLE_SINGLE}, {@link #DOUBLE_LOWER}, or {@link #DOUBLE_UPPER}
+     * @param vineDepthFromTop continuous depth below the top of a hanging vine column, or negative to
+     *                         use the single-block fallback
+     */
+    public static float swayWeight(int kind, float blockLocalY, int doubleHalf, float vineDepthFromTop) {
         float y = clamp01(blockLocalY);
         return switch (kind) {
             case KIND_LEAVES -> 1.0f;
-            case KIND_VINE -> 1.0f - y;
+            case KIND_VINE -> vineDepthFromTop >= 0.0f
+                    ? clamp01(vineDepthFromTop / VINE_SWAY_SPAN)
+                    : 1.0f - y;
             case KIND_GRASS, KIND_FLOWER, KIND_CROP -> {
-                float t = clamp01((y - 0.05f) / 0.90f);
+                float height = doubleHalf == DOUBLE_SINGLE ? 1.0f : 2.0f;
+                float continuousY = doubleHalf == DOUBLE_UPPER ? y + 1.0f : y;
+                float t = clamp01((continuousY - 0.05f) / Math.max(height - 0.10f, 1.0e-3f));
                 yield t * t * (3.0f - 2.0f * t);
             }
             default -> 0.0f;
@@ -192,17 +212,17 @@ public final class WavingFoliage {
      * @param quality    0 Low (one layer), 1 Medium (two layers), 2 High (three layers + flutter)
      * @param radius     active radius around the camera in blocks
      */
-    public static void displacement(float x, float y, float z, int kind, float swayWeight,
+    public static void displacement(double x, double y, double z, int kind, float swayWeight,
                                     float time, float windX, float windZ, float thunder,
                                     float strength, int quality,
-                                    float camX, float camY, float camZ, float radius,
+                                    double camX, double camY, double camZ, float radius,
                                     float[] out) {
         out[0] = 0.0f;
         out[1] = 0.0f;
         out[2] = 0.0f;
         if (kind <= KIND_NONE || kind > KIND_CROP || !(swayWeight > 0.0f)
                 || !(strength > 0.0f) || !(radius > 0.0f)
-                || !Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+                || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
             return;
         }
         float speed = (float) Math.hypot(windX, windZ);
@@ -213,10 +233,10 @@ public final class WavingFoliage {
         if (!(radial > 0.0f)) {
             return;
         }
-        float ux = windX / speed;
-        float uz = windZ / speed;
-        float cx = -uz;
-        float cz = ux;
+        double ux = windX / (double) speed;
+        double uz = windZ / (double) speed;
+        double cx = -uz;
+        double cz = ux;
         float windNorm = Math.clamp(speed / 10.0f, 0.0f, 2.5f);
         float storm = clamp01(thunder);
 
@@ -266,21 +286,21 @@ public final class WavingFoliage {
         hash ^= hash >>> 16;
         float seed = (hash & 0xFFFF) * (TAU / 65536.0f);
 
-        float along = x * ux + z * uz;
-        float across = x * cx + z * cz;
-        float gust = 0.68f + 0.32f * (float) (Math.sin(along * 0.21f - time * 0.53f + seed * 0.5f)
-                * Math.sin(across * 0.17f + time * 0.37f + y * 0.11f));
+        double along = x * ux + z * uz;
+        double across = x * cx + z * cz;
+        float gust = 0.68f + 0.32f * (float) (Math.sin(along * 0.21 - time * 0.53 + seed * 0.5)
+                * Math.sin(across * 0.17 + time * 0.37 + y * 0.11));
         gust = Math.clamp(gust, 0.35f, 1.25f);
 
-        float w1 = (float) Math.sin(along * 0.62f - time * 1.45f * freqScale + seed + y * 0.35f);
+        float w1 = (float) Math.sin(along * 0.62 - time * 1.45 * freqScale + seed + y * 0.35);
         float w2 = 0.0f;
         float w3 = 0.0f;
         if (q >= 1) {
-            w2 = (float) Math.sin(across * 1.18f - time * 2.25f * freqScale + seed * 1.7f + y * 0.75f);
+            w2 = (float) Math.sin(across * 1.18 - time * 2.25 * freqScale + seed * 1.7 + y * 0.75);
         }
         if (q >= 2) {
-            w3 = (float) Math.sin((along * 1.7f + across * 0.8f) * 2.35f
-                    - time * 3.35f * freqScale + seed * 2.3f + y * 1.1f);
+            w3 = (float) Math.sin((along * 1.7 + across * 0.8) * 2.35
+                    - time * 3.35 * freqScale + seed * 2.3 + y * 1.1);
         }
         float sway;
         if (q <= 0) {
@@ -301,9 +321,9 @@ public final class WavingFoliage {
         float main = amp * gust * (sway + flutter);
         float side = amp * gust * sideSway;
         float up = amp * gust * lift;
-        float dx = ux * main + cx * side;
+        float dx = (float) (ux * main + cx * side);
         float dy = up;
-        float dz = uz * main + cz * side;
+        float dz = (float) (uz * main + cz * side);
         float maxMagnitude = amp * 1.8f;
         float magnitude = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (magnitude > maxMagnitude && magnitude > 1.0e-6f) {
@@ -318,22 +338,22 @@ public final class WavingFoliage {
     }
 
     /** Smooth radial falloff: full inside 72% of the radius, zero at the radius edge. */
-    public static float radialWeight(float x, float y, float z,
-                                     float camX, float camY, float camZ, float radius) {
-        float dx = x - camX;
-        float dy = y - camY;
-        float dz = z - camZ;
-        float dist2 = dx * dx + dy * dy + dz * dz;
-        float radius2 = radius * radius;
+    public static float radialWeight(double x, double y, double z,
+                                     double camX, double camY, double camZ, float radius) {
+        double dx = x - camX;
+        double dy = y - camY;
+        double dz = z - camZ;
+        double dist2 = dx * dx + dy * dy + dz * dz;
+        double radius2 = (double) radius * radius;
         if (dist2 >= radius2) {
             return 0.0f;
         }
-        float inner = radius * INNER_RADIUS_FRACTION;
+        double inner = radius * (double) INNER_RADIUS_FRACTION;
         if (dist2 <= inner * inner) {
             return 1.0f;
         }
-        float dist = (float) Math.sqrt(dist2);
-        float t = clamp01((radius - dist) / Math.max(radius - inner, 1.0e-3f));
+        double dist = Math.sqrt(dist2);
+        float t = clamp01((float) ((radius - dist) / Math.max(radius - inner, 1.0e-3)));
         return t * t * (3.0f - 2.0f * t);
     }
 

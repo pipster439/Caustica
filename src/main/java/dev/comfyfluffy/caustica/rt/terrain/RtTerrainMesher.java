@@ -48,6 +48,8 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.system.MemoryUtil;
@@ -440,6 +442,7 @@ final class RtTerrainMesher {
         float originX, originY, originZ;
         private final BlockPos.MutableBlockPos cullPos = new BlockPos.MutableBlockPos();
         private final BlockPos.MutableBlockPos ctmPos = new BlockPos.MutableBlockPos();
+        private final BlockPos.MutableBlockPos vinePos = new BlockPos.MutableBlockPos();
         private final java.util.function.Predicate<Direction> cullTest = this::isCulled;
         private final float[] ctmLocal = new float[12];
         private final float[] ctmUv = new float[8];
@@ -509,6 +512,27 @@ final class RtTerrainMesher {
             q.sprite = sprite;
             q.materialId = materials.resolve(sprite, state, q.translucent);
             q.foliageKind = state != null ? WavingFoliage.classify(state.getBlock()) : WavingFoliage.KIND_NONE;
+            q.foliageDoubleHalf = WavingFoliage.DOUBLE_SINGLE;
+            q.foliageVineTopDepth = 0.0f;
+            if (q.foliageKind != WavingFoliage.KIND_NONE && state != null) {
+                if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
+                    q.foliageDoubleHalf = state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                            == DoubleBlockHalf.UPPER
+                            ? WavingFoliage.DOUBLE_UPPER : WavingFoliage.DOUBLE_LOWER;
+                }
+                if (q.foliageKind == WavingFoliage.KIND_VINE && view != null && pos != null) {
+                    int up = 0;
+                    while (up < 16) {
+                        vinePos.set(pos.getX(), pos.getY() + up + 1, pos.getZ());
+                        if (WavingFoliage.classifyBlock(view.getBlockState(vinePos).getBlock())
+                                != WavingFoliage.KIND_VINE) {
+                            break;
+                        }
+                        up++;
+                    }
+                    q.foliageVineTopDepth = up + 1.0f;
+                }
+            }
             applyConnectedTexture(quad, q);
         }
 
@@ -713,8 +737,11 @@ final class RtTerrainMesher {
                 int meta = 0;
                 if (q.foliageKind != WavingFoliage.KIND_NONE) {
                     float localY = q.y[k] - originY;
+                    float vineDepth = q.foliageKind == WavingFoliage.KIND_VINE && q.foliageVineTopDepth > 0.0f
+                            ? q.foliageVineTopDepth - localY : -1.0f;
                     meta = WavingFoliage.packMeta(q.foliageKind,
-                            WavingFoliage.swayWeight(q.foliageKind, localY));
+                            WavingFoliage.swayWeight(q.foliageKind, localY,
+                                    q.foliageDoubleHalf, vineDepth));
                 }
                 g.foliage.add(meta);
             }
@@ -741,7 +768,7 @@ final class RtTerrainMesher {
                 prim.add(q.tb);
                 prim.add(0f);
                 prim.add(Float.intBitsToFloat(q.materialId)); // TerrainPrim.materialId uint bits
-                prim.add(0f); // flags
+                prim.add(Float.intBitsToFloat(q.foliageKind != WavingFoliage.KIND_NONE ? 2 : 0)); // flags: bit1 foliage
                 prim.add(0f); // aux0
                 prim.add(0f); // aux1
                 g.ommSprites.add(q.sprite);
@@ -760,6 +787,8 @@ final class RtTerrainMesher {
         float tr, tg, tb, emission;
         int materialId;
         int foliageKind;
+        int foliageDoubleHalf;
+        float foliageVineTopDepth;
         TextureAtlasSprite sprite;
     }
 

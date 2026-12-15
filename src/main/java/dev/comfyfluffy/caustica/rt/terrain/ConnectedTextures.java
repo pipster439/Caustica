@@ -24,8 +24,10 @@ public final class ConnectedTextures {
     public static final float DEFAULT_TEXEL_INSET = 1.0f;
     private static final float EDGE_EPSILON = 0.02f;
 
-    private static final ConcurrentHashMap<Block, Boolean> APPLIES_CACHE = new ConcurrentHashMap<>();
-    private static volatile List<String> cachedPatterns;
+    private record AppliesCacheEntry(List<String> patterns, boolean result) {
+    }
+
+    private static final ConcurrentHashMap<Block, AppliesCacheEntry> APPLIES_CACHE = new ConcurrentHashMap<>();
     private static boolean lastAuditEnabled;
     private static List<String> lastAuditPatterns;
     private static int auditGeneration = 1;
@@ -47,21 +49,13 @@ public final class ConnectedTextures {
             return false;
         }
         List<String> patterns = patterns();
-        if (patterns != cachedPatterns) {
-            synchronized (ConnectedTextures.class) {
-                if (patterns != cachedPatterns) {
-                    cachedPatterns = patterns;
-                    APPLIES_CACHE.clear();
-                }
-            }
-        }
         Block block = state.getBlock();
-        Boolean cached = APPLIES_CACHE.get(block);
-        if (cached != null) {
-            return cached;
+        AppliesCacheEntry cached = APPLIES_CACHE.get(block);
+        if (cached != null && cached.patterns == patterns) {
+            return cached.result;
         }
         boolean result = matchesAny(blockId(block), patterns);
-        APPLIES_CACHE.put(block, result);
+        APPLIES_CACHE.put(block, new AppliesCacheEntry(patterns, result));
         return result;
     }
 
@@ -208,18 +202,25 @@ public final class ConnectedTextures {
         if (!(uSpan > 1.0e-7f) || !(vSpan > 1.0e-7f)) {
             return;
         }
-        float marginU = Math.min(uSpan * texelInset / Math.max(1, texWidth), uSpan * 0.45f);
-        float marginV = Math.min(vSpan * texelInset / Math.max(1, texHeight), vSpan * 0.45f);
-        applyTangentAxis(local, uv, axisA, connectNegA, connectPosA,
-                uMin, uMax, vMin, vMax, marginU, marginV);
-        applyTangentAxis(local, uv, axisB, connectNegB, connectPosB,
-                uMin, uMax, vMin, vMax, marginU, marginV);
+        float[] shifts = new float[8];
+        accumulateTangentInset(local, uv, axisA, connectNegA, connectPosA,
+                texWidth, texHeight, texelInset, shifts);
+        accumulateTangentInset(local, uv, axisB, connectNegB, connectPosB,
+                texWidth, texHeight, texelInset, shifts);
+        for (int k = 0; k < 4; k++) {
+            uv[k * 2] = Math.clamp(uv[k * 2] + shifts[k * 2], uMin, uMax);
+            uv[k * 2 + 1] = Math.clamp(uv[k * 2 + 1] + shifts[k * 2 + 1], vMin, vMax);
+        }
     }
 
-    private static void applyTangentAxis(float[] local, float[] uv, int axis,
-                                         boolean connectNeg, boolean connectPos,
-                                         float uMin, float uMax, float vMin, float vMax,
-                                         float marginU, float marginV) {
+    /**
+     * Accumulate the UV shift for one tangent axis's connected edges along the axis's UV edge
+     * vector, so rotated or reflected UV mappings crop inward without sharing stale bounds.
+     */
+    private static void accumulateTangentInset(float[] local, float[] uv, int axis,
+                                               boolean connectNeg, boolean connectPos,
+                                               int texWidth, int texHeight, float texelInset,
+                                               float[] shifts) {
         if (!connectNeg && !connectPos) {
             return;
         }
@@ -256,35 +257,27 @@ public final class ConnectedTextures {
         negV /= negCount;
         posU /= posCount;
         posV /= posCount;
-        float du = Math.abs(posU - negU);
-        float dv = Math.abs(posV - negV);
-        if (du < 1.0e-7f && dv < 1.0e-7f) {
+        float edgeU = posU - negU;
+        float edgeV = posV - negV;
+        float edgeLen = (float) Math.hypot(edgeU, edgeV);
+        if (!(edgeLen > 1.0e-7f)) {
             return;
         }
-        boolean useU = du >= dv;
-        float margin = useU ? marginU : marginV;
-        if (!(margin > 0.0f)) {
-            return;
-        }
-        float lo = useU ? uMin : vMin;
-        float hi = useU ? uMax : vMax;
-        float mid = (lo + hi) * 0.5f;
+        int texSize = Math.abs(edgeU) >= Math.abs(edgeV)
+                ? Math.max(1, texWidth) : Math.max(1, texHeight);
+        float frac = Math.min(texelInset / texSize, 0.45f);
+        float shiftU = frac * edgeU;
+        float shiftV = frac * edgeV;
         for (int k = 0; k < 4; k++) {
             float c = local[k * 3 + axis];
-            boolean onNeg = connectNeg && c <= min + tol;
-            boolean onPos = connectPos && c >= max - tol;
-            if (!onNeg && !onPos) {
-                continue;
+            if (connectNeg && c <= min + tol) {
+                shifts[k * 2] += shiftU;
+                shifts[k * 2 + 1] += shiftV;
             }
-            int uvIndex = k * 2 + (useU ? 0 : 1);
-            float value = uv[uvIndex];
-            // Inset toward the sprite interior regardless of UV flip/rotation.
-            if (value <= mid) {
-                value += margin;
-            } else {
-                value -= margin;
+            if (connectPos && c >= max - tol) {
+                shifts[k * 2] -= shiftU;
+                shifts[k * 2 + 1] -= shiftV;
             }
-            uv[uvIndex] = Math.clamp(value, lo, hi);
         }
     }
 
