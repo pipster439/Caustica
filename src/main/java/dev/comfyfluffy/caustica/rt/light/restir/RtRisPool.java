@@ -8,17 +8,17 @@ import org.lwjgl.vulkan.VK10;
 import java.util.Objects;
 
 /**
- * Tile RIS candidate pool storage at render resolution. The compute pass fills one 32-entry pool
- * per {@value #TILE_SIZE}x{@value #TILE_SIZE} screen tile; each entry is an 8-byte
- * {@code RisPoolEntry} ({@code lightIndex}, {@code proposalPdf}) matching the std430 layout in
- * {@code world_common.slang}. The indirect trace reads the pool while resampling each pixel's RIS
- * candidates, so the pool stays live for the whole frame and is replaced only when the render
+ * Tile RIS candidate pool storage at render resolution. The compute pass fills one
+ * {@value #POOL_SIZE}-entry pool per {@value #TILE_SIZE}x{@value #TILE_SIZE} screen tile; each
+ * entry is an 8-byte {@code RisPoolEntry} ({@code lightIndex}, {@code proposalPdf}) matching the
+ * std430 layout in {@code world_common.slang}. Primary hits resample from a dithered 3x3 neighbor
+ * tile window, so the pool stays live for the whole frame and is replaced only when the render
  * resolution or feature state changes. Replaced buffers are retired after their last recorded
  * graphics use completes.
  */
 public final class RtRisPool {
     public static final int TILE_SIZE = 16;
-    public static final int POOL_SIZE = 32;
+    public static final int POOL_SIZE = 128;
     public static final int ENTRY_BYTES = 8;
 
     private Slot slot;

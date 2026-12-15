@@ -64,7 +64,8 @@ public static const uint RESTIR_CONFIG_DISOCLUSION_BOOST = 1u << 5u;
 public static const uint RESTIR_CONFIG_VISIBILITY_REUSE = 1u << 6u;
 // Tile candidate pool geometry, mirrored by RtRisPool.
 public static const uint RIS_TILE_SIZE = 16u;
-public static const uint RIS_POOL_SIZE = 32u;
+public static const uint RIS_POOL_SIZE = 128u;
+public static const uint RIS_MAX_CANDIDATES = 32u;
 public static const uint RIS_DISOCLUSION_MIN_CANDIDATES = 16u;
 // Spatial/temporal reuse is disabled across teleports and large camera cuts; reprojection
 // validation rejects ordinary motion that leaves the view cone.
@@ -370,18 +371,24 @@ public float3 evalSampleContrib(float3 sp, float3 lnrm, float3 le, float area, f
 // Initial RIS over M power-weighted candidates -> one resampled sample, no shadow ray yet. The chosen
 // sample's W = wSum / (M * p-hat); M counts every candidate, including zero-weight ones.
 //
-// When the tile candidate pool is published (RESTIR_CONFIG_TILE_POOL and pc.risPoolAddr), candidates
-// are loaded from the presampled tile pool. Each pool slot is a stratified draw from the tile's
-// local/global mixture proposal q and carries its exact q(light), so sampling distinct slots with a
-// per-pixel permutation keeps the RIS estimator unbiased without per-pixel grid traversal.
-//
-// risInitialWithCandidates takes the explicit candidate count so callers can raise M for
-// disoccluded pixels; both the tile-pool and per-pixel paths scale to any count up to RIS_POOL_SIZE.
+// Primary-surface callers pass allowTilePool=true so candidates are loaded from the presampled tile
+// pool using a dithered 3x3 tile neighborhood (breaking 16x16 tile correlation while keeping every
+// entry's stored proposalPdf exact and unbiased). Secondary hits, transmitted surfaces behind
+// dielectrics, particles, and ReSTIR GI bounces pass allowTilePool=false so they evaluate independent
+// per-pixel light-grid proposals at their actual 3D hit position.
 public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
                      float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
                      inout uint seed, inout uint proposalSeed) {
+    return risInitialImpl(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+            pixelCoord, dimensions, min(worldPush.risCandidates, RIS_MAX_CANDIDATES), false,
+            seed, proposalSeed);
+}
+
+public Reservoir risInitialPrimary(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
+                     float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
+                     inout uint seed, inout uint proposalSeed) {
     return risInitialWithCandidates(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
-            pixelCoord, dimensions, min(worldPush.risCandidates, RIS_POOL_SIZE), seed, proposalSeed);
+            pixelCoord, dimensions, min(worldPush.risCandidates, RIS_MAX_CANDIDATES), seed, proposalSeed);
 }
 
 public Reservoir risInitialWithCandidates(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
@@ -395,7 +402,7 @@ Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 di
                      float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
                      uint candidateCount, bool allowTilePool, inout uint seed, inout uint proposalSeed) {
     Reservoir r = resEmpty();
-    candidateCount = min(candidateCount, RIS_POOL_SIZE);
+    candidateCount = min(candidateCount, RIS_MAX_CANDIDATES);
     r.M = float(candidateCount);
     if (candidateCount == 0u || worldPush.lightCount == 0u || pc.lightBufAddr == 0) {
         return r;
@@ -404,17 +411,32 @@ Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 di
     bool usePool = allowTilePool && (pc.restirConfig & RESTIR_CONFIG_TILE_POOL) != 0u && pc.risPoolAddr != 0;
     if (usePool) {
         uint tilesX = (dimensions.x - 1u) / RIS_TILE_SIZE + 1u;
-        uint2 tile = pixelCoord / RIS_TILE_SIZE;
-        uint poolBase = (tile.y * tilesX + tile.x) * RIS_POOL_SIZE;
+        uint tilesY = (dimensions.y - 1u) / RIS_TILE_SIZE + 1u;
         uint slotSeed = pixelCoord.x * 1973u + pixelCoord.y * 9277u + 26699u
                 ^ worldPush.frameIndex * 2654435761u ^ 0x9e3779b9u;
         slotSeed = pcg(slotSeed);
-        uint start = slotSeed & (RIS_POOL_SIZE - 1u);
+        // Dither the anchor pixel by +/- half a tile so 16x16 tile boundaries blend smoothly, then
+        // distribute candidates across the 3x3 neighbor tiles (9 * 128 = 1152 entries) so adjacent
+        // and freshly disoccluded pixels do not correlate to one shared tile pool.
+        int jitterX = int(slotSeed & (RIS_TILE_SIZE - 1u)) - int(RIS_TILE_SIZE / 2u);
+        int jitterY = int((slotSeed >> 4u) & (RIS_TILE_SIZE - 1u)) - int(RIS_TILE_SIZE / 2u);
+        int2 ditherPix = clamp(int2(pixelCoord) + int2(jitterX, jitterY),
+                int2(0, 0), int2(int(dimensions.x) - 1, int(dimensions.y) - 1));
+        int2 baseTile = ditherPix / int(RIS_TILE_SIZE);
+        uint start = (slotSeed >> 8u) & (RIS_POOL_SIZE - 1u);
         // Odd stride is coprime with the power-of-two pool size, so candidates walk distinct slots.
-        uint stride = ((slotSeed >> 5u) | 1u) & (RIS_POOL_SIZE - 1u);
+        uint stride = ((slotSeed >> 16u) | 1u) & (RIS_POOL_SIZE - 1u);
+        uint tilePerm = slotSeed ^ 0x85ebca6bu;
+        tilePerm = pcg(tilePerm);
         [loop]
         for (uint c = 0u; c < candidateCount; c++) {
-            uint slot = (start + c * stride) & (RIS_POOL_SIZE - 1u);
+            uint nIdx = (tilePerm + c * 5u) % 9u;
+            int dx = int(nIdx % 3u) - 1;
+            int dy = int(nIdx / 3u) - 1;
+            uint2 tile = uint2(clamp(baseTile + int2(dx, dy),
+                    int2(0, 0), int2(int(tilesX) - 1, int(tilesY) - 1)));
+            uint poolBase = (tile.y * tilesX + tile.x) * RIS_POOL_SIZE;
+            uint slot = (start + c * stride + (tile.x * 17u ^ tile.y * 31u)) & (RIS_POOL_SIZE - 1u);
             RisPoolEntry entry = ConstPtr<RisPoolEntry>(pc.risPoolAddr)[poolBase + slot];
             if (!(entry.proposalPdf > 0.0) || !isfinite(entry.proposalPdf)) {
                 continue;
@@ -623,14 +645,13 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
     }
 
     // Newly exposed pixels have no valid temporal history. Raise their initial RIS candidate count
-    // (at least 16, doubled up to the 32-entry pool cap) so disoccluded regions do not feed a
-    // single history-less reservoir's high-variance sample straight into DLSS-RR. r.M reflects the
-    // actual candidate count in both the tile-pool and per-pixel paths, keeping the RIS weights
-    // unbiased.
-    uint baseCandidates = min(worldPush.risCandidates, RIS_POOL_SIZE);
+    // (at least 16, doubled up to RIS_MAX_CANDIDATES) so disoccluded regions do not feed a single
+    // history-less reservoir's high-variance sample straight into DLSS-RR. r.M reflects the actual
+    // candidate count in both the tile-pool and per-pixel paths, keeping the RIS weights unbiased.
+    uint baseCandidates = min(worldPush.risCandidates, RIS_MAX_CANDIDATES);
     uint candidateCount = baseCandidates;
     if (settings.disocclusionBoost && !temporalValid && baseCandidates > 0u) {
-        candidateCount = min(max(baseCandidates * 2u, RIS_DISOCLUSION_MIN_CANDIDATES), RIS_POOL_SIZE);
+        candidateCount = min(max(baseCandidates * 2u, RIS_DISOCLUSION_MIN_CANDIDATES), RIS_MAX_CANDIDATES);
     }
     Reservoir r = risInitialWithCandidates(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
             pixelCoord, dimensions, candidateCount, seed, proposalSeed);

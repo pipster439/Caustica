@@ -35,9 +35,10 @@ flowchart LR
 4. **Gradle 构建串行化与按文件增量编译**：
    - 在 `gradle.properties` 设置 `org.gradle.parallel=false` 与 `org.gradle.workers.max=1`，并在 `build.gradle` 新增 `SlangCompilerLock`（`maxParallelUsages=1`）串行化所有 `slangc` 任务。
    - 将 `CompileShaders` 改造为基于 Slang import 依赖图的 `@Incremental` 增量任务；默认关闭 SPIR-V 调试符号（`-g0`，可通过 `-PshaderDebug=true` 按需开启）；仅对变更产物执行 `spirv-val`，并拆出独立校验任务 `validateShaders`。
-5. **联调中同步修复的稳定性缺陷**：
+5. **联调中同步修复的稳定性与画质缺陷**：
    - 修复 `AmbientParticleSystem.scanSections` 中所有 `ScanTask` 扫描完 `4096` 方块后 `step=0` 导致主渲染线程死循环卡死的问题。
    - 修复雨效合成切换输入视图时 `RtDisplayPipeline` / `RtBloomPipeline` 触发 `VUID-vkUpdateDescriptorSets-None-03047` 的描述符同步问题。
+   - 修复 ReSTIR 画面中的 `16×16` 方块色块问题：将次级/玻璃透射/反射/粒子/ReSTIR GI 命中改为按实际 3D 命中点执行逐像素光网格采样（`allowTilePool=false`），同时将 `RtRisPool` 扩至 128 槽位、按槽位分层采样 tile 深度与独立混合抽样，并在主表面读取时采用抖动 `3×3` 邻域 tile 混合（1,152 候选），彻底消除 `x % 48 == 0` 网格块状伪影（旋转场景边界梯度比由 `2.59×` 降至 `0.87×`）。
 
 ---
 
@@ -96,4 +97,4 @@ flowchart LR
 2. **实机客户端验收（无黑屏、无回退原版）**：
    - 日志确认 `RT composite active (terrain): 1920x1080, RT output replaces the world target`，`DLSS-RR`（`640x360 -> 1920x1080`）、`EXT SER`、`OMM` 均正常激活。
    - **`fog-half-res` 场景（14/14 截图通过，`NOT_RESPONDING=0`）**：人工核验 `fog-halfres-off`、`fog-halfres-on`、`fog-halfres-edge-on` 截图，确认全分辨率/半分辨率体积雾一致、分层体积云与散射辉光正常、双边上采样边缘锐利无光晕、环境落叶微粒与 RT 阴影生效。
-   - **`restir-gi` 场景（14/14 截图通过，`cache=HIT` 耗时 `27 ms`，`NOT_RESPONDING=0`）**：人工核验 `gi-off`、`gi-medium`、`gi-high` 截图，确认 ReSTIR DI/GI 间接漫反射收敛、染色玻璃折射与自发光透射、地面镜面反射及实体阴影均正常输出。
+   - **`restir-gi` 场景（14/14 截图通过，`cache=HIT` 耗时 `27 ms`，`NOT_RESPONDING=0`）**：人工核验 `gi-off`、`gi-medium`、`gi-medium-fullres`、`gi-high`、`gi-medium-spin`、`gi-off-spin` 截图，确认 ReSTIR DI/GI 间接漫反射收敛、染色玻璃后方墙面与旋转去遮挡区域均平滑无 `16×16` 块状暗斑，镜面反射及实体阴影正常输出。

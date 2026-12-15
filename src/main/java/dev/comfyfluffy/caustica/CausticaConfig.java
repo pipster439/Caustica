@@ -1404,7 +1404,7 @@ public final class CausticaConfig {
 
         /** RIS block-emitter lights. {@code ris-candidates = 0} disables everything. */
         public static final class Lights {
-            /** Upper bound mirrors {@code RtRisPool.POOL_SIZE}: the tile candidate pool holds 32 entries. */
+            /** Upper bound matches {@code RIS_MAX_CANDIDATES} in {@code lighting.slang}. */
             public static final IntSetting RIS_CANDIDATES =
                     clampedInt("caustica.rt.risCandidates", "lights.ris-candidates", 8, 0, 32);
             /** Temporal + spatial reservoir reuse for primary-hit emitter direct lighting. */

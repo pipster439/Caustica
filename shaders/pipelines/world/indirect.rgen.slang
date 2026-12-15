@@ -767,8 +767,11 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 L += throughput * directRadiance * float(max(worldPush.spp, 1u));
                 restirWritten = true;
             } else if (!(restirActive() && bounce == 0 && hitDepth == 0)) {
-                Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
-                                         pix, dimensions, seed, proposalSeed);
+                Reservoir r = (bounce == 0 && hitDepth == 0)
+                        ? risInitialPrimary(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
+                                pix, dimensions, seed, proposalSeed)
+                        : risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
+                                pix, dimensions, seed, proposalSeed);
                 L += throughput * shadeReservoirUnderwater(r, hitPos, n, v, rd, diffAlb, F0,
                                                  rough, false, activeSss,
                                                  medium.current.water, medium.current.extinction);

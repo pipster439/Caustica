@@ -31,11 +31,10 @@ import static dev.comfyfluffy.caustica.rt.RtContext.check;
 import static dev.comfyfluffy.caustica.rt.pipeline.RtBindings.*;
 
 /**
- * Tile RIS candidate pool compute pass. One workgroup of 32 threads per 16x16 screen tile samples
- * the tile's representative primary-hit proposal distribution and writes 32 {@code RisPoolEntry}
- * records into the pool buffer. The indirect trace reads the pool through its push-constant device
- * address; this pipeline only binds the primary depth guide image so the compute pass can
- * reconstruct the tile's hit position.
+ * Tile RIS candidate pool compute pass. One workgroup of 128 threads per 16x16 screen tile samples
+ * stratified pixel depths inside the tile and writes 128 {@code RisPoolEntry} records into the pool
+ * buffer. The indirect trace reads the pool through its push-constant device address; this pipeline
+ * only binds the primary depth guide image so the compute pass can reconstruct hit positions.
  */
 public final class RtRisPoolPipeline {
     private static final String SHADER = "/caustica/shaders/pipelines/ris_pool/main.comp.spv";
