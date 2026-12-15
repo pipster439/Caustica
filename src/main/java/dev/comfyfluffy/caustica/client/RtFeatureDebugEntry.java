@@ -161,7 +161,8 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 + " s=" + CausticaConfig.Rt.World.WavingFoliage.STRENGTH.get()
                 + " wind=" + CausticaConfig.Rt.Weather.WIND_SPEED.get()
                 + " storm=" + CausticaConfig.Rt.Weather.MANUAL_THUNDER.get()
-                + " " + (terrain == null ? "not-ready" : terrain.foliageDebugSummary()));
+                + " " + (terrain == null ? "not-ready" : terrain.foliageDebugSummary())
+                + " " + dev.comfyfluffy.caustica.rt.terrain.ConnectedTextures.debugSummary());
         displayer.addLine("Caustica Ambient: "
                 + (CausticaConfig.Rt.World.AmbientParticles.ENABLED.get() ? "on" : "off")
                 + " leaves=" + (CausticaConfig.Rt.World.AmbientParticles.LEAVES.get() ? "on" : "off")

@@ -150,6 +150,11 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
         list.addBig(qualityOption("caustica.options.world.ambientParticlesQuality",
                 CausticaConfig.Rt.World.AmbientParticles.QUALITY));
 
+        list.addHeader(Component.translatable("caustica.options.materials.header"));
+        list.addBig(boolOption("caustica.options.materials.connectedTextures",
+                CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED));
+        list.addBig(connectedTextureBlocksOption());
+
         list.addHeader(Component.translatable("caustica.options.lighting.header"));
         list.addBig(boolOption("caustica.options.lighting.dynamicLights",
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS));
@@ -343,6 +348,45 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
         footer.addChild(statusWidget, settings -> settings.alignHorizontallyCenter());
         footer.addChild(actions, settings -> settings.alignHorizontallyCenter());
         layout.addToFooter(footer);
+    }
+
+    private static OptionInstance<String> connectedTextureBlocksOption() {
+        CausticaConfig.StringListSetting setting = CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS;
+        List<String> presets = List.of("default", "glassOnly", "glassBookshelf", "glowingOnly", "custom");
+        List<String> current = setting.get();
+        String initial = "custom";
+        if (current.equals(setting.defaultValue())) {
+            initial = "default";
+        } else if (current.equals(List.of("minecraft:glass", "*_glass"))) {
+            initial = "glassOnly";
+        } else if (current.equals(List.of("minecraft:glass", "*_glass", "minecraft:bookshelf"))) {
+            initial = "glassBookshelf";
+        } else if (current.equals(List.of("minecraft:glass", "*_glass", "minecraft:sea_lantern",
+                "minecraft:redstone_lamp", "minecraft:glowstone", "minecraft:shroomlight",
+                "minecraft:copper_bulb", "*_froglight"))) {
+            initial = "glowingOnly";
+        }
+        return new OptionInstance<>(
+                "caustica.options.materials.connectedTexturesBlocks",
+                tooltip("caustica.options.materials.connectedTexturesBlocks.tooltip"),
+                (caption, value) -> Options.genericValueLabel(caption,
+                        Component.translatable("caustica.options.materials.connectedTexturesBlocks." + value)),
+                new OptionInstance.Enum<>(presets, Codec.STRING),
+                initial,
+                value -> {
+                    switch (value) {
+                        case "default" -> setting.set(setting.defaultValue());
+                        case "glassOnly" -> setting.set(List.of("minecraft:glass", "*_glass"));
+                        case "glassBookshelf" -> setting.set(List.of("minecraft:glass", "*_glass",
+                                "minecraft:bookshelf"));
+                        case "glowingOnly" -> setting.set(List.of("minecraft:glass", "*_glass",
+                                "minecraft:sea_lantern", "minecraft:redstone_lamp", "minecraft:glowstone",
+                                "minecraft:shroomlight", "minecraft:copper_bulb", "*_froglight"));
+                        default -> {
+                            // Custom TOML lists are preserved when this option already reads "custom".
+                        }
+                    }
+                });
     }
 
     private static OptionInstance<String> weatherMode() {

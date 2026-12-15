@@ -215,6 +215,7 @@ final class RtSectionTable {
         final int[] foliageVertices;
         final boolean foliageUpdatable;
         final int foliageAuditGeneration;
+        final int ctmAuditGeneration;
         boolean foliageDisplaced;
         int slot = -1;
         int instanceIndex = -1;
@@ -224,7 +225,7 @@ final class RtSectionTable {
                     RtBuffer positions, RtBuffer indices, RtBuffer updateScratch,
                     RtAccel.PreparedBlas refitTemplate, float[] cpuPositions,
                     int[] foliageMeta, int[] foliageVertices,
-                    boolean foliageUpdatable, int foliageAuditGeneration) {
+                    boolean foliageUpdatable, int foliageAuditGeneration, int ctmAuditGeneration) {
             this.key = key;
             this.uvs = uvs;
             this.material = material;
@@ -243,6 +244,7 @@ final class RtSectionTable {
             this.foliageVertices = foliageVertices;
             this.foliageUpdatable = foliageUpdatable;
             this.foliageAuditGeneration = foliageAuditGeneration;
+            this.ctmAuditGeneration = ctmAuditGeneration;
         }
 
         void destroy() {

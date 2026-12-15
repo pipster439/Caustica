@@ -439,7 +439,10 @@ final class RtTerrainMesher {
         BlockPos pos;
         float originX, originY, originZ;
         private final BlockPos.MutableBlockPos cullPos = new BlockPos.MutableBlockPos();
+        private final BlockPos.MutableBlockPos ctmPos = new BlockPos.MutableBlockPos();
         private final java.util.function.Predicate<Direction> cullTest = this::isCulled;
+        private final float[] ctmLocal = new float[12];
+        private final float[] ctmUv = new float[8];
 
         // Coplanar-resolution: vanilla emits coincident quads that tie on depth in the BVH and flicker —
         // a block face's opaque base + its tinted cutout overlay (grass/snowy sides), and a cross model's
@@ -506,6 +509,75 @@ final class RtTerrainMesher {
             q.sprite = sprite;
             q.materialId = materials.resolve(sprite, state, q.translucent);
             q.foliageKind = state != null ? WavingFoliage.classify(state.getBlock()) : WavingFoliage.KIND_NONE;
+            applyConnectedTexture(quad, q);
+        }
+
+        /**
+         * Crop the outer border texel on face edges shared with the same connected block. Runs
+         * before packing so the mesh UVs, material-page sampling, and OMM inputs all see the same
+         * connected texture layout.
+         */
+        private void applyConnectedTexture(MutableQuadView quad, PendingQuad q) {
+            if (state == null || view == null || pos == null || q.sprite == null
+                    || !ConnectedTextures.applies(state)) {
+                return;
+            }
+            if (!state.isCollisionShapeFullBlock(view, pos)) {
+                return;
+            }
+            float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+            float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+            for (int i = 0; i < 4; i++) {
+                float x = quad.x(i), y = quad.y(i), z = quad.z(i);
+                minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+                minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+                minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+            }
+            float rx = maxX - minX, ry = maxY - minY, rz = maxZ - minZ;
+            int faceAxis = -1;
+            float plane = 0.0f;
+            if (rx <= 0.02f && ry >= 0.98f && rz >= 0.98f) {
+                faceAxis = 0;
+                plane = (minX + maxX) * 0.5f;
+            } else if (ry <= 0.02f && rx >= 0.98f && rz >= 0.98f) {
+                faceAxis = 1;
+                plane = (minY + maxY) * 0.5f;
+            } else if (rz <= 0.02f && rx >= 0.98f && ry >= 0.98f) {
+                faceAxis = 2;
+                plane = (minZ + maxZ) * 0.5f;
+            }
+            if (faceAxis < 0 || !(plane <= 0.03f || plane >= 0.97f)) {
+                return;
+            }
+            int axisA = ConnectedTextures.tangentA(faceAxis);
+            int axisB = ConnectedTextures.tangentB(faceAxis);
+            boolean negA = sameConnectedNeighbor(ConnectedTextures.directionFor(axisA, false));
+            boolean posA = sameConnectedNeighbor(ConnectedTextures.directionFor(axisA, true));
+            boolean negB = sameConnectedNeighbor(ConnectedTextures.directionFor(axisB, false));
+            boolean posB = sameConnectedNeighbor(ConnectedTextures.directionFor(axisB, true));
+            if (!negA && !posA && !negB && !posB) {
+                return;
+            }
+            for (int i = 0; i < 4; i++) {
+                ctmLocal[i * 3] = quad.x(i);
+                ctmLocal[i * 3 + 1] = quad.y(i);
+                ctmLocal[i * 3 + 2] = quad.z(i);
+                ctmUv[i * 2] = quad.u(i);
+                ctmUv[i * 2 + 1] = quad.v(i);
+            }
+            int texWidth = Math.max(1, q.sprite.contents().width());
+            int texHeight = Math.max(1, q.sprite.contents().height());
+            ConnectedTextures.insetConnectedEdges(ctmLocal, ctmUv, axisA, axisB,
+                    negA, posA, negB, posB, texWidth, texHeight,
+                    ConnectedTextures.DEFAULT_TEXEL_INSET);
+            for (int i = 0; i < 4; i++) {
+                q.uv[i] = UVPair.pack(ctmUv[i * 2], ctmUv[i * 2 + 1]);
+            }
+        }
+
+        private boolean sameConnectedNeighbor(Direction direction) {
+            BlockState neighbor = view.getBlockState(ctmPos.setWithOffset(pos, direction));
+            return ConnectedTextures.connected(state, neighbor);
         }
 
         /** Fabric's cull predicate returns true when the nominal face should be discarded. */

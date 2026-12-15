@@ -30,6 +30,7 @@ final class RtSectionBuilder {
                                    boolean compactBlas,
                                    boolean foliageCandidate,
                                    int foliageAuditGeneration,
+                                   int ctmAuditGeneration,
                                    long key, int sox, int soy, int soz) {
         RtMaterialAbi.requireTriangleParity(packed.material().length, packed.indices().length);
         int vertCount = packed.positions().length / 3;
@@ -86,12 +87,13 @@ final class RtSectionBuilder {
             return new PreparedSection(key, positions, indices, uvs, material, upload, blas,
                     packed.triBase(), sox, soy, soz, packed.lights(),
                     updateScratch, cpuPositions, foliageMeta, foliageVertices,
-                    allowUpdate, foliageAuditGeneration);
+                    allowUpdate, foliageAuditGeneration, ctmAuditGeneration);
         } catch (Throwable t) {
             if (blas != null) {
                 destroy(new PreparedSection(key, positions, indices, uvs, material, upload, blas,
                         packed.triBase(), sox, soy, soz, packed.lights(),
-                        updateScratch, null, null, null, false, foliageAuditGeneration));
+                        updateScratch, null, null, null, false, foliageAuditGeneration,
+                        ctmAuditGeneration));
             } else {
                 if (updateScratch != null) updateScratch.destroy();
                 if (upload != null) upload.destroy();
@@ -175,7 +177,8 @@ final class RtSectionBuilder {
                            RtBuffer material, RtBuffer upload, RtAccel.PreparedBlas blas, int[] triBase,
                            int sx, int sy, int sz, float[] lights,
                            RtBuffer updateScratch, float[] cpuPositions, int[] foliageMeta,
-                           int[] foliageVertices, boolean foliageUpdatable, int foliageAuditGeneration) {
+                           int[] foliageVertices, boolean foliageUpdatable, int foliageAuditGeneration,
+                           int ctmAuditGeneration) {
         void releaseUpload() {
             upload.destroy();
         }
@@ -191,7 +194,7 @@ final class RtSectionBuilder {
         PreparedSection withBlas(RtAccel.PreparedBlas replacement) {
             return new PreparedSection(key, positions, indices, uvs, material, upload, replacement,
                     triBase, sx, sy, sz, lights, updateScratch, cpuPositions, foliageMeta,
-                    foliageVertices, foliageUpdatable, foliageAuditGeneration);
+                    foliageVertices, foliageUpdatable, foliageAuditGeneration, ctmAuditGeneration);
         }
     }
 }

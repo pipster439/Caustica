@@ -112,6 +112,7 @@ public final class CausticaConfig {
             Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
             Rt.Materials.DIELECTRIC_EMISSION,
             Rt.Materials.DIELECTRIC_GGX, Rt.Materials.WATER_PBR,
+            Rt.Materials.CONNECTED_TEXTURES_ENABLED, Rt.Materials.CONNECTED_TEXTURES_BLOCKS,
             Rt.World.WavingFoliage.ENABLED, Rt.World.WavingFoliage.RADIUS,
             Rt.World.WavingFoliage.STRENGTH, Rt.World.WavingFoliage.QUALITY,
             Rt.World.AmbientParticles.ENABLED, Rt.World.AmbientParticles.LEAVES,
@@ -291,6 +292,25 @@ public final class CausticaConfig {
 
     private static String fileString(CommentedConfig config, String tomlPath) {
         return fileValue(config, tomlPath, String.class, "a string");
+    }
+
+    private static List<String> fileStringList(CommentedConfig config, String tomlPath) {
+        List<?> raw = fileValue(config, tomlPath, List.class, "a list of strings");
+        if (raw == null) {
+            return null;
+        }
+        List<String> out = new ArrayList<>(raw.size());
+        for (Object element : raw) {
+            if (!(element instanceof String text)) {
+                markTypeError(config);
+                LOGGER.error("Invalid Caustica config value at '{}': expected a list of strings, got {}; "
+                                + "automatic writes are disabled for this config until it is fixed or explicitly saved",
+                        tomlPath, element == null ? "null" : element.getClass().getSimpleName());
+                return null;
+            }
+            out.add(text);
+        }
+        return out;
     }
 
     private static <T> T fileValue(CommentedConfig config, String tomlPath, Class<T> expectedType, String expectedName) {
@@ -735,6 +755,79 @@ public final class CausticaConfig {
         }
 
         private String resolveInitial() {
+            return resolveFrom(FILE);
+        }
+    }
+
+    public static final class StringListSetting implements RuntimeSetting<List<String>> {
+        private final String key;
+        private final String tomlPath;
+        private final List<String> defaultValue;
+        private final UnaryOperator<List<String>> sanitize;
+        private volatile List<String> value;
+
+        private StringListSetting(String key, String tomlPath, List<String> defaultValue,
+                                  UnaryOperator<List<String>> sanitize) {
+            this.key = key;
+            this.tomlPath = tomlPath;
+            this.sanitize = sanitize;
+            this.defaultValue = sanitize.apply(defaultValue);
+            this.value = resolveInitial();
+            SETTINGS.add(this);
+        }
+
+        @Override
+        public String key() {
+            return key;
+        }
+
+        @Override
+        public String tomlPath() {
+            return tomlPath;
+        }
+
+        @Override
+        public List<String> defaultValue() {
+            return defaultValue;
+        }
+
+        @Override
+        public List<String> get() {
+            return value;
+        }
+
+        @Override
+        public void set(List<String> value) {
+            this.value = sanitize.apply(value != null ? value : defaultValue);
+        }
+
+        @Override
+        public void reloadFromSystemProperties() {
+            String prop = System.getProperty(key);
+            set(prop != null ? splitPropertyList(prop) : defaultValue);
+        }
+
+        @Override
+        public List<String> resolveFrom(CommentedConfig config) {
+            List<String> fromFile = fileStringList(config, tomlPath);
+            String prop = System.getProperty(key);
+            if (prop != null) {
+                return sanitize.apply(splitPropertyList(prop));
+            }
+            return sanitize.apply(fromFile != null ? fromFile : defaultValue);
+        }
+
+        @Override
+        public void applyResolved(List<String> value) {
+            this.value = sanitize.apply(value);
+        }
+
+        @Override
+        public void writeToFile(CommentedConfig config) {
+            config.set(tomlPath, new ArrayList<>(value));
+        }
+
+        private List<String> resolveInitial() {
             return resolveFrom(FILE);
         }
     }
@@ -1286,6 +1379,24 @@ public final class CausticaConfig {
              */
             public static final BooleanSetting WATER_PBR =
                     bool("caustica.rt.materials.waterPbr", "materials.water-pbr", true);
+            /**
+             * Connected-texture edge UV cropping: removes the per-block frame texels on edges shared
+             * with the same block so glass walls, bookshelves, and glowing blocks read as one surface.
+             */
+            public static final BooleanSetting CONNECTED_TEXTURES_ENABLED =
+                    bool("caustica.rt.materials.connectedTextures.enabled",
+                            "materials.connected-textures.enabled", true);
+            /**
+             * Block-id patterns eligible for connected edge UV cropping. A pattern without a
+             * namespace matches the block path; '*' prefix/suffix wildcards are supported.
+             */
+            public static final StringListSetting CONNECTED_TEXTURES_BLOCKS =
+                    stringList("caustica.rt.materials.connectedTextures.blocks",
+                            "materials.connected-textures.blocks",
+                            List.of("minecraft:glass", "*_glass", "minecraft:bookshelf",
+                                    "minecraft:sea_lantern", "minecraft:redstone_lamp",
+                                    "minecraft:glowstone", "minecraft:shroomlight",
+                                    "minecraft:copper_bulb", "*_froglight"));
 
             private Materials() {
             }
@@ -1719,6 +1830,48 @@ public final class CausticaConfig {
 
     private static StringSetting string(String key, String tomlPath, String fallback, UnaryOperator<String> sanitize) {
         return new StringSetting(key, tomlPath, fallback, sanitize);
+    }
+
+    private static StringListSetting stringList(String key, String tomlPath, List<String> fallback) {
+        return new StringListSetting(key, tomlPath, fallback, CausticaConfig::sanitizePatternList);
+    }
+
+    private static List<String> splitPropertyList(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        String[] parts = raw.split(",");
+        List<String> out = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            out.add(part);
+        }
+        return out;
+    }
+
+    private static List<String> sanitizePatternList(List<String> input) {
+        if (input == null || input.isEmpty()) {
+            return List.of();
+        }
+        ArrayList<String> out = new ArrayList<>(Math.min(input.size(), 256));
+        for (String raw : input) {
+            if (raw == null) {
+                continue;
+            }
+            String pattern = raw.trim().toLowerCase(java.util.Locale.ROOT);
+            if (pattern.isEmpty()) {
+                continue;
+            }
+            if (pattern.length() > 128) {
+                pattern = pattern.substring(0, 128);
+            }
+            if (!out.contains(pattern)) {
+                out.add(pattern);
+            }
+            if (out.size() >= 256) {
+                break;
+            }
+        }
+        return List.copyOf(out);
     }
 
     private static OptionalStringSetting optionalString(String key, String tomlPath) {

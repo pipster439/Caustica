@@ -162,6 +162,7 @@ public final class VisualTestDriver {
             case "rain-fixes" -> buildRainFixes(client);
             case "waving-foliage-ab" -> buildWavingFoliageAb(client);
             case "ambient-particles-ab" -> buildAmbientParticlesAb(client);
+            case "connected-textures-ab" -> buildConnectedTexturesAb(client);
             default -> {
             }
         }
@@ -3080,6 +3081,101 @@ public final class VisualTestDriver {
         captureWithDebug(client, "ambient-all-on-restored");
     }
 
+    private static void buildConnectedTexturesAb(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "forceload add -12 -12 12 12");
+        command(client, "fill -10 119 -10 10 119 10 stone");
+        // Clear glass wall with a lit backdrop so refraction and reflections read clearly.
+        command(client, "fill -2 120 6 2 122 6 glass");
+        command(client, "fill -3 120 9 3 122 9 stone");
+        command(client, "setblock 0 121 9 minecraft:sea_lantern");
+        // Stained glass wall beside it.
+        command(client, "fill 4 120 6 8 122 6 cyan_stained_glass");
+        command(client, "fill 4 120 9 8 122 9 stone");
+        // Bookshelf wall facing west.
+        command(client, "fill 6 120 -2 6 122 2 bookshelf");
+        // Glowing-block wall facing north, with a water pool in front for reflections.
+        command(client, "fill -3 120 -6 -1 121 -6 sea_lantern");
+        command(client, "fill 0 120 -6 2 121 -6 redstone_lamp[lit=true]");
+        command(client, "fill -3 122 -6 -1 123 -6 copper_bulb[lit=true]");
+        command(client, "fill 0 122 -6 2 123 -6 glowstone");
+        command(client, "fill -3 120 -7 2 123 -7 redstone_block");
+        command(client, "fill -3 120 -5 2 120 -3 water");
+        command(client, "tp @s 0.5 120.0 2.5 0 0");
+        step(client, 140, () -> {
+            CausticaConfig.Rt.Weather.WIND_SPEED.set(0.0f);
+            CausticaConfig.Rt.World.WavingFoliage.ENABLED.set(false);
+            CausticaConfig.Rt.World.AmbientParticles.ENABLED.set(false);
+            CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(true);
+            CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS.set(
+                    CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS.defaultValue());
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 80, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "ctm-glass-on");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(false));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-glass-off");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(true));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-glass-on-restored");
+        command(client, "tp @s 6.5 120.0 2.5 0 0");
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "ctm-stained-glass-on");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(false));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-stained-glass-off");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(true));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-stained-glass-on-restored");
+        command(client, "tp @s 2.5 120.0 0.5 -90 0");
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "ctm-bookshelf-on");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS.set(
+                java.util.List.of("*_glass")));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-bookshelf-list-glass-only");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS.set(
+                CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS.defaultValue()));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-bookshelf-list-restored");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(false));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-bookshelf-off");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(true));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-bookshelf-on-restored");
+        command(client, "tp @s 0.5 120.0 -1.0 180 -15");
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "ctm-glowing-on");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(false));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-glowing-off");
+        step(client, 1, () -> CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.set(true));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "ctm-glowing-on-restored");
+    }
+
     private static void buildRainFixes(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "forceload add -16 -16 16 16");
@@ -3587,6 +3683,12 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.World.AmbientParticles.QUALITY.get(),
                 dev.comfyfluffy.caustica.rt.ambient.AmbientParticleSystem.INSTANCE.debugSummary(),
                 composite.dynamicLightDebugSummary());
+        CausticaMod.LOGGER.info(
+                "visual test {}: connectedTextures={} connectedTexturesBlocks={} {}",
+                label,
+                CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED.get(),
+                CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS.get(),
+                dev.comfyfluffy.caustica.rt.terrain.ConnectedTextures.debugSummary());
     }
 
     private static void finish(Minecraft client) {

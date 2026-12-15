@@ -3,6 +3,7 @@ package dev.comfyfluffy.caustica;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -723,6 +724,38 @@ final class CausticaConfigTest {
             density.set(prevDensity);
             radius.set(prevRadius);
             quality.set(prevQuality);
+        }
+    }
+
+    @Test
+    void connectedTextureSettingsExposeDefaultsAndSanitizePatterns() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting enabled = CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_ENABLED;
+        CausticaConfig.StringListSetting blocks = CausticaConfig.Rt.Materials.CONNECTED_TEXTURES_BLOCKS;
+        assertEquals(true, enabled.defaultValue());
+        assertTrue(blocks.defaultValue().contains("minecraft:glass"));
+        assertTrue(blocks.defaultValue().contains("*_glass"));
+        assertTrue(blocks.defaultValue().contains("minecraft:bookshelf"));
+        assertTrue(blocks.defaultValue().contains("minecraft:sea_lantern"));
+        assertTrue(blocks.defaultValue().contains("minecraft:redstone_lamp"));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("materials.connected-textures.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("materials.connected-textures.blocks")));
+        boolean previousEnabled = enabled.value();
+        List<String> previousBlocks = blocks.get();
+        try {
+            enabled.set(false);
+            assertEquals(false, enabled.value());
+            blocks.set(List.of(" *_Glass ", "", "minecraft:bookshelf", "minecraft:bookshelf"));
+            assertEquals(List.of("*_glass", "minecraft:bookshelf"), blocks.get());
+            blocks.set(List.of());
+            assertTrue(blocks.get().isEmpty());
+            blocks.set(null);
+            assertEquals(blocks.defaultValue(), blocks.get());
+        } finally {
+            enabled.set(previousEnabled);
+            blocks.set(previousBlocks);
         }
     }
 

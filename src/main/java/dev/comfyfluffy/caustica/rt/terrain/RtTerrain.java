@@ -226,6 +226,8 @@ public final class RtTerrain {
     // When the last streaming pass ran on a render frame — the tick fallback watches this (see
     // STREAM_FALLBACK_AFTER_NANOS).
     private long lastFrameStreamNanos;
+    private int ctmRefreshGeneration = -1;
+    private int ctmRefreshTicker;
 
     private RtTerrain() {
         missingIndex.defaultReturnValue(NO_MISSING_INDEX);
@@ -509,7 +511,44 @@ public final class RtTerrain {
         }
         lastFrameStreamNanos = System.nanoTime();
         refreshFoliageAudit(mc.player.getBlockX(), mc.player.getBlockY(), mc.player.getBlockZ());
+        refreshConnectedTextureAudit(mc.player.getBlockX(), mc.player.getBlockY(), mc.player.getBlockZ());
         stream(ctx);
+    }
+
+    /**
+     * Re-extract nearby resident sections when the connected-texture switch or block pattern
+     * list changes, so toggling the feature updates the visible mesh without waiting for a block
+     * edit or chunk reload.
+     */
+    private void refreshConnectedTextureAudit(int pbx, int pby, int pbz) {
+        int generation = ConnectedTextures.auditGeneration();
+        ctmRefreshTicker++;
+        if (generation == ctmRefreshGeneration && (ctmRefreshTicker & 31) != 0) {
+            return;
+        }
+        int budget = 48;
+        boolean anyMismatch = false;
+        double limitSq = 48.0 * 48.0;
+        for (SectionGeom g : resident.values()) {
+            if (g.ctmAuditGeneration == generation) {
+                continue;
+            }
+            double dx = (g.sx << 4) + 8 - pbx;
+            double dy = (g.sy << 4) + 8 - pby;
+            double dz = (g.sz << 4) + 8 - pbz;
+            if (dx * dx + dy * dy + dz * dz > limitSq) {
+                continue;
+            }
+            anyMismatch = true;
+            if (budget <= 0 || inFlight.containsKey(g.key) || queuedReextract.contains(g.key)) {
+                continue;
+            }
+            handleDirtySection(g.key, NO_DIRTY_GROUP);
+            budget--;
+        }
+        if (!anyMismatch && inFlight.isEmpty()) {
+            ctmRefreshGeneration = generation;
+        }
     }
 
     /**
@@ -1425,8 +1464,10 @@ public final class RtTerrain {
             foliageAuditGeneration = WavingFoliage.auditGeneration();
         }
         boolean foliageCandidate = foliageAuditGeneration != 0;
+        int ctmAuditGeneration = ConnectedTextures.auditGeneration();
         SectionTask task = new SectionTask(key, token, sx << 4, sy << 4, sz << 4, dirtyGroup,
-                terrainEpoch, materialSnapshot.epoch(), foliageCandidate, foliageAuditGeneration);
+                terrainEpoch, materialSnapshot.epoch(), foliageCandidate, foliageAuditGeneration,
+                ctmAuditGeneration);
         beginActiveTask();
         try {
             RtWorkerPool.INSTANCE.submit(() -> {
@@ -1453,6 +1494,7 @@ public final class RtTerrain {
                         PreparedSection prepared = RtSectionBuilder.prepare(dispatch.ctx(), packed,
                                 cpu.opacityMicromap(), CausticaConfig.Rt.Terrain.BLAS_COMPACTION.value(),
                                 task.foliageCandidate, task.foliageAuditGeneration,
+                                task.ctmAuditGeneration,
                                 task.key, task.sox, task.soy, task.soz);
                         if (!isTaskCurrent(task)) {
                             destroyPreparedSection(prepared);
@@ -1798,9 +1840,10 @@ public final class RtTerrain {
         final long materialEpoch;
         final boolean foliageCandidate;
         final int foliageAuditGeneration;
+        final int ctmAuditGeneration;
         SectionTask(long key, long token, int sox, int soy, int soz, long dirtyGroup,
                     long terrainEpoch, long materialEpoch,
-                    boolean foliageCandidate, int foliageAuditGeneration) {
+                    boolean foliageCandidate, int foliageAuditGeneration, int ctmAuditGeneration) {
             this.key = key;
             this.token = token;
             this.sox = sox;
@@ -1811,6 +1854,7 @@ public final class RtTerrain {
             this.materialEpoch = materialEpoch;
             this.foliageCandidate = foliageCandidate;
             this.foliageAuditGeneration = foliageAuditGeneration;
+            this.ctmAuditGeneration = ctmAuditGeneration;
         }
     }
 
@@ -1868,7 +1912,7 @@ public final class RtTerrain {
                     foliageUpdatable ? ps.cpuPositions() : null,
                     foliageUpdatable ? ps.foliageMeta() : null,
                     foliageUpdatable ? ps.foliageVertices() : null,
-                    foliageUpdatable, ps.foliageAuditGeneration());
+                    foliageUpdatable, ps.foliageAuditGeneration(), ps.ctmAuditGeneration());
             displacedFoliage.remove(ps.key());
             if (!desired.contains(ps.key())) {
                 // Left the window while its batched BLAS build was in flight (window sync keeps running
@@ -2055,6 +2099,7 @@ public final class RtTerrain {
         displacedFoliage.clear();
         foliageCandidates.clear();
         foliageCandidateKeys.clear();
+        ctmRefreshGeneration = -1;
         // LOD table generations retired through the executor are now in LodSectionTable's recycle queue;
         // destroyAfterIdle can release both that queue and the current table/geometry with the device idle.
         lodTerrain.destroyAfterIdle();
@@ -2134,6 +2179,7 @@ public final class RtTerrain {
         ctx.gpuExecutor().throwIfFailed();
         RtRainHeightmap.INSTANCE.markDirty();
         terrainEpoch++;
+        ctmRefreshGeneration = -1;
         lodTerrain.clearAsync(ctx);
 
         // Token maps are render-thread ownership, so clearing them makes every old completion unpublishable
@@ -2181,6 +2227,7 @@ public final class RtTerrain {
         displacedFoliage.clear();
         foliageCandidates.clear();
         foliageCandidateKeys.clear();
+        ctmRefreshGeneration = -1;
         windowValid = false;
 
         table.capacity = 0;
