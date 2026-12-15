@@ -506,20 +506,21 @@ public struct Section {
 };
 
 // Far-terrain LOD records. The TLAS custom-index LOD_BIT selects this table instead of Section; the
-// table entry points at a packed array of LodPrim records for one coarse tile. The tile uses the same
-// fixed geometry order as near terrain: solid geometry 0 is opaque, water geometry 3 carries the water
-// any-hit for shadow transmission, and the water triangles begin at waterTriBase in the packed prim array.
+// table entry points at a packed array of LodPrim records for one far-terrain tile meshed from the
+// per-chunk multi-level voxel octree hierarchy. The tile uses the same fixed geometry order as near
+// terrain: solid geometry 0 is opaque, water geometry 3 carries the water any-hit for shadow
+// transmission, and the water triangles begin at waterTriBase in the packed prim array.
 public struct LodSection {
     public uint64_t primAddr;
     public uint waterTriBase;
     public uint reserved;
 };
 
-// One coarse terrain triangle. albedo is linear BT.709 (converted to ACEScg in the hit shader).
-// flags bits 0..7 carry LOD material flags (bit 0 marks water, bit 1 lava, bit 2 emissive); bits
-// 8..15 carry metalness quantized to 0..255; bits 16..31 carry emission luminance in cd/m² encoded
-// with the same 16-bit fixed-point range as MaterialHeader.features. The hit shader expands the
-// lanes back to [0,1] and cd/m² for F0 and payload shading.
+// One coarse voxel-proxy terrain triangle. albedo is linear BT.709 (converted to ACEScg in the hit
+// shader). flags bits 0..7 carry LOD material flags (bit 0 marks water, bit 1 lava, bit 2 emissive);
+// bits 8..15 carry metalness quantized to 0..255; bits 16..31 carry emission luminance in cd/m²
+// encoded with the same 16-bit fixed-point range as MaterialHeader.features. The hit shader expands
+// the lanes back to [0,1] and cd/m² for F0 and payload shading.
 public struct LodPrim {
     public float3 normal;
     public float  roughness;

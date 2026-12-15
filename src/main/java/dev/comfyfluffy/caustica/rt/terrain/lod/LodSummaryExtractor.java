@@ -39,17 +39,23 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Render-thread extraction of one chunk's far-terrain columns.
+ * Render-thread extraction of one chunk's far-terrain columns and voxel hierarchy.
  *
- * <p>Heightmaps provide the upper and lower scan bounds. A column keeps the highest solid block (including
- * leaves and solid non-model shapes) and the highest fluid surface. The visible top chooses the material:
- * lava when lava sits above the floor, water tint/roughness when water is above the floor, otherwise the
- * solid block's top-face texture average multiplied by its biome tint. When water covers a solid floor, the
- * floor's color and roughness are also stored compactly so the mesher can emit a seabed layer below the water
- * surface. Solid blocks whose horizontal faces resolve a different texture than the top also store a compact
- * side-face albedo for cliff walls. Emitting blocks and lava record their emission luminance in cd/m² so the
- * LOD hit shader can add the same albedo-colored radiance as full-detail terrain. The resulting albedo is
- * stored as linear BT.709, matching {@code LodPrim.albedo}.
+ * <p>Heightmaps provide the upper and lower scan bounds for the column summary. A column keeps the
+ * highest solid block (including leaves and solid non-model shapes) and the highest fluid surface.
+ * The visible top chooses the material: lava when lava sits above the floor, water tint/roughness
+ * when water is above the floor, otherwise the solid block's top-face texture average multiplied by
+ * its biome tint. When water covers a solid floor, the floor's color and roughness are also stored
+ * compactly so the column mesher can emit a seabed layer below the water surface. Solid blocks whose
+ * horizontal faces resolve a different texture than the top also store a compact side-face albedo
+ * for cliff walls. Emitting blocks and lava record their emission luminance in cd/m² so the LOD hit
+ * shader can add the same albedo-colored radiance as full-detail terrain.
+ *
+ * <p>The voxel pass iterates non-empty chunk sections and records every solid, water, and lava block
+ * into a {@link LodVoxelHierarchy.Builder}, which downsamples 2x2x2 children into averaged materials
+ * at levels 1..4. This preserves 3D canopies, overhangs, and cliff silhouettes rather than keeping
+ * only the highest surface per column. All albedos are stored as linear BT.709, matching
+ * {@code LodPrim.albedo}.
  */
 public final class LodSummaryExtractor {
     private static final float SOLID_TOP_OFFSET = 1.0f;

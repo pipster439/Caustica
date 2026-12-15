@@ -3,13 +3,14 @@ package dev.comfyfluffy.caustica.rt.terrain.lod;
 import java.util.Arrays;
 
 /**
- * Immutable, column-granular far-terrain summary for one 16x16 chunk.
+ * Immutable far-terrain summary for one 16x16 chunk.
  *
- * <p>Each column stores a fixed-point surface height, a fixed-point fluid surface height, one
- * representative linear-BT.709 albedo, linear roughness, metalness, the LOD material flags, and an
- * emission luminance in cd/m². The packed representation is also the on-disk payload unit; keeping
- * the same quantized values in memory and on disk avoids a second conversion path between
- * extraction, meshing, and cache reloads.
+ * <p>Column words store fixed-point surface/fluid heights, representative linear-BT.709 albedo,
+ * roughness, metalness, LOD material flags, emission luminance in cd/m², compact seabed material,
+ * and compact side-face albedo for the 2D column mesher. An optional {@link LodVoxelHierarchy}
+ * carries the chunk's multi-level 3D voxel hierarchy for the voxel octree mesher. The packed column
+ * representation is also the on-disk payload unit; keeping the same quantized values in memory and
+ * on disk avoids a second conversion path between extraction, meshing, and cache reloads.
  */
 public final class LodChunkSummary {
     public static final int COLUMNS = 16 * 16;

@@ -116,6 +116,7 @@ public final class VisualTestDriver {
             case "lod-natural" -> buildLodNatural(client);
             case "lod-features" -> buildLodFeatures(client);
             case "lod-cache" -> buildLodCache(client);
+            case "lod-octree" -> buildLodOctree(client);
             case "lightning-ab" -> buildLightningAb(client);
             case "wetness-details-ab" -> buildWetnessDetailsAb(client);
             case "wetness-secondary-ab" -> buildWetnessSecondaryAb(client);
@@ -844,6 +845,83 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.set(true);
             CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.set(256);
             CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
+        });
+    }
+
+    private static void buildLodOctree(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode spectator");
+        command(client, "forceload add -112 -112 112 112");
+        // Grass-capped cliff plateau east (+X) with a tall oak tree whose canopy overhangs the trunk.
+        command(client, "fill 88 80 -24 112 118 24 minecraft:stone");
+        command(client, "fill 88 119 -24 112 119 24 minecraft:dirt");
+        command(client, "fill 88 120 -24 112 120 24 minecraft:grass_block");
+        command(client, "fill 100 121 0 100 128 0 minecraft:oak_log");
+        command(client, "fill 96 126 -4 104 132 4 minecraft:oak_leaves");
+        // Stone arch south (+Z): two pillars with an open air span beneath a wide overhang roof.
+        command(client, "fill -20 88 88 20 99 96 minecraft:stone");
+        command(client, "fill -16 100 88 -10 118 96 minecraft:stone");
+        command(client, "fill 10 100 88 16 118 96 minecraft:stone");
+        command(client, "fill -20 119 88 20 124 96 minecraft:stone");
+        command(client, "fill -20 125 88 20 125 96 minecraft:grass_block");
+        command(client, "tp @s 0 140 0 -90 12");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true);
+            CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.set(4);
+            CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.set(32);
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.set(256);
+            CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(true);
+            CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+        });
+        step(client, 220, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+
+        // View 1: cliff plateau and overhanging tree canopy east (+X).
+        command(client, "tp @s 0 140 0 -90 12");
+        step(client, 20, () -> {
+        });
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.set(false));
+        step(client, 120, () -> {
+        });
+        captureWithDebug(client, "plateau-column");
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.set(true));
+        step(client, 120, () -> {
+        });
+        captureWithDebug(client, "plateau-octree");
+
+        // View 2: stone arch overhang south (+Z).
+        command(client, "tp @s 0 140 0 0 8");
+        step(client, 20, () -> {
+        });
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.set(false));
+        step(client, 120, () -> {
+        });
+        captureWithDebug(client, "overhang-column");
+        step(client, 10, () -> CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.set(true));
+        step(client, 120, () -> {
+        });
+        captureWithDebug(client, "overhang-octree");
+
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true);
+            CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.set(0);
+            CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.set(64);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.set(256);
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
+            CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(true);
+            CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(true);
+            CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.set(true);
         });
     }
 
@@ -1995,11 +2073,13 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Sky.SUN_QUALITY.get(),
                 CausticaConfig.Rt.Sky.SUN_CORONA.get());
         CausticaMod.LOGGER.info(
-                "visual test {}: lodEmissive={} lodSideMaterials={} lodSlopeNormals={} lodDiskCache={} lodCacheMaxMiB={} lodFullDetailChunks={} lodMaxDistanceChunks={}",
+                "visual test {}: lodEmissive={} lodSideMaterials={} lodSlopeNormals={} lodOctree={} lodQuality={} lodDiskCache={} lodCacheMaxMiB={} lodFullDetailChunks={} lodMaxDistanceChunks={}",
                 label,
                 CausticaConfig.Rt.Terrain.LOD_EMISSIVE.get(),
                 CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.get(),
                 CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.get(),
+                CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.get(),
+                CausticaConfig.Rt.Terrain.LOD_QUALITY.get(),
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.get(),
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.get(),
                 CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.get(),
