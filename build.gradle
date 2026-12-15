@@ -128,6 +128,7 @@ abstract class CompileShaders extends DefaultTask {
 				// Embed Slang source and line mappings in SPIR-V for RenderDoc/Nsight source debugging.
 				commandLine([slangc.get(), src.absolutePath, "-target", "spirv",
 						"-profile", "spirv_1_5", "-matrix-layout-column-major",
+						"-O2",
 						"-warnings-as-errors", "all", "-warnings-disable", "41012", "-g"]
 						+ includes.collectMany { ["-I", it.absolutePath] } + extra
 						+ ["-o", spv.absolutePath])
