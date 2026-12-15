@@ -1425,9 +1425,9 @@ public final class VisualTestDriver {
         command(client, "setblock 814 121 808 minecraft:torch");
         command(client, "setblock 818 121 804 minecraft:torch");
         command(client, "fill 811 120 805 813 120 805 minecraft:lava");
-        command(client, "summon minecraft:blaze 808 122 806");
-        command(client, "summon minecraft:blaze 816 122 804");
-        command(client, "summon minecraft:magma_cube 812 121 808");
+        command(client, "summon minecraft:blaze 808.5 122.0 806.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:blaze 816.5 122.0 804.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:magma_cube 812.5 121.0 806.5 {PersistenceRequired:1b}");
         command(client, "tp @s 803.5 121.0 806.5 -90 4");
         command(client, "item replace entity @s weapon.mainhand with minecraft:air");
         command(client, "item replace entity @s weapon.offhand with minecraft:torch");
@@ -1462,11 +1462,17 @@ public final class VisualTestDriver {
         step(client, 5, () -> {
         });
         captureWithDebug(client, "indoor-multilight-baseline");
-        step(client, 0, () -> CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(false));
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(false);
+            setBooleanSetting(false, GI_ENABLED_TOML, GI_ENABLED_KEYS);
+        });
         step(client, 40, () -> {
         });
         captureWithDebug(client, "indoor-multilight-restir-off");
-        step(client, 0, () -> CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true));
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            setBooleanSetting(true, GI_ENABLED_TOML, GI_ENABLED_KEYS);
+        });
     }
 
     private static void buildRestirStress(Minecraft client) {
@@ -1511,13 +1517,13 @@ public final class VisualTestDriver {
             command(client, "setblock " + x + " 121 1007 minecraft:torch");
         }
         // Moving emissive entities plus the player's held torch provide moving dynamic lights.
-        command(client, "summon minecraft:blaze 1012 122 1006");
-        command(client, "summon minecraft:blaze 1020 123 1004");
-        command(client, "summon minecraft:blaze 1030 122 1007");
-        command(client, "summon minecraft:blaze 1042 123 1005");
-        command(client, "summon minecraft:magma_cube 1016 121 1006");
-        command(client, "summon minecraft:magma_cube 1026 121 1003");
-        command(client, "summon minecraft:magma_cube 1038 121 1006");
+        command(client, "summon minecraft:blaze 1012.5 122.0 1006.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:blaze 1020.5 123.0 1004.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:blaze 1030.5 122.0 1007.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:blaze 1042.5 123.0 1005.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:magma_cube 1016.5 121.0 1005.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:magma_cube 1028.5 121.0 1005.5 {PersistenceRequired:1b}");
+        command(client, "summon minecraft:magma_cube 1036.5 121.0 1005.5 {PersistenceRequired:1b}");
         command(client, "tp @s 1003.5 121.0 1005.5 -90 2");
         command(client, "item replace entity @s weapon.mainhand with minecraft:air");
         command(client, "item replace entity @s weapon.offhand with minecraft:torch");
@@ -1533,6 +1539,8 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
             CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
             CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(8);
             CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
             CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(1);
@@ -1628,6 +1636,7 @@ public final class VisualTestDriver {
     }
 
     private static CausticaConfig.RuntimeSetting<?> findSetting(String tomlPath, String... keys) {
+        CausticaConfig.ensureRegistered();
         for (CausticaConfig.RuntimeSetting<?> setting : CausticaConfig.settings()) {
             if (tomlPath.equals(setting.tomlPath())) {
                 return setting;
@@ -2790,6 +2799,7 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.get(),
                 CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.get(),
                 CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.get());
+        RtDlssFg.INSTANCE.probeAvailabilityOnce();
         int[] dlssRrRender = RtDlssRr.INSTANCE.activeRenderSize();
         String dlssRrRenderText = dlssRrRender == null ? "none" : dlssRrRender[0] + "x" + dlssRrRender[1];
         int dlssRrQuality = CausticaConfig.Rt.DlssRr.QUALITY.get();
