@@ -62,6 +62,14 @@ final class RtReservoirBufferTest {
         int notBoosted = RtReservoirBuffer.packConfig(true, RtReservoirBuffer.QUALITY_MEDIUM,
                 false, true, false);
         assertEquals(0, notBoosted & RtReservoirBuffer.CONFIG_DISOCLUSION_BOOST);
+
+        int visibilityReuse = RtReservoirBuffer.packConfig(true, RtReservoirBuffer.QUALITY_MEDIUM,
+                false, true, true, true);
+        assertEquals(1 << 6, RtReservoirBuffer.CONFIG_VISIBILITY_REUSE);
+        assertTrue((visibilityReuse & RtReservoirBuffer.CONFIG_VISIBILITY_REUSE) != 0);
+        int noVisibilityReuse = RtReservoirBuffer.packConfig(true, RtReservoirBuffer.QUALITY_MEDIUM,
+                false, true, true, false);
+        assertEquals(0, noVisibilityReuse & RtReservoirBuffer.CONFIG_VISIBILITY_REUSE);
     }
 
     @Test

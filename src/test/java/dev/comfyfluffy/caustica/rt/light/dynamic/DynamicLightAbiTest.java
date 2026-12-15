@@ -33,16 +33,18 @@ final class DynamicLightAbiTest {
 
     @Test
     void frozenPushConstantsKeepTheDynamicAddressAtOffset88() {
-        assertEquals(136, WorldPushConstantsData.BYTE_SIZE);
+        assertEquals(144, WorldPushConstantsData.BYTE_SIZE);
         ByteBuffer buffer = ByteBuffer.allocate(WorldPushConstantsData.BYTE_SIZE)
                 .order(ByteOrder.LITTLE_ENDIAN);
         long address = 0x1122334455667788L;
 
         new WorldPushConstantsData(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0, address, 0L,
-                0L, 0L, 0, 0L)
+                0L, 0L, 0, 0L, 0.9f, 0.008f)
                 .write(buffer);
 
         assertEquals(address, buffer.getLong(88));
+        assertEquals(0.9f, buffer.getFloat(136));
+        assertEquals(0.008f, buffer.getFloat(140));
         assertEquals(944, WorldPushData.BYTE_SIZE);
     }
 

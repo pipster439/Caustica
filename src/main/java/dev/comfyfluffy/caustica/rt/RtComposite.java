@@ -1601,7 +1601,8 @@ public final class RtComposite {
             boolean restirOn = restirRequested() && reservoirFrame.currentAddress() != 0L;
             int restirConfig = RtReservoirBuffer.packConfig(restirOn,
                     CausticaConfig.Rt.Lights.RESTIR_QUALITY.value(), reservoirFrame.resetHistory(), risPoolOn,
-                    CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.value());
+                    CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.value(),
+                    CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.value());
             ByteBuffer pushConstants = stack.malloc(WorldPushConstantsData.BYTE_SIZE);
             new WorldPushConstantsData(pushBuf.deviceAddress, terrain.tableAddress(), fe.geomTableAddr(),
                     RtMaterialRegistry.INSTANCE.tableAddress(),
@@ -1612,7 +1613,9 @@ public final class RtComposite {
                     terrain.lodTableAddress(),
                     restirOn ? reservoirFrame.previousAddress() : 0L,
                     restirOn ? reservoirFrame.currentAddress() : 0L,
-                    restirConfig, risPoolOn ? risPoolFrame.address() : 0L).write(pushConstants);
+                    restirConfig, risPoolOn ? risPoolFrame.address() : 0L,
+                    CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD.value(),
+                    CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.value()).write(pushConstants);
             // Sky LUTs, from the same WorldPush slot the trace is about to read: the sky the LUT holds and
             // the sky the frame shades are built from one set of angles, not two. Recorded here (after the
             // push flush, before the trace) so the miss shader's very first fetch sees this frame's dome.

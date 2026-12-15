@@ -35,12 +35,13 @@ final class RtMaterialLayoutTest {
     @Test
     void reflectedWorldPushConstantsIncludeLightBuffersAndFrameIndex() {
         // Ten leading uint64_t addresses, frameIndex, four bytes of alignment padding, then the
-        // dynamic-light, far-LOD, ReSTIR reservoir addresses, packed ReSTIR config, and RIS pool address.
-        assertEquals(136, WorldPushConstantsData.BYTE_SIZE);
+        // dynamic-light, far-LOD, ReSTIR reservoir addresses, packed ReSTIR config, RIS pool
+        // address, and spatial-reuse thresholds.
+        assertEquals(144, WorldPushConstantsData.BYTE_SIZE);
         ByteBuffer data = ByteBuffer.allocateDirect(WorldPushConstantsData.BYTE_SIZE)
                 .order(ByteOrder.nativeOrder());
         new WorldPushConstantsData(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11, 12L, 13L,
-                14L, 15L, 16, 17L).write(data);
+                14L, 15L, 16, 17L, 0.9f, 0.008f).write(data);
         assertEquals(4L, data.getLong(24));  // materialTableAddr
         assertEquals(5L, data.getLong(32));  // lightBufAddr
         assertEquals(9L, data.getLong(64));  // lightGridSpanAddr (last of the light-buffer addresses)
@@ -53,5 +54,7 @@ final class RtMaterialLayoutTest {
         assertEquals(15L, data.getLong(112)); // reservoirCurrAddr
         assertEquals(16, data.getInt(120));   // restirConfig
         assertEquals(17L, data.getLong(128)); // risPoolAddr
+        assertEquals(0.9f, data.getFloat(136));   // restirSpatialNormalCos
+        assertEquals(0.008f, data.getFloat(140)); // restirSpatialDepthScale
     }
 }

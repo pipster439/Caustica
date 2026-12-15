@@ -133,6 +133,12 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Lights.RESTIR_TILE_POOL));
         list.addBig(boolOption("caustica.options.lighting.restirDisocclusionBoost",
                 CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST));
+        list.addBig(boolOption("caustica.options.lighting.restirVisibilityReuse",
+                CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE));
+        list.addBig(floatOption("caustica.options.lighting.restirSpatialNormalThreshold",
+                CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD, 50, 100, 100.0f, "%.2f", null));
+        list.addBig(floatOption("caustica.options.lighting.restirSpatialDepthThreshold",
+                CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD, 1, 100, 1000.0f, "%.3f", null));
 
         list.addHeader(Component.translatable("caustica.options.exposure.header"));
         list.addBig(floatOption("caustica.options.exposure.underwaterBias",

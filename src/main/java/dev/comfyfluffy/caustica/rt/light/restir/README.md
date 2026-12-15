@@ -7,9 +7,9 @@ GPU ping-pong storage for primary-hit ReSTIR DI emitter reservoirs, one 64-byte 
 ## Interface
 
 - `RtReservoirBuffer`:
-  - Constants: `RECORD_BYTES = 64`, `SLOT_COUNT = 2`, `QUALITY_LOW/MEDIUM/HIGH`, `CONFIG_ENABLED`, `CONFIG_QUALITY_SHIFT`, `CONFIG_RESET`, `CONFIG_TILE_POOL`, `CONFIG_DISOCLUSION_BOOST`, `DISOCLUSION_MIN_CANDIDATES`.
+  - Constants: `RECORD_BYTES = 64`, `SLOT_COUNT = 2`, `QUALITY_LOW/MEDIUM/HIGH`, `CONFIG_ENABLED`, `CONFIG_QUALITY_SHIFT`, `CONFIG_RESET`, `CONFIG_TILE_POOL`, `CONFIG_DISOCLUSION_BOOST`, `CONFIG_VISIBILITY_REUSE`, `DISOCLUSION_MIN_CANDIDATES`.
   - `Frame`: `previousAddress`, `currentAddress`, `resetHistory`.
-  - Static helpers: `bufferBytes(width, height)`, `spatialRadius(quality)`, `spatialSamples(quality)`, `reuseStrength(quality)`, `maxSampleCount(quality)`, `disocclusionCandidateCount(candidates, poolSize)`, `packConfig(enabled, quality, resetHistory, tilePool[, disocclusionBoost])`.
+  - Static helpers: `bufferBytes(width, height)`, `spatialRadius(quality)`, `spatialSamples(quality)`, `reuseStrength(quality)`, `maxSampleCount(quality)`, `disocclusionCandidateCount(candidates, poolSize)`, `packConfig(enabled, quality, resetHistory, tilePool[, disocclusionBoost[, visibilityReuse]])`.
   - Lifecycle: `ensure(ctx, width, height, enabled)` creates or retires the two storage slots, `beginFrame(graphicsUse)` alternates the previous/current slots and marks both slots' graphics-use tokens, `resetHistory()` invalidates temporal history without reallocating, `destroy()` frees both slots after the device is idle.
 
 ## Invariants

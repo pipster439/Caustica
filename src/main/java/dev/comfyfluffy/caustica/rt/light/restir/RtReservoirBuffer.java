@@ -33,6 +33,7 @@ public final class RtReservoirBuffer {
     public static final int CONFIG_RESET = 1 << 3;
     public static final int CONFIG_TILE_POOL = 1 << 4;
     public static final int CONFIG_DISOCLUSION_BOOST = 1 << 5;
+    public static final int CONFIG_VISIBILITY_REUSE = 1 << 6;
     public static final int DISOCLUSION_MIN_CANDIDATES = 16;
 
     private Slot[] slots;
@@ -89,17 +90,23 @@ public final class RtReservoirBuffer {
     }
 
     public static int packConfig(boolean enabled, int quality, boolean resetHistory, boolean tilePool) {
-        return packConfig(enabled, quality, resetHistory, tilePool, false);
+        return packConfig(enabled, quality, resetHistory, tilePool, false, false);
     }
 
     public static int packConfig(boolean enabled, int quality, boolean resetHistory, boolean tilePool,
                                  boolean disocclusionBoost) {
+        return packConfig(enabled, quality, resetHistory, tilePool, disocclusionBoost, false);
+    }
+
+    public static int packConfig(boolean enabled, int quality, boolean resetHistory, boolean tilePool,
+                                 boolean disocclusionBoost, boolean visibilityReuse) {
         int q = Math.clamp(quality, QUALITY_LOW, QUALITY_HIGH);
         return (enabled ? CONFIG_ENABLED : 0)
                 | (q << CONFIG_QUALITY_SHIFT)
                 | (resetHistory ? CONFIG_RESET : 0)
                 | (tilePool ? CONFIG_TILE_POOL : 0)
-                | (disocclusionBoost ? CONFIG_DISOCLUSION_BOOST : 0);
+                | (disocclusionBoost ? CONFIG_DISOCLUSION_BOOST : 0)
+                | (visibilityReuse ? CONFIG_VISIBILITY_REUSE : 0);
     }
 
     /**

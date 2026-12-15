@@ -60,6 +60,7 @@ public static const uint RESTIR_CONFIG_QUALITY_SHIFT = 1u;
 public static const uint RESTIR_CONFIG_RESET = 1u << 3u;
 public static const uint RESTIR_CONFIG_TILE_POOL = 1u << 4u;
 public static const uint RESTIR_CONFIG_DISOCLUSION_BOOST = 1u << 5u;
+public static const uint RESTIR_CONFIG_VISIBILITY_REUSE = 1u << 6u;
 // Tile candidate pool geometry, mirrored by RtRisPool.
 public static const uint RIS_TILE_SIZE = 16u;
 public static const uint RIS_POOL_SIZE = 32u;
@@ -68,10 +69,13 @@ public static const uint RIS_DISOCLUSION_MIN_CANDIDATES = 16u;
 // validation rejects ordinary motion that leaves the view cone.
 public static const float RESTIR_MAX_CAMERA_JUMP = 16.0;
 public static const float RESTIR_TEMPORAL_NORMAL_COS = 0.85;
-public static const float RESTIR_SPATIAL_NORMAL_COS = 0.85;
+public static const float RESTIR_SPATIAL_NORMAL_COS = 0.9;
 public static const float RESTIR_TEMPORAL_DEPTH_SCALE = 0.01;
-public static const float RESTIR_SPATIAL_DEPTH_SCALE = 0.015;
+public static const float RESTIR_SPATIAL_DEPTH_SCALE = 0.008;
 public static const float RESTIR_MIN_SURFACE_TOLERANCE = 0.05;
+// Reused candidates whose merge weight exceeds this fraction of the accumulated weight sum are
+// visibility-tested before merging; lighter candidates skip the extra shadow ray.
+public static const float RESTIR_VISIBILITY_REUSE_FRACTION = 0.25;
 // Final estimator luminance cap (absolute scene units) prevents a stale or mismatched light
 // sample from carrying unbounded weight across frames.
 public static const float RESTIR_MAX_ESTIMATE_LUMINANCE = HALF_MAX;
@@ -80,11 +84,14 @@ public struct RestirSettings {
     public bool enabled;
     public bool resetHistory;
     public bool disocclusionBoost;
+    public bool visibilityReuse;
     public uint quality;
     public uint spatialRadius;
     public uint spatialSamples;
     public float reuseStrength;
     public float maxM;
+    public float spatialNormalCos;
+    public float spatialDepthScale;
 };
 
 public bool restirActive() {
@@ -99,6 +106,11 @@ public RestirSettings restirSettings() {
     s.enabled = (config & RESTIR_CONFIG_ENABLED) != 0u && pc.reservoirCurrAddr != 0;
     s.resetHistory = (config & RESTIR_CONFIG_RESET) != 0u || pc.reservoirPrevAddr == 0;
     s.disocclusionBoost = (config & RESTIR_CONFIG_DISOCLUSION_BOOST) != 0u;
+    s.visibilityReuse = (config & RESTIR_CONFIG_VISIBILITY_REUSE) != 0u;
+    s.spatialNormalCos = pc.restirSpatialNormalCos > 0.0
+            ? pc.restirSpatialNormalCos : RESTIR_SPATIAL_NORMAL_COS;
+    s.spatialDepthScale = pc.restirSpatialDepthScale > 0.0
+            ? pc.restirSpatialDepthScale : RESTIR_SPATIAL_DEPTH_SCALE;
     s.quality = (config >> RESTIR_CONFIG_QUALITY_SHIFT) & 3u;
     if (s.quality == 0u) {
         s.spatialRadius = 1u;
@@ -220,16 +232,39 @@ public int2 restirSpatialOffset(uint index, uint radius) {
     return direction * int(radius);
 }
 
+// Visibility test used by temporal and spatial reuse for high-contribution candidates. The ray
+// origin and stop-short margin match shadeReservoirDetailed so the binary keep/reject result agrees
+// with the visibility factor the winning sample receives at final shading.
+public bool restirSampleVisible(float3 sp, float3 hitPos, float3 n) {
+    float side = dot(n, sp - hitPos) >= 0.0 ? 1.0 : -1.0;
+    float3 origin = hitPos + side * n * SURF_BIAS;
+    float3 toL = sp - origin;
+    float dist = length(toL);
+    if (!(dist > 1.0e-6)) {
+        return false;
+    }
+    VisibilityResult shadow = visibility(origin, toL / dist, dist * 0.999);
+    return max(shadow.transmittance.r,
+            max(shadow.transmittance.g, shadow.transmittance.b)) > 0.0;
+}
+
 // Merge one reused reservoir sample into the current reservoir. The merge weight is the standard
 // generalized-RIS/MIS weight phat * W * effectiveM; the candidate sample count is capped
 // (M-capping) and scaled by the visibility/reuse factor in both the weight and the sample count so
 // the combined estimator stays energy-conserving when targets agree. Visibility confidence and
 // spatial reuse strength therefore reduce reuse correlation rather than dimming reused light.
+//
+// When visibilityReuse is enabled, high-contribution candidates (merge weight at least a quarter
+// of the accumulated weight sum) trace a visibility ray before merging. An occluded candidate keeps
+// its effectiveM in mTotal with zero weight, matching the binary visibility factor in the target
+// while leaving the winner's final shadow ray to apply full transmittance, so the estimator stays
+// unbiased and wall-occluded samples cannot dominate reuse. Candidates with zero target likewise
+// still count toward mTotal.
 public void restirMergeSample(inout Reservoir r, inout float wSum, inout float mTotal,
                               inout bool hasSample, RestirReservoir rec, float mEff,
                               float visibilityWeight, float3 hitPos, float3 n, float3 v,
                               float3 rd, float3 diffAlb, float3 F0, float rough, float sss,
-                              inout uint seed) {
+                              bool visibilityReuse, inout uint seed) {
     if (!(mEff > 0.0) || !(rec.W > 0.0) || !(visibilityWeight > 0.0)) {
         return;
     }
@@ -244,11 +279,19 @@ public void restirMergeSample(inout Reservoir r, inout float wSum, inout float m
     evalSampleContrib(sp, lnrm, leArea, 1.0, hitPos, n, v, rd,
             diffAlb, F0, rough, false, sss, phat);
     if (!(phat > 0.0) || !isfinite(phat)) {
+        mTotal += effectiveM;
         return;
     }
     float mergeWeight = phat * rec.W * effectiveM;
     if (!(mergeWeight > 0.0) || !isfinite(mergeWeight)) {
+        mTotal += effectiveM;
         return;
+    }
+    if (visibilityReuse && mergeWeight > wSum * RESTIR_VISIBILITY_REUSE_FRACTION) {
+        if (!restirSampleVisible(sp, hitPos, n)) {
+            mTotal += effectiveM;
+            return;
+        }
     }
     mTotal += effectiveM;
     wSum += mergeWeight;
@@ -551,7 +594,7 @@ public void shadeRestirPrimary(float3 hitPos, float3 n, float3 v, float3 rd,
             float centerM = min(center.M, settings.maxM);
             restirMergeSample(r, wSum, mTotal, hasSample, center, centerM,
                     restirVisibilityWeight(center.lastVisibility),
-                    hitPos, n, v, rd, diffAlb, F0, rough, sss, seed);
+                    hitPos, n, v, rd, diffAlb, F0, rough, sss, settings.visibilityReuse, seed);
         }
         uint spatialSamples = settings.spatialSamples;
         for (uint i = 0u; i < spatialSamples; ++i) {
@@ -565,14 +608,15 @@ public void shadeRestirPrimary(float3 hitPos, float3 n, float3 v, float3 rd,
             uint neighborIndex = uint(neighborPix.y) * dimensions.x + uint(neighborPix.x);
             RestirReservoir neighbor = restirLoadRecord(neighborIndex);
             if (!restirSurfaceMatches(neighbor, frameTag, n, currentHitRelPrevCam, depth,
-                    RESTIR_SPATIAL_NORMAL_COS, RESTIR_SPATIAL_DEPTH_SCALE)) {
+                    settings.spatialNormalCos, settings.spatialDepthScale)) {
                 continue;
             }
             float neighborM = min(neighbor.M, settings.maxM);
             float misWeight = settings.reuseStrength
                     * restirVisibilityWeight(neighbor.lastVisibility);
             restirMergeSample(r, wSum, mTotal, hasSample, neighbor, neighborM,
-                    misWeight, hitPos, n, v, rd, diffAlb, F0, rough, sss, seed);
+                    misWeight, hitPos, n, v, rd, diffAlb, F0, rough, sss,
+                    settings.visibilityReuse, seed);
         }
     }
 

@@ -214,6 +214,12 @@ final class CausticaConfigTest {
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.restir.disocclusion-boost")));
         assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.restir.spatial-normal-threshold")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.restir.spatial-depth-threshold")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.restir.visibility-reuse")));
+        assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.dynamic.quality")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("overlay.block-outline.enabled")));
@@ -425,6 +431,44 @@ final class CausticaConfigTest {
             candidates.set(previousCandidates);
             tilePool.set(previousPool);
             disocclusionBoost.set(previousBoost);
+        }
+    }
+
+    @Test
+    void restirSpatialAndVisibilitySettingsExposeDefaultsAndClamps() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.FloatSetting normalThreshold = CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD;
+        CausticaConfig.FloatSetting depthThreshold = CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD;
+        CausticaConfig.BooleanSetting visibilityReuse = CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE;
+        assertEquals(0.9f, normalThreshold.defaultValue(), 1.0e-6f);
+        assertEquals(0.008f, depthThreshold.defaultValue(), 1.0e-6f);
+        assertEquals(true, visibilityReuse.defaultValue());
+        float previousNormal = normalThreshold.value();
+        float previousDepth = depthThreshold.value();
+        boolean previousVisibility = visibilityReuse.value();
+        try {
+            normalThreshold.set(1.5f);
+            assertEquals(1.0f, normalThreshold.value(), 1.0e-6f);
+            normalThreshold.set(-0.2f);
+            assertEquals(0.5f, normalThreshold.value(), 1.0e-6f);
+            normalThreshold.set(0.92f);
+            assertEquals(0.92f, normalThreshold.value(), 1.0e-6f);
+
+            depthThreshold.set(0.5f);
+            assertEquals(0.1f, depthThreshold.value(), 1.0e-6f);
+            depthThreshold.set(0.0f);
+            assertEquals(0.001f, depthThreshold.value(), 1.0e-6f);
+            depthThreshold.set(0.012f);
+            assertEquals(0.012f, depthThreshold.value(), 1.0e-6f);
+
+            visibilityReuse.set(false);
+            assertEquals(false, visibilityReuse.value());
+            visibilityReuse.set(true);
+            assertEquals(true, visibilityReuse.value());
+        } finally {
+            normalThreshold.set(previousNormal);
+            depthThreshold.set(previousDepth);
+            visibilityReuse.set(previousVisibility);
         }
     }
 

@@ -33,9 +33,12 @@ public struct WorldPushConstants {
     public uint64_t reservoirPrevAddr;   // ReSTIR DI ping-pong history reservoirs (0 = no history)
     public uint64_t reservoirCurrAddr;   // ReSTIR DI ping-pong current-frame reservoirs (0 = disabled)
     // bit0 enabled, bits1..2 quality (0 Low / 1 Medium / 2 High), bit3 reset history,
-    // bit4 tile candidate pool active, bit5 disocclusion candidate boost
+    // bit4 tile candidate pool active, bit5 disocclusion candidate boost,
+    // bit6 spatial visibility reuse check
     public uint     restirConfig;
     public uint64_t risPoolAddr;         // tile RIS candidate pool entries (0 = per-pixel proposal path)
+    public float    restirSpatialNormalCos;  // spatial reuse normal dot threshold (0..1)
+    public float    restirSpatialDepthScale; // spatial reuse relative depth tolerance
 };
 
 // Minimal push block for the compute passes that only need to dereference the frame's WorldPush: the sky
