@@ -1,10 +1,14 @@
 // ReSTIR GI: spatiotemporal resampling of the first diffuse indirect bounce. A candidate is a
 // cosine-weighted secondary ray from the primary surface; its sample value is the secondary vertex's
-// outgoing radiance (direct lighting plus emission, or sky radiance on a miss). Because cosine-weighted
-// Lambertian sampling cancels the BRDF/cosine/pdf factors, the reservoir target is luminance(L_o) and
-// the finalized estimate is L_o * W, which the primary surface multiplies by its diffuse albedo and
-// path throughput. Dielectric secondary hits contribute zero here because the main path continues
-// through dielectrics for their reflection/refraction radiance.
+// outgoing radiance (direct lighting plus emission, or clear-sky radiance on a miss in clear air).
+// The reservoir target is luminance(p_cur * L_o) with cosine-weighted pdf p_cur = cos(theta)/pi.
+// Fresh samples drawn from p_cur cancel the pdf in the weight, while reused samples from another
+// primary normal multiply by p_cur/p_src = cos_cur/cos_src. Stored W is normalized by luminance(L_o)
+// so the finalized estimate is L_o * W; half-resolution non-owner pixels apply the same cosine-pdf
+// ratio between their receiver and the owner record. Dielectric secondary hits contribute zero here
+// because the main path continues through dielectrics for their reflection/refraction radiance.
+// Under weather media or underwater medium, sky misses are excluded from GI and left to the main
+// path's media/caustic compositing so sky fill is counted once.
 module restir_gi;
 
 import world_common;
@@ -51,6 +55,7 @@ public static const float RESTIR_GI_SPATIAL_DEPTH_SCALE = 0.008;
 public static const float RESTIR_GI_MIN_SURFACE_TOLERANCE = 0.05;
 public static const float RESTIR_GI_VISIBILITY_REUSE_FRACTION = 0.25;
 public static const float RESTIR_GI_MAX_ESTIMATE_LUMINANCE = HALF_MAX;
+public static const float RESTIR_GI_MAX_PDF_RATIO = 16.0;
 public static const float RESTIR_GI_SKY_DISTANCE = 128.0;
 
 public struct RestirGiSettings {
@@ -184,12 +189,38 @@ public float3 restirGiSegmentRadiance(float3 rawRadiance, bool sky, float3 prima
     return result;
 }
 
+// Cosine-weighted source pdf numerator cos(theta) of the stored record: its primary normal against
+// the previous camera-space direction from the stored primary hit to its secondary vertex.
+public float restirGiSourceCosine(RestirGiReservoir rec) {
+    float3 delta = rec.secondaryCamRel - rec.primaryHitCamRel;
+    float len2 = dot(delta, delta);
+    if (!(len2 > 1.0e-12)) {
+        return 0.0;
+    }
+    float3 sourceDir = delta / sqrt(len2);
+    return dot(restirUnpackNormal(rec.primaryNormal), sourceDir);
+}
+
+// Ratio of the current receiver's cosine pdf numerator to the source receiver's. Cosine sampling has
+// p(omega) = cos(theta)/pi, so reusing a sample from another primary normal scales its target weight
+// by cos_cur/cos_src; the pi factors cancel.
+public float restirGiCosinePdfRatio(float cosCurrent, float cosSource) {
+    if (!(cosCurrent > 0.0) || !(cosSource > 1.0e-4)) {
+        return 0.0;
+    }
+    return min(cosCurrent / cosSource, RESTIR_GI_MAX_PDF_RATIO);
+}
+
 // Validate a stored secondary vertex against the current primary receiver. Returns the secondary
-// point in the current rebased space and its segment-attenuated outgoing radiance.
+// point in the current rebased space, its segment-attenuated outgoing radiance, and the current
+// receiver's cosine pdf numerator.
 public bool restirGiResolveSecondary(RestirGiReservoir rec, float3 primaryHit, float3 primaryNormal,
-                                     Medium medium, out float3 secondaryPos, out float3 radianceEff) {
+                                     Medium medium, bool skyAllowed,
+                                     out float3 secondaryPos, out float3 radianceEff,
+                                     out float cosCurrent) {
     secondaryPos = rec.secondaryCamRel - worldPush.camDelta + worldPush.camOffset;
     radianceEff = float3(0.0);
+    cosCurrent = 0.0;
     float3 toSec = secondaryPos - primaryHit;
     float dist2 = dot(toSec, toSec);
     if (dist2 <= 1.0e-8) {
@@ -197,16 +228,21 @@ public bool restirGiResolveSecondary(RestirGiReservoir rec, float3 primaryHit, f
     }
     float dist = sqrt(dist2);
     float3 dir = toSec / dist;
-    if (dot(primaryNormal, dir) <= 1.0e-4) {
+    float cosCur = dot(primaryNormal, dir);
+    if (cosCur <= 1.0e-4) {
         return false;
     }
     bool sky = (rec.flags & RESTIR_GI_RECORD_SKY) != 0u;
+    if (sky && !skyAllowed) {
+        return false;
+    }
     if (!sky) {
         float3 secondaryNormal = restirUnpackNormal(rec.secondaryNormal);
         if (dot(secondaryNormal, -dir) <= 0.0) {
             return false;
         }
     }
+    cosCurrent = cosCur;
     radianceEff = restirGiSegmentRadiance(rec.radiance, sky, primaryHit, secondaryPos, medium);
     return all(isfinite(radianceEff));
 }
@@ -241,6 +277,7 @@ public struct RestirGiCandidate {
 float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float3 albedo,
         float3 F0, float rough, float metal, float sss, float emission, bool emitterInList,
         bool farLod, float porosity, float geoNormalY, Medium medium,
+        uint2 pixelCoord, uint2 dimensions,
         inout uint seed, inout uint proposalSeed) {
     if (!medium.water) {
         RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
@@ -341,8 +378,8 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
     }
 
     if (localRisOn) {
-        Reservoir r = risInitialPerPixel(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
-                seed, proposalSeed);
+        Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
+                pixelCoord, dimensions, seed, proposalSeed);
         L += shadeReservoirUnderwater(r, hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
                 medium.water, medium.extinction);
     }
@@ -378,16 +415,20 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
 }
 
 RestirGiCandidate restirGiTraceCandidate(float3 origin, float3 dir, Medium medium,
+        bool skyAllowed, uint2 pixelCoord, uint2 dimensions,
         float coneWidth, float coneSpread, inout uint seed, inout uint proposalSeed) {
     RestirGiCandidate cand;
     cand.secondaryPos = origin + dir * RESTIR_GI_SKY_DISTANCE;
     cand.normal = -dir;
     cand.radiance = float3(0.0);
-    cand.sky = true;
+    cand.sky = false;
     traceRadiance(CULL_SECONDARY, origin, 0.0, dir, 10000.0, false,
             coneWidth, coneSpread, medium.water);
     if (payload.hitT < 0.0) {
-        cand.radiance = payloadSky();
+        if (skyAllowed) {
+            cand.radiance = payloadSky();
+            cand.sky = true;
+        }
         return cand;
     }
     cand.sky = false;
@@ -412,7 +453,7 @@ RestirGiCandidate restirGiTraceCandidate(float3 origin, float3 dir, Medium mediu
     float geoNormalY = rainPayloadGeometricNormalY(payload);
     cand.radiance = restirGiSecondaryDirectRadiance(hitPos, n, dir, albedo, F0, rough,
             metal, sss, emission, emitterInList, farLod, porosity, geoNormalY, medium,
-            seed, proposalSeed);
+            pixelCoord, dimensions, seed, proposalSeed);
     return cand;
 }
 
@@ -420,10 +461,14 @@ RestirGiCandidate restirGiTraceCandidate(float3 origin, float3 dir, Medium mediu
 // secondary outgoing radiance, before multiplying by the primary diffuse albedo). Half-resolution
 // mode simulates the reservoir only on even pixel coordinates and lets the other pixels shade the
 // previous frame's reservoir for the same GI texel, keeping the shading at full resolution without
-// cross-pixel write races.
+// cross-pixel write races. giCovered reports whether GI produced a valid estimate for this pixel;
+// when false the caller must keep the main path's bounce-1 direct lighting so invalid non-owner
+// records never darken silhouettes or the first frame after a reset.
 public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medium,
                             float rayConeWidth, float rayConeSpread,
-                            uint2 pix, uint2 dimensions, inout bool giWritten) {
+                            uint2 pix, uint2 dimensions, inout bool giWritten,
+                            out bool giCovered) {
+    giCovered = false;
     RestirGiSettings settings = restirGiSettings();
     if (!settings.enabled) {
         return float3(0.0);
@@ -440,6 +485,10 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
     float3 primaryRel = primaryHit - worldPush.camOffset;
     float depth = length(primaryRel);
     float3 currentRelPrevCam = primaryRel + worldPush.camDelta;
+    // Sky fill is resampled only in clear air; with weather media or underwater medium the main
+    // path composites the sky/weather/caustic term once on its own bounce-1 ray.
+    bool skyAllowed = !medium.water
+            && !weatherCloudsEnabled(worldPush) && !weatherAnyFogEnabled(worldPush);
 
     if (!restirGiOwner(pix, settings)) {
         uint giIndex = giCoord.y * giRes.x + giCoord.x;
@@ -458,15 +507,22 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
         }
         float3 secondaryPos;
         float3 radianceEff;
-        if (!restirGiResolveSecondary(rec, primaryHit, primaryNormal, medium,
-                secondaryPos, radianceEff)) {
+        float cosCurrent;
+        if (!restirGiResolveSecondary(rec, primaryHit, primaryNormal, medium, skyAllowed,
+                secondaryPos, radianceEff, cosCurrent)) {
             return float3(0.0);
         }
         if (!restirGiVisible(primaryHit, primaryNormal, secondaryPos)) {
             return float3(0.0);
         }
-        return radianceEff * rec.W;
+        float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(rec));
+        if (!(pdfRatio > 0.0) || !isfinite(pdfRatio)) {
+            return float3(0.0);
+        }
+        giCovered = true;
+        return radianceEff * rec.W * pdfRatio;
     }
+    giCovered = true;
 
     uint giIndex = giCoord.y * giRes.x + giCoord.x;
     bool canReuse = !settings.resetHistory && pc.restirGiPrevAddr != 0
@@ -525,8 +581,8 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
     for (uint c = 0u; c < candidateCount; ++c) {
         float3 dir = cosineDir(primaryNormal, seed);
         float3 origin = primaryHit + primaryNormal * SURF_BIAS;
-        RestirGiCandidate cand = restirGiTraceCandidate(origin, dir, medium,
-                coneWidth, coneSpread, seed, proposalSeed);
+        RestirGiCandidate cand = restirGiTraceCandidate(origin, dir, medium, skyAllowed,
+                pix, dimensions, coneWidth, coneSpread, seed, proposalSeed);
         mTotal += 1.0;
         float3 radianceEff = restirGiSegmentRadiance(cand.radiance, cand.sky, primaryHit,
                 cand.secondaryPos, medium);
@@ -549,13 +605,16 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
         if (temporalValid) {
             float3 secondaryPos;
             float3 radianceEff;
-            if (restirGiResolveSecondary(center, primaryHit, primaryNormal, medium,
-                    secondaryPos, radianceEff)) {
+            float cosCurrent;
+            if (restirGiResolveSecondary(center, primaryHit, primaryNormal, medium, skyAllowed,
+                    secondaryPos, radianceEff, cosCurrent)) {
                 float phat = luminance(radianceEff);
                 float centerM = min(center.M, settings.maxM);
                 float effectiveM = centerM * restirVisibilityWeight(center.lastVisibility);
-                if (phat > 0.0 && effectiveM > 0.0 && isfinite(effectiveM)) {
-                    float mergeWeight = phat * center.W * effectiveM;
+                float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(center));
+                if (phat > 0.0 && effectiveM > 0.0 && isfinite(effectiveM)
+                        && pdfRatio > 0.0 && isfinite(pdfRatio)) {
+                    float mergeWeight = phat * pdfRatio * center.W * effectiveM;
                     bool occluded = settings.visibilityReuse
                             && !restirGiVisible(primaryHit, primaryNormal, secondaryPos);
                     mTotal += effectiveM;
@@ -593,19 +652,22 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
             }
             float3 secondaryPos;
             float3 radianceEff;
-            if (!restirGiResolveSecondary(neighbor, primaryHit, primaryNormal, medium,
-                    secondaryPos, radianceEff)) {
+            float cosCurrent;
+            if (!restirGiResolveSecondary(neighbor, primaryHit, primaryNormal, medium, skyAllowed,
+                    secondaryPos, radianceEff, cosCurrent)) {
                 continue;
             }
             float phat = luminance(radianceEff);
             float neighborM = min(neighbor.M, settings.maxM);
             float effectiveM = neighborM * settings.reuseStrength
                     * restirVisibilityWeight(neighbor.lastVisibility);
-            if (!(phat > 0.0) || !(effectiveM > 0.0) || !isfinite(effectiveM)) {
+            float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(neighbor));
+            if (!(phat > 0.0) || !(effectiveM > 0.0) || !isfinite(effectiveM)
+                    || !(pdfRatio > 0.0) || !isfinite(pdfRatio)) {
                 mTotal += max(neighborM, 0.0);
                 continue;
             }
-            float mergeWeight = phat * neighbor.W * effectiveM;
+            float mergeWeight = phat * pdfRatio * neighbor.W * effectiveM;
             if (!(mergeWeight > 0.0) || !isfinite(mergeWeight)) {
                 mTotal += effectiveM;
                 continue;

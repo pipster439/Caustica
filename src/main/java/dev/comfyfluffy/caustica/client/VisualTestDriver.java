@@ -2274,18 +2274,17 @@ public final class VisualTestDriver {
         command(client, "fill -10 120 -2 10 125 -2 minecraft:red_stained_glass");
         command(client, "fill -3 120 -2 3 125 -2 minecraft:blue_stained_glass");
         command(client, "fill -10 120 -10 10 125 -3 air");
-        command(client, "fill -10 120 3 10 120 3 smooth_quartz");
         command(client, "setblock -7 124 -8 minecraft:glowstone");
         command(client, "setblock 7 124 -8 minecraft:glowstone");
-        command(client, "setblock -4 121 -6 minecraft:torch");
-        command(client, "setblock 4 121 -6 minecraft:torch");
+        command(client, "setblock -4 120 -6 minecraft:torch");
+        command(client, "setblock 4 120 -6 minecraft:torch");
         command(client, "setblock 0 126 -6 minecraft:shroomlight");
-        command(client, "setblock -6 122 4 minecraft:torch");
-        command(client, "setblock 6 122 4 minecraft:torch");
+        command(client, "setblock -6 120 4 minecraft:torch");
+        command(client, "setblock 6 120 4 minecraft:torch");
         command(client, "setblock 0 124 5 minecraft:glowstone");
         // A quartz pillar occludes part of the room so spatial reuse crosses depth discontinuities.
         command(client, "fill 4 120 1 5 123 2 stone");
-        command(client, "tp @s 0.5 121.0 8.5 180 8");
+        command(client, "tp @s 0.5 120.0 8.5 180 8");
         command(client, "item replace entity @s weapon.mainhand with minecraft:air");
         command(client, "item replace entity @s weapon.offhand with minecraft:air");
         step(client, 30, () -> {
@@ -2385,7 +2384,7 @@ public final class VisualTestDriver {
         command(client, "fill 172 119 -4 172 124 12 stone");
         command(client, "fill 157 120 -3 171 123 11 water");
         command(client, "fill 157 124 -3 171 124 11 air");
-        command(client, "summon minecraft:blaze 164 126 4");
+        command(client, "summon minecraft:blaze 164 126 4 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}");
         command(client, "tp @s 164.5 120.8 8.5 180 28");
         command(client, "item replace entity @s weapon.mainhand with minecraft:air");
         command(client, "item replace entity @s weapon.offhand with minecraft:air");
@@ -2394,6 +2393,7 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2);
             CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
             CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1);
+            CausticaConfig.Rt.Composite.WATER_WAVES.set(true);
             CausticaConfig.Rt.Weather.FOG_ENABLED.set(false);
             CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
             CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
@@ -2458,7 +2458,10 @@ public final class VisualTestDriver {
         step(client, 60, () -> {
         });
         captureWithDebug(client, "caustics-midnight-high");
-        step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(false));
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(false);
+        });
         step(client, 60, () -> {
         });
         captureWithDebug(client, "caustics-midnight-dynamic-off");
@@ -2491,9 +2494,9 @@ public final class VisualTestDriver {
         command(client, "fill 49 108 -7 53 108 -3 minecraft:stone_slab");
         command(client, "fill 57 111 -7 61 111 -3 minecraft:stone_slab");
         command(client, "fill 65 107 -5 67 107 5 minecraft:stone_slab");
-        command(client, "summon minecraft:blaze 50 108 2");
-        command(client, "summon minecraft:blaze 58 111 -4");
-        command(client, "summon minecraft:blaze 64 108 2");
+        command(client, "summon minecraft:blaze 50 108 2 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}");
+        command(client, "summon minecraft:blaze 58 111 -4 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}");
+        command(client, "summon minecraft:blaze 64 108 2 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}");
         command(client, "tp @s 0.5 126.0 0.5 -90 18");
         command(client, "item replace entity @s weapon.mainhand with minecraft:air");
         command(client, "item replace entity @s weapon.offhand with minecraft:air");
@@ -3530,7 +3533,7 @@ public final class VisualTestDriver {
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} snowEnabled={} precipQuality={} causticsEnabled={} causticQuality={} fogEnabled={} fogDensity={} fogQuality={} fogTail={} fogOcclusion={} fogHalfResEnabled={} fogHalfResQuality={} localLightConesEnabled={} localLightConesStrength={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} cloudTransmittanceMapEnabled={} cloudTransmittanceMapQuality={} cloudFastHigh={} sunSize={} sunQuality={} sunCorona={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} snowEnabled={} precipQuality={} causticsEnabled={} causticQuality={} waterWaves={} fogEnabled={} fogDensity={} fogQuality={} fogTail={} fogOcclusion={} fogHalfResEnabled={} fogHalfResQuality={} localLightConesEnabled={} localLightConesStrength={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} cloudTransmittanceMapEnabled={} cloudTransmittanceMapQuality={} cloudFastHigh={} sunSize={} sunQuality={} sunCorona={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
@@ -3540,6 +3543,7 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.get(),
                 CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.get(),
                 CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.get(),
+                CausticaConfig.Rt.Composite.WATER_WAVES.get(),
                 CausticaConfig.Rt.Weather.FOG_ENABLED.get(),
                 CausticaConfig.Rt.Weather.FOG_DENSITY.get(),
                 CausticaConfig.Rt.Weather.FOG_QUALITY.get(),

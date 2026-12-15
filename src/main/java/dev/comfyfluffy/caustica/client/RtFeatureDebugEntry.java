@@ -45,7 +45,7 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
         String skyMode = SkyEnvironment.skyModeName(SkyEnvironment.skyMode(
                 minecraft.level == null ? null : minecraft.level.dimension().identifier().toString()));
         displayer.addLine(String.format(java.util.Locale.ROOT,
-                "Caustica RT: %d fps | %dx%d | sky=%s weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f map=%s(q=%d) fastHigh=%s] fog=%s[q=%d tail=%s occ=%.0f%% halfRes=%s(q=%d)] caveDust=%s(%.4f) localCones=%s(%.2fx) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f] caustics=%s[q=%d] snow=%s precipQ=%d fg=%s",
+                "Caustica RT: %d fps | %dx%d | sky=%s weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f map=%s(q=%d) fastHigh=%s] fog=%s[q=%d tail=%s occ=%.0f%% halfRes=%s(q=%d)] caveDust=%s(%.4f) localCones=%s(%.2fx) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f] caustics=%s[q=%d] waterWaves=%s snow=%s precipQ=%d fg=%s",
                 minecraft.getFps(),
                 minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight(),
                 skyMode,
@@ -76,6 +76,7 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 CausticaConfig.Rt.Sky.SUN_CORONA.get(),
                 CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.get() ? "on" : "off",
                 CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.get(),
+                CausticaConfig.Rt.Composite.WATER_WAVES.get() ? "on" : "off",
                 CausticaConfig.Rt.Weather.SNOW_ENABLED.get() ? "on" : "off",
                 CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY.get(),
                 fgStatus));
@@ -123,6 +124,26 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.get() ? "on" : "off",
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.get() ? "on" : "off",
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.get()));
+        displayer.addLine("Caustica World: foliage="
+                + (CausticaConfig.Rt.World.WavingFoliage.ENABLED.get() ? "on" : "off")
+                + " q=" + CausticaConfig.Rt.World.WavingFoliage.QUALITY.get()
+                + " r=" + CausticaConfig.Rt.World.WavingFoliage.RADIUS.get()
+                + " s=" + CausticaConfig.Rt.World.WavingFoliage.STRENGTH.get()
+                + " wind=" + CausticaConfig.Rt.Weather.WIND_SPEED.get()
+                + " storm=" + CausticaConfig.Rt.Weather.MANUAL_THUNDER.get()
+                + " " + (terrain == null ? "not-ready" : terrain.foliageDebugSummary())
+                + " " + dev.comfyfluffy.caustica.rt.terrain.ConnectedTextures.debugSummary());
+        displayer.addLine("Caustica Ambient: "
+                + (CausticaConfig.Rt.World.AmbientParticles.ENABLED.get() ? "on" : "off")
+                + " leaves=" + (CausticaConfig.Rt.World.AmbientParticles.LEAVES.get() ? "on" : "off")
+                + " fireflies=" + (CausticaConfig.Rt.World.AmbientParticles.FIREFLIES.get() ? "on" : "off")
+                + " waterfalls=" + (CausticaConfig.Rt.World.AmbientParticles.WATERFALLS.get() ? "on" : "off")
+                + " drips=" + (CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS.get() ? "on" : "off")
+                + " density=" + CausticaConfig.Rt.World.AmbientParticles.DENSITY.get()
+                + " r=" + CausticaConfig.Rt.World.AmbientParticles.RADIUS.get()
+                + " q=" + CausticaConfig.Rt.World.AmbientParticles.QUALITY.get()
+                + " " + dev.comfyfluffy.caustica.rt.ambient.AmbientParticleSystem.INSTANCE.debugSummary()
+                + " " + composite.dynamicLightDebugSummary());
     }
 
     private static String settingValue(String tomlPath, String... keys) {
@@ -154,26 +175,6 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
             case 5 -> "DLAA";
             default -> "Unknown(" + quality + ")";
         };
-        displayer.addLine("Caustica World: foliage="
-                + (CausticaConfig.Rt.World.WavingFoliage.ENABLED.get() ? "on" : "off")
-                + " q=" + CausticaConfig.Rt.World.WavingFoliage.QUALITY.get()
-                + " r=" + CausticaConfig.Rt.World.WavingFoliage.RADIUS.get()
-                + " s=" + CausticaConfig.Rt.World.WavingFoliage.STRENGTH.get()
-                + " wind=" + CausticaConfig.Rt.Weather.WIND_SPEED.get()
-                + " storm=" + CausticaConfig.Rt.Weather.MANUAL_THUNDER.get()
-                + " " + (terrain == null ? "not-ready" : terrain.foliageDebugSummary())
-                + " " + dev.comfyfluffy.caustica.rt.terrain.ConnectedTextures.debugSummary());
-        displayer.addLine("Caustica Ambient: "
-                + (CausticaConfig.Rt.World.AmbientParticles.ENABLED.get() ? "on" : "off")
-                + " leaves=" + (CausticaConfig.Rt.World.AmbientParticles.LEAVES.get() ? "on" : "off")
-                + " fireflies=" + (CausticaConfig.Rt.World.AmbientParticles.FIREFLIES.get() ? "on" : "off")
-                + " waterfalls=" + (CausticaConfig.Rt.World.AmbientParticles.WATERFALLS.get() ? "on" : "off")
-                + " drips=" + (CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS.get() ? "on" : "off")
-                + " density=" + CausticaConfig.Rt.World.AmbientParticles.DENSITY.get()
-                + " r=" + CausticaConfig.Rt.World.AmbientParticles.RADIUS.get()
-                + " q=" + CausticaConfig.Rt.World.AmbientParticles.QUALITY.get()
-                + " " + dev.comfyfluffy.caustica.rt.ambient.AmbientParticleSystem.INSTANCE.debugSummary()
-                + " " + composite.dynamicLightDebugSummary());
     }
 
     @Override

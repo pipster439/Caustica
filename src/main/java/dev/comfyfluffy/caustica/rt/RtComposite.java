@@ -151,6 +151,8 @@ public final class RtComposite {
     }
 
     private static final int WATER_ANCHOR_MASK = 4095;
+    /** WorldPush.flags bit enabling dynamic point-light NEE on far-LOD terrain instances. */
+    public static final int WORLD_FLAG_LOD_DYNAMIC_LIGHTS = 1 << 28;
     private static final float SKY_ANGLE_JUMP_RAD = 0.25f;
     private static final float SKY_TILT_JUMP_RAD = 1.0e-4f;
     // The versioned look package owns every photometric anchor and the sky geometry. Its sun illuminance is the
@@ -1591,7 +1593,7 @@ public final class RtComposite {
                 flags |= 1 << 14;
             }
             if (CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.value()) {
-                flags |= 1 << 28;
+                flags |= WORLD_FLAG_LOD_DYNAMIC_LIGHTS;
             }
 
             // Rebuild the TLAS this frame from static section instances merged with dynamic entity

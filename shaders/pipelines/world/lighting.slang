@@ -391,15 +391,6 @@ public Reservoir risInitialWithCandidates(float3 hitPos, float3 n, float3 v, flo
             pixelCoord, dimensions, candidateCount, true, seed, proposalSeed);
 }
 
-// Secondary vertices evaluated outside the primary tile's depth footprint must sample the light grid
-// for their own position instead of inheriting the primary pixel's tile candidate pool.
-public Reservoir risInitialPerPixel(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
-                     float rough, bool twoSided, float sss, inout uint seed, inout uint proposalSeed) {
-    return risInitialImpl(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
-            uint2(0u, 0u), uint2(1u, 1u), min(worldPush.risCandidates, RIS_POOL_SIZE),
-            false, seed, proposalSeed);
-}
-
 Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
                      float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
                      uint candidateCount, bool allowTilePool, inout uint seed, inout uint proposalSeed) {
@@ -522,9 +513,9 @@ public float3 shadeReservoirDetailed(Reservoir s, float3 hitPos, float3 n, float
 }
 
 // Underwater receivers attenuate the shadow ray's in-water segment with the current medium
-// extinction and apply the wave-refraction caustic when the ray crosses the water surface. The
-// binary visibility used by reservoir reuse stays unchanged (water never blocks a shadow ray), so
-// the final shaded winner carries the same absorption and focusing as celestial/dynamic NEE.
+// extinction and apply the wave-refraction caustic when the ray crosses the water surface.
+// visibilityOut carries the raw shadow-ray transmittance (water never blocks a shadow ray) for
+// reservoir reuse weighting; the returned radiance uses the absorbed/caustic-modulated visibility.
 public float3 shadeReservoirDetailedUnderwater(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd,
                       float3 diffAlb, float3 F0, float rough, bool twoSided, float sss,
                       out float3 visibilityOut, bool underwater, float3 waterExtinction) {
@@ -549,6 +540,7 @@ public float3 shadeReservoirDetailedUnderwater(Reservoir s, float3 hitPos, float
     float3 dir = toL / dist;
     // Stop just short of the sample point so the ray doesn't self-occlude on the emitter's own face.
     VisibilityResult shadow = visibility(origin, dir, dist * 0.999);
+    visibilityOut = shadow.transmittance;
     float3 vis = shadow.transmittance;
     if (underwater) {
         float inWaterDist = shadow.waterHitT > 0.0 ? shadow.waterHitT : dist;
@@ -557,7 +549,6 @@ public float3 shadeReservoirDetailedUnderwater(Reservoir s, float3 hitPos, float
             vis *= waterCaustic(origin + dir * shadow.waterHitT, dir, shadow.waterHitT);
         }
     }
-    visibilityOut = vis;
     return contrib * vis * s.W;
 }
 

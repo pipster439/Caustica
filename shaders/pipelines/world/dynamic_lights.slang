@@ -160,26 +160,28 @@ float3 shadeDynamicLightCandidate(DynamicLightCandidate c) {
 // Underwater receivers attenuate the in-water part of the shadow ray with the current medium's
 // Beer-Lambert extinction. When the ray crosses the water surface to reach an above-water emitter,
 // the same wave-refraction caustic used by celestial NEE focuses the transmitted light at the exit
-// point. Submerged emitters get absorption over the whole shadow segment and no surface caustic.
+// point. Submerged emitters get absorption over the full shadow-ray length (stopping at the source
+// radius) and no surface caustic; rays inside the exclusion sphere trace no shadow ray.
 float3 shadeDynamicLightCandidate(DynamicLightCandidate c, bool underwater, float3 waterExtinction) {
     if (!c.valid) {
         return float3(0.0, 0.0, 0.0);
     }
     float3 vis = float3(1.0, 1.0, 1.0);
+    float shadowT = max(c.shadowDistance - c.sourceRadius, 0.0);
     if (c.castShadow) {
         float3 dir = c.shadowDelta / c.shadowDistance;
-        VisibilityResult shadow = visibility(c.origin, dir,
-                c.shadowDistance - c.sourceRadius, c.shadowCullMask);
+        VisibilityResult shadow = visibility(c.origin, dir, shadowT, c.shadowCullMask);
         vis = shadow.transmittance;
         if (underwater) {
-            float inWaterDist = shadow.waterHitT > 0.0 ? shadow.waterHitT : c.shadowDistance;
+            float inWaterDist = shadow.waterHitT > 0.0 ? shadow.waterHitT : shadowT;
             vis *= exp(-max(waterExtinction, float3(0.0)) * inWaterDist);
             if (shadow.waterHitT > 0.0 && (worldPush.flags & 16u) != 0u) {
                 vis *= waterCaustic(c.origin + dir * shadow.waterHitT, dir, shadow.waterHitT);
             }
         }
     } else if (underwater) {
-        vis *= exp(-max(waterExtinction, float3(0.0)) * c.shadowDistance);
+        float inWaterDist = shadowT;
+        vis *= exp(-max(waterExtinction, float3(0.0)) * inWaterDist);
     }
     return c.contribution * vis;
 }

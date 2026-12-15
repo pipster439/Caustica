@@ -1,5 +1,6 @@
 package dev.comfyfluffy.caustica.rt.terrain.lod;
 
+import dev.comfyfluffy.caustica.rt.RtComposite;
 import dev.comfyfluffy.caustica.rt.accel.RtAccel;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushConstantsData;
 import org.junit.jupiter.api.Test;
@@ -84,6 +85,13 @@ final class LodAbiTest {
         assertEquals(0x1111_2222_3333_4444L, pushConstants.getLong(144));
         assertEquals(0x5555_6666_7777_8888L, pushConstants.getLong(152));
         assertEquals(0x7F, pushConstants.getInt(160));
+    }
+
+    @Test
+    void lodDynamicLightFlagUsesWorldPushBit28() {
+        assertEquals(1 << 28, RtComposite.WORLD_FLAG_LOD_DYNAMIC_LIGHTS);
+        assertEquals(0, RtComposite.WORLD_FLAG_LOD_DYNAMIC_LIGHTS & 0x0FFFFFFF);
+        assertTrue(RtComposite.WORLD_FLAG_LOD_DYNAMIC_LIGHTS > 0);
     }
 
     @Test

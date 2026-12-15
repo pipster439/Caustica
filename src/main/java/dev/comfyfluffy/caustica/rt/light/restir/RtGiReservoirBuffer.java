@@ -39,12 +39,29 @@ public final class RtGiReservoirBuffer {
     private Slot[] slots;
     private int width = -1;
     private int height = -1;
+    private int quality = -1;
+    private boolean forceFullRes;
     private int writeIndex;
     private boolean active;
     private boolean historyValid;
 
     /** Per-frame GPU addresses and history-reset state published in the world push constants. */
     public record Frame(long previousAddress, long currentAddress, boolean resetHistory) {
+    }
+
+    /**
+     * True when a quality-tier or full-resolution override change invalidates temporal history even
+     * though the reservoir resolution stayed the same (Low to Medium at half resolution, or
+     * Medium with full-res override to High at full resolution).
+     */
+    public static boolean qualityModeChanged(int previousQuality, boolean previousForceFullRes,
+                                             int quality, boolean forceFullRes) {
+        if (previousQuality < 0) {
+            return true;
+        }
+        int previous = Math.clamp(previousQuality, QUALITY_LOW, QUALITY_HIGH);
+        int current = Math.clamp(quality, QUALITY_LOW, QUALITY_HIGH);
+        return previous != current || previousForceFullRes != forceFullRes;
     }
 
     public static boolean fullResolution(int quality, boolean forceFullRes) {
@@ -139,11 +156,19 @@ public final class RtGiReservoirBuffer {
             historyValid = false;
             width = -1;
             height = -1;
+            quality = -1;
+            forceFullRes = false;
             return;
         }
-        int targetWidth = resolutionWidth(renderWidth, quality, forceFullRes);
-        int targetHeight = resolutionHeight(renderHeight, quality, forceFullRes);
+        int q = Math.clamp(quality, QUALITY_LOW, QUALITY_HIGH);
+        int targetWidth = resolutionWidth(renderWidth, q, forceFullRes);
+        int targetHeight = resolutionHeight(renderHeight, q, forceFullRes);
         if (slots != null && this.width == targetWidth && this.height == targetHeight) {
+            if (qualityModeChanged(this.quality, this.forceFullRes, q, forceFullRes)) {
+                historyValid = false;
+            }
+            this.quality = q;
+            this.forceFullRes = forceFullRes;
             active = true;
             return;
         }
@@ -162,6 +187,8 @@ public final class RtGiReservoirBuffer {
             slots = created;
             this.width = targetWidth;
             this.height = targetHeight;
+            this.quality = q;
+            this.forceFullRes = forceFullRes;
             writeIndex = 0;
             active = true;
             historyValid = false;
@@ -225,6 +252,8 @@ public final class RtGiReservoirBuffer {
         historyValid = false;
         width = -1;
         height = -1;
+        quality = -1;
+        forceFullRes = false;
     }
 
     private void retireSlots(RtContext ctx) {
@@ -237,6 +266,8 @@ public final class RtGiReservoirBuffer {
         slots = null;
         active = false;
         historyValid = false;
+        quality = -1;
+        forceFullRes = false;
     }
 
     private static final class Slot {

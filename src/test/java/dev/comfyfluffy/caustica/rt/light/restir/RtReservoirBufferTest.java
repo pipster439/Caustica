@@ -3,6 +3,14 @@ package dev.comfyfluffy.caustica.rt.light.restir;
 import dev.comfyfluffy.caustica.CausticaConfig;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -162,5 +170,87 @@ final class RtReservoirBufferTest {
 
         int clamped = RtGiReservoirBuffer.packConfig(true, 99, false, false, false, false);
         assertEquals(2, (clamped >> RtGiReservoirBuffer.CONFIG_QUALITY_SHIFT) & 3);
+    }
+
+    @Test
+    void slangGiReservoirLayoutMatchesThe64ByteRecord() throws IOException {
+        String source = Files.readString(Path.of("shaders", "pipelines", "world", "restir_gi.slang"));
+        int start = source.indexOf("public struct RestirGiReservoir");
+        assertTrue(start >= 0, "RestirGiReservoir struct must exist in restir_gi.slang");
+        int end = source.indexOf("};", start);
+        assertTrue(end > start, "RestirGiReservoir struct must be terminated");
+        List<String> fields = new ArrayList<>();
+        for (String line : source.substring(start, end).split("\\R")) {
+            String trimmed = line.replaceAll("//.*", "").trim();
+            if (!trimmed.startsWith("public ") || !trimmed.endsWith(";")) {
+                continue;
+            }
+            String declaration = trimmed.substring("public ".length(), trimmed.length() - 1).trim();
+            String[] parts = declaration.split("\\s+");
+            assertEquals(2, parts.length, "Unexpected reservoir field: " + trimmed);
+            fields.add(parts[0] + " " + parts[1]);
+        }
+        assertEquals(List.of(
+                "float3 secondaryCamRel",
+                "float M",
+                "float3 radiance",
+                "float W",
+                "float3 primaryHitCamRel",
+                "uint secondaryNormal",
+                "uint primaryNormal",
+                "uint frameTag",
+                "uint flags",
+                "float lastVisibility"), fields);
+
+        Map<String, Integer> expectedOffsets = new LinkedHashMap<>();
+        expectedOffsets.put("secondaryCamRel", 0);
+        expectedOffsets.put("M", 12);
+        expectedOffsets.put("radiance", 16);
+        expectedOffsets.put("W", 28);
+        expectedOffsets.put("primaryHitCamRel", 32);
+        expectedOffsets.put("secondaryNormal", 44);
+        expectedOffsets.put("primaryNormal", 48);
+        expectedOffsets.put("frameTag", 52);
+        expectedOffsets.put("flags", 56);
+        expectedOffsets.put("lastVisibility", 60);
+        int offset = 0;
+        for (String field : fields) {
+            String[] parts = field.split(" ");
+            boolean vec3 = parts[0].equals("float3");
+            int align = vec3 ? 16 : 4;
+            int size = vec3 ? 12 : 4;
+            offset = (offset + align - 1) / align * align;
+            assertEquals(expectedOffsets.get(parts[1]), offset, "Offset of " + parts[1]);
+            offset += size;
+        }
+        offset = (offset + 15) / 16 * 16;
+        assertEquals(RtGiReservoirBuffer.RECORD_BYTES, offset);
+    }
+
+    @Test
+    void giQualityModeChangesInvalidateHistoryEvenAtTheSameResolution() {
+        assertTrue(RtGiReservoirBuffer.qualityModeChanged(-1, false, 1, false));
+        assertTrue(RtGiReservoirBuffer.qualityModeChanged(0, false, 1, false));
+        assertTrue(RtGiReservoirBuffer.qualityModeChanged(1, false, 1, true));
+        assertTrue(RtGiReservoirBuffer.qualityModeChanged(1, true, 2, false));
+        assertFalse(RtGiReservoirBuffer.qualityModeChanged(1, false, 1, false));
+        assertFalse(RtGiReservoirBuffer.qualityModeChanged(2, false, 2, false));
+        assertFalse(RtGiReservoirBuffer.qualityModeChanged(1, true, 1, true));
+    }
+
+    @Test
+    void inactiveGiBufferReportsResetAndDestroyIsIdempotent() {
+        RtGiReservoirBuffer buffer = new RtGiReservoirBuffer();
+        assertFalse(buffer.active());
+        assertEquals(-1, buffer.width());
+        assertEquals(-1, buffer.height());
+        RtGiReservoirBuffer.Frame frame = buffer.beginFrame(null);
+        assertEquals(0L, frame.previousAddress());
+        assertEquals(0L, frame.currentAddress());
+        assertTrue(frame.resetHistory());
+        buffer.resetHistory();
+        buffer.destroy();
+        buffer.destroy();
+        assertFalse(buffer.active());
     }
 }

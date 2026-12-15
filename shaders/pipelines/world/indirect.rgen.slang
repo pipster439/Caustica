@@ -358,6 +358,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
 #endif
 
         bool miss = payload.hitT < 0.0;
+        bool skipDirectLighting = bounce == giSkipDirectBounce;
         bool skyFillRay = underwaterSkyFill;
         underwaterSkyFill = false;
         if (miss && medium.current.water) {
@@ -459,7 +460,11 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // world.rmiss writes clear-sky radiance (gradient + sun/moon disc + stars) into the payload's
             // surface words as a full float3, so this is absolute scene units with nothing to undo. The
             // packed show-celestial flag decides whether this path segment may see the bright disc.
-            L += throughput * payloadSky();
+            // GI already includes clear-sky misses on the bounce it replaces, so the main path skips
+            // the duplicate sky term there; weather media composites its own sky and breaks above.
+            if (!skipDirectLighting) {
+                L += throughput * payloadSky();
+            }
             break;
         }
 
@@ -552,8 +557,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             if ((!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u)
                     && dynamicLightsActive()) {
                 float specularRoughness = max(payloadRoughness(), isWater ? 0.03 : 0.02);
-                L += throughput * shadeDynamicLightsNee(hitPos, n, -rd,
-                        float3(0.0), float3(F), specularRoughness, false, seed);
+                L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, -rd,
+                        float3(0.0), float3(F), specularRoughness, false, seed,
+                        medium.current.water, medium.current.extinction);
             }
             // Lightning specular glint on water/puddles: wet and water interfaces use a tight GGX lobe
             // so a flash produces a crisp transient highlight while the reflection ray also sees the
@@ -587,6 +593,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             float transmitBias = isWater ? SURF_BIAS : INSET_TRANSMIT_BIAS;
 
             bool chooseReflection = dot(transmittedDir, transmittedDir) <= 0.0 || rndf(seed) < F;
+            float3 incidentDir = rd;
             if (chooseReflection) {
                 // A forced reflection (microfacet TIR) samples the branch with probability 1 instead
                 // of F, so weight it by F to keep the estimator unbiased.
@@ -602,10 +609,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 // Sky fill from an underwater diffuse receiver leaves through the wave surface: focus
                 // it once at the exit point with the chromatic caustic field. Celestial direct light
                 // already carries its own caustic through NEE and the sun disc is hidden on diffuse
-                // rays, so this term never double-counts the direct sun.
+                // rays, so this term never double-counts the direct sun. waterCaustic expects the
+                // direction and distance from the underwater receiver to the surface, which are the
+                // incoming ray and segmentT before refraction overwrites rd.
                 if (skyFillRay && isWater && !entering && medium.current.water) {
                     if (waterWaves) {
-                        throughput *= waterCaustic(hitPos, rd, segmentT);
+                        throughput *= waterCaustic(hitPos, incidentDir, segmentT);
                     }
                 }
                 // Crossing into or out of the volume. Absorption is the medium's job from here, so the
@@ -624,7 +633,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                     }
                 }
             }
-            showCelestial = true; // specular interface: the continuation ray may see the sun/moon disc
+            if (!skyFillRay) {
+                // Specular interface: the continuation ray may see the sun/moon disc. A diffuse
+                // sky-fill ray from an underwater receiver keeps the disc hidden because the
+                // receiver's NEE already accounted for direct celestial light through the surface.
+                showCelestial = true;
+            }
             if (bounce >= rrStart) {
                 float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.02, 1.0);
                 if (rndf(seed) > q) {
@@ -773,7 +787,6 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         bool exactSpecular = isDeltaAlpha(rough);
         rough = exactSpecular ? 0.0 : rough;
         float3 diffAlb = albedo * (1.0 - metal);
-        bool skipDirectLighting = bounce == giSkipDirectBounce;
 
         // Emissive surfaces (lava, glowstone, torches, ...) add radiance directly, colored by albedo.
         // RIS emitter NEE: the direct-hit emission term is gated only for emitters RIS actually samples
@@ -933,17 +946,34 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             }
         }
 
-        // ReSTIR GI resamples the diffuse lobe's first bounce direct lighting (and sky fill on a
-        // secondary miss) across pixels and frames. It is computed once per primary pixel per frame
-        // and scaled by spp, replacing the path-traced diffuse bounce-1 direct term below.
+        // ReSTIR GI resamples the diffuse lobe's first bounce direct lighting (and clear-sky fill on a
+        // secondary miss) across pixels and frames. Owner pixels compute/write the reservoir once per
+        // frame and scale the estimate by spp; non-owner half-resolution pixels deterministically
+        // validate the previous owner record for every sample so coverage stays consistent, and add
+        // the estimate once. Invalid non-owner records fall back to the main-path bounce-1 direct
+        // lighting below instead of darkening silhouettes or freshly reset frames.
         bool giCoveredDiffuse = false;
         if (restirGiActive() && bounce == 0 && hitDepth == 0 && !farLod && maxBounces >= 1
                 && luminance(diffAlb) > 1.0e-4 && !exactSpecular) {
-            giCoveredDiffuse = true;
-            if (sampleIndex == 0u) {
-                float3 giRadiance = shadeRestirGi(hitPos, n, medium.current,
-                        rayConeWidth, rayConeSpread, pix, dimensions, restirGiWritten);
-                L += throughput * diffAlb * giRadiance * float(max(worldPush.spp, 1u));
+            RestirGiSettings giSettings = restirGiSettings();
+            uint2 giRes = restirGiResolution(dimensions, giSettings);
+            uint2 giCoord = restirGiCoord(pix, giSettings);
+            if (giSettings.enabled && giRes.x > 0u && giRes.y > 0u
+                    && giCoord.x < giRes.x && giCoord.y < giRes.y) {
+                bool owner = restirGiOwner(pix, giSettings);
+                bool giCovered = false;
+                float3 giRadiance = float3(0.0);
+                if (sampleIndex == 0u || !owner) {
+                    giRadiance = shadeRestirGi(hitPos, n, medium.current,
+                            rayConeWidth, rayConeSpread, pix, dimensions,
+                            restirGiWritten, giCovered);
+                } else {
+                    giCovered = true;
+                }
+                giCoveredDiffuse = giCovered;
+                if (giCovered && sampleIndex == 0u) {
+                    L += throughput * diffAlb * giRadiance * float(max(worldPush.spp, 1u));
+                }
             }
         }
 
