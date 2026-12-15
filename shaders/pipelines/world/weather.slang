@@ -15,19 +15,11 @@ import ambient_effects;
 
 // Shadow visibility contract shared by the fog march's local-light shadow rays: raygen traces
 // world SBT shadows, the half-resolution fog compute pass traces inline RayQuery shadows.
+// excludeSelf selects the no-self cull mask for held dynamic lights so first-person geometry does
+// not occlude its own cone.
 public interface IWeatherShadowTracer {
-    VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax);
+    VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax, bool excludeSelf);
 }
-
-// Unshadowed tracer for fog evaluations that cannot trace rays (cloud-deck slab integration).
-public struct WeatherNoShadowTracer : IWeatherShadowTracer {
-    public VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax) {
-        VisibilityResult result;
-        result.transmittance = float3(1.0);
-        result.waterHitT = -1.0;
-        return result;
-    }
-};
 
 public float weatherLocalLightConesStrength(WorldPush push) {
     return max(push.sunUv.z, 0.0);
@@ -1656,14 +1648,14 @@ WeatherCloudSample weatherMarchDeckInternal(float3 ro, float3 rd, WorldPush push
             ? weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, deckMid)
             : float3(0.0);
     float3 caveSource = (fogOn && caveOn)
-            ? weatherCaveDustSource(push, state, rd, deckMid, dynamicLightAddr)
+            ? weatherCaveDustSource(push, state, rd, deckMid, dynamicLightAddr, true)
             : float3(0.0);
     bool mistOn = fogOn && ambientMistActive(push);
     float3 mistSource = float3(0.0);
     if (mistOn) {
         float3 baseMist = surfaceOn ? fogSource
                 : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, deckMid);
-        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, deckMid, dynamicLightAddr) * 0.65,
+        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, deckMid, dynamicLightAddr, true) * 0.65,
                 float3(HALF_MAX));
     }
     float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
@@ -1782,13 +1774,15 @@ float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, fl
  * local emitter and picks up nearby dynamic lights (held torches/glowstone), so dust reads around
  * the player's light instead of glowing from the unobstructed sky LUT.
  */
-float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 midPoint, uint64_t dynamicLightAddr) {
+float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 midPoint,
+                             uint64_t dynamicLightAddr, bool includeDynamicLights) {
     float storm = weatherStormAmount(push);
     float3 local = float3(0.0);
     uint count = min(push.dynamicLightState.x, push.dynamicLightState.y);
-    // With local light cones active, nearby emitters are integrated along the fog march with phase,
-    // occlusion, and density weighting; keeping the midpoint point-light sum would double count.
-    if (!weatherLocalLightConesEnabled(push) && dynamicLightAddr != 0
+    // The main fog march suppresses this midpoint dynamic-light sum while local light cones are
+    // active because those lights are integrated along the march; cloud-deck slab integration
+    // never evaluates local cones, so it keeps the midpoint sum to avoid losing local light.
+    if (includeDynamicLights && dynamicLightAddr != 0
             && (push.flags & WORLD_FLAG_DYNAMIC_LIGHTS) != 0u && count > 0u) {
         ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(dynamicLightAddr);
         uint maxLights = min(count, 16u);
@@ -1815,7 +1809,8 @@ float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 m
     return min(max(ambient + localBt709, float3(0.0)), float3(HALF_MAX));
 }
 
-public static const int WEATHER_LOCAL_LIGHT_MAX = 8;
+public static const int WEATHER_LOCAL_LIGHT_STATIC_MAX = 3;
+public static const int WEATHER_LOCAL_LIGHT_DYNAMIC_MAX = 5;
 public static const float WEATHER_LOCAL_LIGHT_RADIUS = 20.0;
 public static const float WEATHER_LOCAL_LIGHT_QUERY_RADIUS = 36.0;
 
@@ -1837,12 +1832,14 @@ public struct WeatherLocalLight {
     public float sourceRadius;
     public float weight;
     public bool areaLight;
-    public bool valid;
+    public bool excludeSelf;   // held dynamic lights use the no-self shadow cull mask
 };
 
 public struct WeatherLocalLightSet {
-    public WeatherLocalLight lights[WEATHER_LOCAL_LIGHT_MAX];
-    public int count;
+    public WeatherLocalLight staticLights[WEATHER_LOCAL_LIGHT_STATIC_MAX];
+    public WeatherLocalLight dynamicLights[WEATHER_LOCAL_LIGHT_DYNAMIC_MAX];
+    public int staticCount;
+    public int dynamicCount;
 };
 
 float weatherUnpackUnsignedFloat(uint bits, uint mantissaBits) {
@@ -1871,33 +1868,49 @@ float3 weatherLightHalfV(Light light) {
     return float3(unpackHalf2(light.halfUzVx).y, unpackHalf2(light.halfVyz));
 }
 
-void weatherInsertLocalLight(inout WeatherLocalLightSet set, WeatherLocalLight cand, int maxCount) {
-    if (maxCount <= 0) {
+void weatherInsertStaticLight(inout WeatherLocalLightSet set, WeatherLocalLight cand) {
+    if (set.staticCount >= WEATHER_LOCAL_LIGHT_STATIC_MAX
+            && cand.weight <= set.staticLights[WEATHER_LOCAL_LIGHT_STATIC_MAX - 1].weight) {
         return;
     }
-    if (set.count >= maxCount && cand.weight <= set.lights[maxCount - 1].weight) {
-        return;
-    }
-    int insertAt = min(set.count, maxCount - 1);
-    while (insertAt > 0 && cand.weight > set.lights[insertAt - 1].weight) {
-        if (insertAt < maxCount) {
-            set.lights[insertAt] = set.lights[insertAt - 1];
+    int insertAt = min(set.staticCount, WEATHER_LOCAL_LIGHT_STATIC_MAX - 1);
+    while (insertAt > 0 && cand.weight > set.staticLights[insertAt - 1].weight) {
+        if (insertAt < WEATHER_LOCAL_LIGHT_STATIC_MAX) {
+            set.staticLights[insertAt] = set.staticLights[insertAt - 1];
         }
         insertAt--;
     }
-    set.lights[insertAt] = cand;
-    if (set.count < maxCount) {
-        set.count++;
+    set.staticLights[insertAt] = cand;
+    if (set.staticCount < WEATHER_LOCAL_LIGHT_STATIC_MAX) {
+        set.staticCount++;
     }
 }
 
-// Collects the nearest volumetric-scattering candidates once per fog march: up to three static
-// emitter rectangle lights from the dense light grid around the query point, plus nearby active
-// dynamic lights (held items, burning entities, emissive mobs). The static spans are bounded and
-// strided when a cell references many lit sections so the per-ray cost stays fixed.
-WeatherLocalLightSet weatherGatherLocalLights(float3 query, WorldPush push, uint64_t dynamicLightAddr) {
-    WeatherLocalLightSet set;
-    set.count = 0;
+void weatherInsertDynamicLight(inout WeatherLocalLightSet set, WeatherLocalLight cand) {
+    if (set.dynamicCount >= WEATHER_LOCAL_LIGHT_DYNAMIC_MAX
+            && cand.weight <= set.dynamicLights[WEATHER_LOCAL_LIGHT_DYNAMIC_MAX - 1].weight) {
+        return;
+    }
+    int insertAt = min(set.dynamicCount, WEATHER_LOCAL_LIGHT_DYNAMIC_MAX - 1);
+    while (insertAt > 0 && cand.weight > set.dynamicLights[insertAt - 1].weight) {
+        if (insertAt < WEATHER_LOCAL_LIGHT_DYNAMIC_MAX) {
+            set.dynamicLights[insertAt] = set.dynamicLights[insertAt - 1];
+        }
+        insertAt--;
+    }
+    set.dynamicLights[insertAt] = cand;
+    if (set.dynamicCount < WEATHER_LOCAL_LIGHT_DYNAMIC_MAX) {
+        set.dynamicCount++;
+    }
+}
+
+// Collects the nearest volumetric-scattering candidates around one query point: up to three static
+// emitter rectangle lights from the dense light grid, plus up to five nearby active dynamic lights
+// (held items, burning entities, emissive mobs). Static and dynamic candidates share the same
+// query radius, the span sample count is always capped at 12 without skipping spans for small
+// stride values, and no whole-section first-light probe rejects nearby emitters.
+void weatherGatherLocalLightsAt(inout WeatherLocalLightSet set, float3 query, WorldPush push,
+                                uint64_t dynamicLightAddr) {
     WeatherLocalLightBuffers buffers = weatherLocalLightBuffers;
     float queryRadiusSq = WEATHER_LOCAL_LIGHT_QUERY_RADIUS * WEATHER_LOCAL_LIGHT_QUERY_RADIUS;
     if (buffers.lightBufAddr != 0 && buffers.lightGridCellAddr != 0 && buffers.lightGridSpanAddr != 0
@@ -1914,27 +1927,27 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 query, WorldPush push, uint
                 ConstPtr<LightGridSpan> spans = ConstPtr<LightGridSpan>(buffers.lightGridSpanAddr);
                 ConstPtr<Light> lightBuf = ConstPtr<Light>(buffers.lightBufAddr);
                 uint spanLimit = min(cell.spanCount, 12u);
-                uint stride = max(1u, (cell.spanCount + spanLimit - 1u) / spanLimit);
-                for (uint si = 0u; si < cell.spanCount && si / stride < spanLimit; si += stride) {
+                for (uint k = 0u; k < spanLimit; ++k) {
+                    uint si = min((k * cell.spanCount) / spanLimit, cell.spanCount - 1u);
                     LightGridSpan spanEntry = spans[cell.spanOffset + si];
                     uint firstLight = spanEntry.firstLight;
                     uint lightCount = spanEntry.packedLightCounts & 0xFFFFu;
                     if (lightCount == 0u || firstLight >= push.lightCount) {
                         continue;
                     }
-                    Light probe = lightBuf[firstLight];
-                    float3 probePos = probe.pos + push.lightRebase.xyz;
-                    float3 probeDelta = probePos - query;
-                    if (dot(probeDelta, probeDelta) > queryRadiusSq) {
-                        continue;
-                    }
-                    uint inspect = min(lightCount, 6u);
+                    uint inspect = min(lightCount, 8u);
                     for (uint li = 0u; li < inspect; ++li) {
                         uint lightIndex = firstLight + li;
                         if (lightIndex >= push.lightCount) {
                             break;
                         }
                         Light l = lightBuf[lightIndex];
+                        float3 pos = l.pos + push.lightRebase.xyz;
+                        float3 delta = pos - query;
+                        float distSq = dot(delta, delta);
+                        if (distSq > queryRadiusSq) {
+                            continue;
+                        }
                         float3 le = weatherLightRadiance(l);
                         float lum = dot(le, ACESCG_LUMA);
                         if (!(lum > 1.0e-6)) {
@@ -1945,12 +1958,6 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 query, WorldPush push, uint
                         float3 crossUv = cross(halfU, halfV);
                         float area = 4.0 * length(crossUv);
                         if (!(area > 1.0e-5)) {
-                            continue;
-                        }
-                        float3 pos = l.pos + push.lightRebase.xyz;
-                        float3 delta = pos - query;
-                        float distSq = dot(delta, delta);
-                        if (distSq > queryRadiusSq) {
                             continue;
                         }
                         float3 normal = crossUv * rsqrt(max(dot(crossUv, crossUv), 1.0e-12));
@@ -1965,8 +1972,8 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 query, WorldPush push, uint
                         cand.sourceRadius = clamp(0.5 * sqrt(area), 0.15, 1.0);
                         cand.weight = lum * area / max(distSq, 1.0);
                         cand.areaLight = true;
-                        cand.valid = true;
-                        weatherInsertLocalLight(set, cand, 3);
+                        cand.excludeSelf = false;
+                        weatherInsertStaticLight(set, cand);
                     }
                 }
             }
@@ -1975,7 +1982,9 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 query, WorldPush push, uint
     uint count = min(push.dynamicLightState.x, push.dynamicLightState.y);
     if (dynamicLightAddr != 0 && (push.flags & WORLD_FLAG_DYNAMIC_LIGHTS) != 0u && count > 0u) {
         ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(dynamicLightAddr);
-        uint maxLights = min(count, 16u);
+        // Inspect up to the default dynamic-light pool capacity; the accumulator orders lights by
+        // camera relevance so nearby emitters stay within this window.
+        uint maxLights = min(count, 64u);
         for (uint i = 0u; i < maxLights; ++i) {
             DynamicLight l = lights[i];
             if ((l.flags & 1u) == 0u || !(l.radius > 0.0)) {
@@ -1984,8 +1993,7 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 query, WorldPush push, uint
             float radius = min(l.radius, WEATHER_LOCAL_LIGHT_RADIUS);
             float3 delta = l.pos - query;
             float distSq = dot(delta, delta);
-            if (distSq >= (WEATHER_LOCAL_LIGHT_QUERY_RADIUS + radius)
-                    * (WEATHER_LOCAL_LIGHT_QUERY_RADIUS + radius)) {
+            if (distSq > queryRadiusSq) {
                 continue;
             }
             float lum = dot(l.intensity, ACESCG_LUMA);
@@ -2000,34 +2008,52 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 query, WorldPush push, uint
             cand.sourceRadius = float((l.flags >> 8u) & 0xFFu) * 0.01;
             cand.weight = lum / max(distSq, 1.0);
             cand.areaLight = false;
-            cand.valid = true;
-            weatherInsertLocalLight(set, cand, WEATHER_LOCAL_LIGHT_MAX);
+            cand.excludeSelf = (l.flags & (1u << 3u)) != 0u;
+            weatherInsertDynamicLight(set, cand);
         }
+    }
+}
+
+// Gathers candidates near the start of a fog segment and, for long segments, near a far point
+// along the same ray so emitters farther down a 192-512 block fog march still produce cones.
+WeatherLocalLightSet weatherGatherLocalLights(float3 ro, float3 rd, float start, float end,
+                                              WorldPush push, uint64_t dynamicLightAddr) {
+    WeatherLocalLightSet set;
+    set.staticCount = 0;
+    set.dynamicCount = 0;
+    float span = max(end - start, 0.0);
+    float nearT = start + clamp(span * 0.5, 0.0, 12.0);
+    weatherGatherLocalLightsAt(set, ro + rd * nearT, push, dynamicLightAddr);
+    if (span > 48.0) {
+        float farT = start + min(span * 0.75, 128.0);
+        weatherGatherLocalLightsAt(set, ro + rd * farT, push, dynamicLightAddr);
     }
     return set;
 }
 
 // In-scattered BT.709 radiance from the gathered local lights at one fog sample. Each light is
 // modulated by its range window, emitter-normal cosine for area emitters, a forward-scattering
-// phase function, density-weighted extinction along the light-to-sample path, and a shadow ray
-// for the nearest candidates (one at Low/Medium, two at High) so walls and ceilings carve cones.
+// phase function, and endpoint extinction over the light-to-sample distance. Every accepted
+// candidate traces a shadow ray (held dynamic lights with the no-self cull mask) so occluded
+// lights never contribute unshadowed; only samples inside a light's source-exclusion sphere skip
+// the ray, matching the dynamic-light NEE exclusion contract. Candidate counts are 2 (Low),
+// 3 (Medium), and 4 (High) split across the nearest static and dynamic lights.
 public float3 weatherLocalLightSource<T : IWeatherShadowTracer>(
         float3 p, float3 rd, WorldPush push, WeatherLocalLightSet set,
         float sigma, int quality, T tracer) {
     float strength = weatherLocalLightConesStrength(push);
-    if (strength <= 1.0e-4 || set.count <= 0) {
+    if (strength <= 1.0e-4 || (set.staticCount <= 0 && set.dynamicCount <= 0)) {
         return float3(0.0);
     }
-    int maxLights = quality <= 0 ? 4 : (quality == 1 ? 6 : WEATHER_LOCAL_LIGHT_MAX);
-    int count = min(set.count, maxLights);
-    int maxShadowed = quality >= 2 ? 2 : 1;
-    int shadowed = 0;
+    int maxStatic = quality <= 0 ? 1 : 2;
+    int maxDynamic = quality <= 0 ? 1 : (quality == 1 ? 1 : 2);
+    int staticCount = min(set.staticCount, maxStatic);
+    int dynamicCount = min(set.dynamicCount, maxDynamic);
+    int count = staticCount + dynamicCount;
     float3 sum = float3(0.0);
     for (int i = 0; i < count; ++i) {
-        WeatherLocalLight l = set.lights[i];
-        if (!l.valid) {
-            continue;
-        }
+        WeatherLocalLight l = i < staticCount
+                ? set.staticLights[i] : set.dynamicLights[i - staticCount];
         float3 toLight = l.pos - p;
         float distSq = dot(toLight, toLight);
         float radius = max(l.radius, 0.01);
@@ -2054,13 +2080,11 @@ public float3 weatherLocalLightSource<T : IWeatherShadowTracer>(
         if (!(lum > 1.0e-4)) {
             continue;
         }
-        if (shadowed < maxShadowed) {
-            float shadowMax = dist - sourceRadius - 0.05;
-            if (shadowMax > 0.02) {
-                VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax);
-                contribution *= vis.transmittance;
-            }
-            shadowed++;
+        float shadowMax = dist - sourceRadius - 0.05;
+        if (shadowMax > 0.02) {
+            VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax,
+                    l.excludeSelf);
+            contribution *= vis.transmittance;
         }
         sum += contribution;
     }
@@ -2177,22 +2201,24 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
                     fogMid);
         }
     }
-    float3 caveSource = caveOn
-            ? weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr)
-            : float3(0.0);
     bool mistOn = ambientMistActive(push);
-    WeatherLocalLightSet localLights;
-    localLights.count = 0;
     bool localCones = weatherLocalLightConesEnabled(push) && (surfaceOn || caveOn || mistOn);
+    WeatherLocalLightSet localLights;
+    localLights.staticCount = 0;
+    localLights.dynamicCount = 0;
     if (localCones) {
-        float3 query = ro + rd * (start + clamp((end - start) * 0.5, 0.0, 12.0));
-        localLights = weatherGatherLocalLights(query, push, dynamicLightAddr);
+        localLights = weatherGatherLocalLights(ro, rd, start, end, push, dynamicLightAddr);
     }
+    bool localLightActive = localCones
+            && (localLights.staticCount > 0 || localLights.dynamicCount > 0);
+    float3 caveSource = caveOn
+            ? weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, !localLightActive)
+            : float3(0.0);
     float3 mistSource = float3(0.0);
     if (mistOn) {
         float3 baseMist = surfaceOn ? fogSource
                 : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, fogMid);
-        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr) * 0.65,
+        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, !localLightActive) * 0.65,
                 float3(HALF_MAX));
     }
 
@@ -2213,7 +2239,7 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
         }
         float stepT = exp(-min(sigma * dt, 60.0));
         float3 source = (fogSource * surfaceSigma + caveSource * caveSigma + mistSource * mistSigma) / sigma;
-        if (localCones && localLights.count > 0) {
+        if (localLightActive) {
             source += weatherLocalLightSource(p, rd, push, localLights, sigma, quality, tracer);
         }
         color += transmittance * source * (1.0 - stepT);

@@ -17,6 +17,7 @@ import weather;
 import godrays;
 
 static const uint FOG_CULL_SECONDARY = 0x05u;
+static const uint FOG_CULL_SECONDARY_NO_SELF = 0x01u;
 static const float FOG_ALPHA_CUTOFF = 0.5;
 static const float FOG_TRANSLUCENT_NEUTRAL_EXTINCTION = 0.15;
 
@@ -34,7 +35,7 @@ struct FogShadowVisibility {
 // buckets. Entity any-hit geometry is treated as an opaque blocker because entity textures are not
 // bound to this pass; solid geometry is flagged opaque and committed by RayQuery itself.
 [noinline]
-FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax) {
+FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax, bool excludeSelf) {
     FogShadowVisibility result;
     result.transmittance = float3(1.0);
     result.waterHitT = -1.0;
@@ -44,7 +45,8 @@ FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax) {
     ray.Direction = dir;
     ray.TMax = tmax;
     RayQuery<RAY_FLAG_NONE> query;
-    query.TraceRayInline(topLevelAS, RAY_FLAG_NONE, FOG_CULL_SECONDARY, ray);
+    query.TraceRayInline(topLevelAS, RAY_FLAG_NONE,
+            excludeSelf ? FOG_CULL_SECONDARY_NO_SELF : FOG_CULL_SECONDARY, ray);
     while (query.Proceed()) {
         if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) {
             continue;
@@ -102,8 +104,8 @@ FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax) {
 }
 
 public struct FogRayQueryShadowTracer : IWeatherShadowTracer {
-    public VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax) {
-        FogShadowVisibility vis = fogShadowVisibility(origin, dir, tmax);
+    public VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax, bool excludeSelf) {
+        FogShadowVisibility vis = fogShadowVisibility(origin, dir, tmax, excludeSelf);
         VisibilityResult result;
         result.transmittance = vis.transmittance;
         result.waterHitT = vis.waterHitT;

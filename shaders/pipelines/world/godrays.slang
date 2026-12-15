@@ -75,7 +75,7 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
             float3 sampleDir = normalize(light.dir + shaftT * (cos(angle) * radius)
                     + shaftB * (sin(angle) * radius));
             float3 vis = tracer.traceWeatherShadow(p + sampleDir * 0.05, sampleDir,
-                    GODRAY_SHADOW_DISTANCE).transmittance;
+                    GODRAY_SHADOW_DISTANCE, false).transmittance;
             float stepT = exp(-min(sigma * dt, 60.0));
             result += transmittance * shaftGain * vis * (1.0 - stepT);
             if (flashActive && max(flashGain.r, max(flashGain.g, flashGain.b)) > 0.0) {
@@ -95,7 +95,7 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
                             + flashT * (cos(flashAngle) * flashRadius)
                             + flashB * (sin(flashAngle) * flashRadius));
                     flashVis = tracer.traceWeatherShadow(p + flashSampleDir * 0.05, flashSampleDir,
-                            GODRAY_SHADOW_DISTANCE).transmittance;
+                            GODRAY_SHADOW_DISTANCE, false).transmittance;
                 }
                 result += transmittance * flashGain * flashVis * (1.0 - stepT);
             }

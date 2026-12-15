@@ -124,8 +124,9 @@ float3 waterGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, float sur
 }
 
 public struct WorldWeatherShadowTracer : IWeatherShadowTracer {
-    public VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax) {
-        return visibility(origin, dir, tmax);
+    public VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax, bool excludeSelf) {
+        return visibility(origin, dir, tmax,
+                excludeSelf ? CULL_SECONDARY_NO_SELF : CULL_SECONDARY);
     }
 };
 

@@ -1146,6 +1146,8 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(2);
             CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.set(0.65f);
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(false);
             CausticaConfig.Rt.Exposure.MODE.set("auto");
             CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
         });
@@ -1217,6 +1219,8 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.HIGH_CLOUD_DETAIL.set(1.7f);
             CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.set(0.65f);
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0012f);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(true);
         });
     }
 
@@ -1739,8 +1743,8 @@ public final class VisualTestDriver {
         command(client, "fill -24 119 -24 24 119 24 grass_block");
         command(client, "fill -12 120 -12 -12 123 -12 stone");
         command(client, "fill 12 120 -12 12 123 -12 stone");
-        command(client, "fill 2 124 -8 10 124 -2 stone");
-        command(client, "fill 10 120 -8 10 123 -2 stone");
+        command(client, "fill 2 124 -10 10 124 -1 stone");
+        command(client, "fill 10 120 -10 10 123 -1 stone");
         command(client, "setblock -6 120 0 minecraft:glowstone");
         command(client, "setblock -2 120 4 minecraft:lantern");
         command(client, "setblock 3 120 2 minecraft:torch");

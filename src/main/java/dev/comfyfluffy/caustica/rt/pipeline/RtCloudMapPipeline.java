@@ -37,14 +37,15 @@ import static dev.comfyfluffy.caustica.rt.pipeline.RtBindings.*;
  * Per-frame top-down cloud transmittance map compute pass.
  *
  * <p>Dispatched after the sky LUT bake (whose transmittance LUT supplies the dominant light
- * direction) and before the world trace. The map covers the 4096-block periodic cloud domain within
+ * direction) and the primary trace, before the half-resolution fog compute pass and the indirect
+ * trace that consume it. The map covers the 4096-block periodic cloud domain within
  * {@code WEATHER_CLOUD_MAP_RADIUS} blocks of the camera and stores low-deck, high-deck, and combined
  * cloud transmittance in RGBA16F. Terrain/fog cloud shadows and cloud self-shadowing sample it from
- * the world pipeline and the half-resolution fog pass.
+ * the indirect ray-generation shaders and the half-resolution fog pass.
  *
  * <p>The image is single-buffered: the dispatch and every consumer run in the same command buffer,
- * with a barrier after the dispatch. Changing the map quality tier recreates the image (128x128 for
- * Low, 256x256 for Medium and High).
+ * with a compute-to-compute/ray-tracing barrier after the dispatch. Changing the map quality tier
+ * recreates the image (128x128 for Low, 256x256 for Medium and High).
  */
 public final class RtCloudMapPipeline {
     private static final String SHADER = "/caustica/shaders/pipelines/cloud_map/main.comp.spv";
