@@ -148,6 +148,8 @@
 	"caustica.options.terrainLod.maxDistanceChunks.tooltip": "Maximum distant-terrain radius in chunks. Far coverage is limited to loaded or previously cached terrain.",
 	"caustica.options.terrainLod.quality": "LOD Quality",
 	"caustica.options.terrainLod.quality.tooltip": "Controls the far-terrain sampling stride bands: Low is coarser, Medium uses the default bands, and High keeps finer samples farther out.",
+	"caustica.options.terrainLod.octree": "Voxel Octree LOD",
+	"caustica.options.terrainLod.octree.tooltip": "Build distant terrain from multi-level 3D voxel octrees with averaged materials so trees, cliffs, and overhangs keep their silhouettes. Disable to use the 2D column LOD mesher.",
 	"caustica.options.terrainLod.diskCache": "LOD Disk Cache",
 	"caustica.options.terrainLod.diskCache.tooltip": "Persist coarsened terrain summaries so previously explored areas can remain visible after their full-detail chunks unload.",
 	"caustica.options.terrainLod.diskCacheMaxMiB": "LOD Disk Cache Limit",

@@ -157,7 +157,8 @@ public final class LodTerrain {
                 CausticaConfig.Rt.Terrain.LOD_QUALITY.value(),
                 CausticaConfig.Rt.Terrain.LOD_EMISSIVE.value(),
                 CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.value(),
-                CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.value());
+                CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.value(),
+                CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.value());
         String nextDimension = level.dimension().identifier().toString();
         String nextNamespace = cacheNamespace(mc, nextDimension);
         boolean cacheIdentityChanged = !namespace.isEmpty()
@@ -178,7 +179,8 @@ public final class LodTerrain {
                     || next.maxDistanceChunks() != settings.maxDistanceChunks();
             boolean visualSettingsChanged = next.emissive() != settings.emissive()
                     || next.sideMaterials() != settings.sideMaterials()
-                    || next.slopeNormals() != settings.slopeNormals();
+                    || next.slopeNormals() != settings.slopeNormals()
+                    || next.octreeEnabled() != settings.octreeEnabled();
             settings = next;
             dimension = nextDimension;
             namespace = nextNamespace;
@@ -299,9 +301,15 @@ public final class LodTerrain {
     }
 
     public Stats stats() {
+        int octreeTiles = 0;
+        for (LodSectionTable.LodTileGeom geom : resident.values()) {
+            if (geom.octree) {
+                octreeTiles++;
+            }
+        }
         return new Stats(settings.enabled, resident.size(), inFlight.size(), diskLoading.size(),
                 emptyTiles.size(), summaries.size(), publishedBuilds, diskLoadsCompleted,
-                summaryExtractions, instanceRevision);
+                summaryExtractions, instanceRevision, octreeTiles);
     }
 
     /**
@@ -687,7 +695,7 @@ public final class LodTerrain {
             LodSectionTable.LodTileGeom geom = new LodSectionTable.LodTileGeom(task.tile,
                     result.prepared.blas.accel, result.prepared.prims,
                     result.prepared.baseX, result.prepared.baseY, result.prepared.baseZ, task.stride,
-                    result.prepared.waterTriBase);
+                    result.prepared.waterTriBase, task.octree);
             geom.slot = table.allocateSlot();
             table.addInstance(geom, rebaseX, rebaseY, rebaseZ);
             resident.put(tileKey, geom);
@@ -750,7 +758,9 @@ public final class LodTerrain {
         }
         int[] diskBudget = {MAX_DISK_LOADS_PER_PASS};
         int worldMinY = level.getMinY();
+        int worldHeight = level.getHeight();
         int quality = settings.quality();
+        boolean octreeEnabled = settings.octreeEnabled();
         LodMesher.Options meshOptions = new LodMesher.Options(settings.emissive(),
                 settings.sideMaterials(), settings.slopeNormals());
         for (LodTileLayout.DesiredTile desired : desiredTiles) {
@@ -807,7 +817,8 @@ public final class LodTerrain {
                     neighborStride(desired.key(), 0, 1, near, quality),
                     neighborStride(desired.key(), 0, -1, near, quality));
             dispatchBuild(ctx, desired, stride, tileSummaries, boundary, meshOptions,
-                    pcx, pcz, near, max, worldMinY);
+                    pcx, pcz, near, max, worldMinY, worldHeight,
+                    octreeEnabled && tileSupportsOctree(tileSummaries));
             if (partial) {
                 lastPartialDispatchPass.put(tileKey, dispatchPass);
                 lastPartialAvailable.put(tileKey, available);
@@ -817,6 +828,20 @@ public final class LodTerrain {
             }
             buildBudget--;
         }
+    }
+
+    private static boolean tileSupportsOctree(LodChunkSummary[] summaries) {
+        boolean any = false;
+        for (LodChunkSummary summary : summaries) {
+            if (summary == null) {
+                continue;
+            }
+            if (!summary.hasOctree()) {
+                return false;
+            }
+            any = true;
+        }
+        return any;
     }
 
     private LodChunkSummary[] buildHalo(LodTileKey tile, LodChunkSummary[] tileSummaries) {
@@ -906,13 +931,14 @@ public final class LodTerrain {
     private void dispatchBuild(RtContext ctx, LodTileLayout.DesiredTile desired, int stride,
                                LodChunkSummary[] summaries, LodMesher.BoundaryContext boundary,
                                LodMesher.Options meshOptions,
-                               int pcx, int pcz, int near, int max, int worldMinY) {
+                               int pcx, int pcz, int near, int max, int worldMinY,
+                               int worldHeight, boolean octree) {
         long token = ++buildToken;
         long tileKey = desired.key().packed();
         trackedTiles.add(tileKey);
         long tileRevision = currentTileRevision(tileKey);
         BuildTask task = new BuildTask(desired.key(), token, tileRevision, epoch, stride,
-                pcx, pcz, near, max, ctx);
+                pcx, pcz, near, max, ctx, octree);
         inFlight.put(tileKey, token);
         inFlightTasks.put(tileKey, task);
         beginActiveTask(tileKey);
@@ -926,9 +952,16 @@ public final class LodTerrain {
                     }
                     LodTileLayout.NearOwnership ownership =
                             LodTileLayout.nearSquare(task.playerChunkX, task.playerChunkZ, task.nearRadius);
-                    LodMesher.LodTileMesh mesh = LodMesher.build(task.tile, task.stride,
-                            summaries, ownership, task.playerChunkX, task.playerChunkZ, task.maxDistance,
-                            worldMinY, boundary, meshOptions);
+                    LodMesher.LodTileMesh mesh;
+                    if (task.octree) {
+                        mesh = LodVoxelMesher.build(task.tile, task.stride,
+                                summaries, ownership, task.playerChunkX, task.playerChunkZ,
+                                task.maxDistance, worldMinY, worldHeight, boundary, meshOptions);
+                    } else {
+                        mesh = LodMesher.build(task.tile, task.stride,
+                                summaries, ownership, task.playerChunkX, task.playerChunkZ,
+                                task.maxDistance, worldMinY, boundary, meshOptions);
+                    }
                     if (!isCurrent(task)) {
                         finishBuild(task, null, null, null, true);
                         return;
@@ -1603,19 +1636,19 @@ public final class LodTerrain {
 
     public record Stats(boolean enabled, int tiles, int inFlight, int diskLoads, int emptyTiles,
                         int summaries, long publishedBuilds, long diskLoadsCompleted,
-                        long summaryExtractions, long instanceRevision) {
+                        long summaryExtractions, long instanceRevision, int octreeTiles) {
     }
 
     private record Settings(boolean enabled, int fullDetailChunks, int maxDistanceChunks,
                             boolean diskCache, int diskCacheMaxMiB, int quality, boolean emissive,
-                            boolean sideMaterials, boolean slopeNormals) {
+                            boolean sideMaterials, boolean slopeNormals, boolean octreeEnabled) {
         private static final Settings DISABLED = new Settings(false, 0, 0, false, 0,
-                LodTileLayout.DEFAULT_QUALITY, false, false, false);
+                LodTileLayout.DEFAULT_QUALITY, false, false, false, false);
     }
 
     private record BuildTask(LodTileKey tile, long token, long tileRevision, long epoch, int stride,
                              int playerChunkX, int playerChunkZ, int nearRadius, int maxDistance,
-                             RtContext ctx) {
+                             RtContext ctx, boolean octree) {
     }
 
     private record BuildResult(BuildTask task, LodTileBuilder.PreparedTile prepared,

@@ -253,11 +253,13 @@ final class LodSectionTable {
         final int baseZ;
         final int stride;
         final int waterTriBase;
+        final boolean octree;
         int slot = -1;
         int instanceIndex = -1;
 
         LodTileGeom(LodTileKey key, RtAccel blas, RtBuffer prims,
-                    int baseX, int baseY, int baseZ, int stride, int waterTriBase) {
+                    int baseX, int baseY, int baseZ, int stride, int waterTriBase,
+                    boolean octree) {
             this.key = key;
             this.blas = blas;
             this.prims = prims;
@@ -266,6 +268,7 @@ final class LodSectionTable {
             this.baseZ = baseZ;
             this.stride = stride;
             this.waterTriBase = waterTriBase;
+            this.octree = octree;
         }
 
         void destroy() {

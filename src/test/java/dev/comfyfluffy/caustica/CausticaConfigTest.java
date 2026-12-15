@@ -361,11 +361,13 @@ final class CausticaConfigTest {
         CausticaConfig.BooleanSetting emissive = CausticaConfig.Rt.Terrain.LOD_EMISSIVE;
         CausticaConfig.BooleanSetting sideMaterials = CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS;
         CausticaConfig.BooleanSetting slopeNormals = CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS;
+        CausticaConfig.BooleanSetting octree = CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED;
 
         assertEquals(256, maxMib.defaultValue());
         assertEquals(true, emissive.defaultValue());
         assertEquals(true, sideMaterials.defaultValue());
         assertEquals(true, slopeNormals.defaultValue());
+        assertEquals(true, octree.defaultValue());
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.disk-cache.max-mib")));
         assertTrue(CausticaConfig.settings().stream()
@@ -374,11 +376,14 @@ final class CausticaConfigTest {
                 .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.side-materials.enabled")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.slope-normals.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.octree.enabled")));
 
         int previousMaxMib = maxMib.value();
         boolean previousEmissive = emissive.value();
         boolean previousSideMaterials = sideMaterials.value();
         boolean previousSlopeNormals = slopeNormals.value();
+        boolean previousOctree = octree.value();
         try {
             maxMib.set(1024);
             assertEquals(1024, maxMib.value());
@@ -392,11 +397,14 @@ final class CausticaConfigTest {
             assertEquals(false, sideMaterials.value());
             slopeNormals.set(false);
             assertEquals(false, slopeNormals.value());
+            octree.set(false);
+            assertEquals(false, octree.value());
         } finally {
             maxMib.set(previousMaxMib);
             emissive.set(previousEmissive);
             sideMaterials.set(previousSideMaterials);
             slopeNormals.set(previousSlopeNormals);
+            octree.set(previousOctree);
         }
     }
 
