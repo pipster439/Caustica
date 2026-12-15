@@ -148,6 +148,7 @@ public final class VisualTestDriver {
             case "accept-rain" -> buildAcceptRain(client);
             case "accept-nether" -> buildAcceptNether(client);
             case "accept-end" -> buildAcceptEnd(client);
+            case "rain-fixes" -> buildRainFixes(client);
             default -> {
             }
         }
@@ -1616,6 +1617,46 @@ public final class VisualTestDriver {
         captureWithDebug(client, "dielectric-emission-on");
     }
 
+    private static void buildRainFixes(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fill -16 119 -16 16 119 16 grass_block");
+        command(client, "fill -8 119 -8 8 119 8 stone");
+        command(client, "weather rain");
+        command(client, "tp @s 0.5 120.0 0.5 0 18");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.65f);
+            CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.set(1.0f);
+            CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(false);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+        });
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "vanilla-particles-on");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(true));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "vanilla-particles-off");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "vanilla-fallback");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(true);
+        });
+    }
+
     private static long nextLightningPeakTick(Minecraft client, long startTick, int horizonTicks) {
         long seed = client.level.dimension().identifier().hashCode();
         WeatherSystem.Tuning tuning = WeatherSystem.Tuning.fromConfig();
@@ -1921,6 +1962,10 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD.get(),
                 CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.get(),
                 CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.get());
+        CausticaMod.LOGGER.info(
+                "visual test {}: suppressVanillaParticles={}",
+                label,
+                CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.get());
     }
 
     private static void finish(Minecraft client) {

@@ -60,6 +60,8 @@
 	"caustica.options.rain.snowEnabled.tooltip": "Render wind-drifted snow particles and whiten exposed upward-facing surfaces during snowfall. Rain streaks and wetness stay suppressed in snowy biomes.",
 	"caustica.options.rain.precipitationQuality": "Precipitation Quality",
 	"caustica.options.rain.precipitationQuality.tooltip": "Particle density, flake detail, light-grid samples, and celestial glint shadow samples for rain and snow: Low, Medium, or High.",
+	"caustica.options.rain.suppressVanillaParticles": "Suppress Vanilla Rain Particles",
+	"caustica.options.rain.suppressVanillaParticles.tooltip": "Hide vanilla weather columns and water-drop/splash particles while Caustica's ray-traced precipitation path is active, preventing duplicate rain and particle artifacts. Non-RT frames and the vanilla fallback keep vanilla precipitation.",
 
 	"caustica.options.caustics.header": "Water Caustics",
 	"caustica.options.caustics.enabled": "Chromatic Water Caustics",

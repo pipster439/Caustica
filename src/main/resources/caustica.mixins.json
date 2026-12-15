@@ -29,7 +29,9 @@
 		"VulkanGpuSurfaceMixin",
 		"VulkanInstanceMixin",
 		"VulkanUtilsMixin",
-		"VulkanGpuTextureAccessor"
+		"VulkanGpuTextureAccessor",
+		"ParticleEngineMixin",
+		"WeatherEffectRendererMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

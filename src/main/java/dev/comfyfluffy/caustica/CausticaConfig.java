@@ -83,7 +83,7 @@ public final class CausticaConfig {
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
-            Rt.Weather.UNDERWATER_GODRAYS_ENABLED,
+            Rt.Weather.UNDERWATER_GODRAYS_ENABLED, Rt.Weather.SUPPRESS_VANILLA_PARTICLES,
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA, Rt.Sky.DIMENSION_SKY_ENABLED,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Weather.CLOUD_SMOOTH_TRANSITIONS, Rt.Weather.CLOUD_TRANSITION_SECONDS,
@@ -1091,6 +1091,9 @@ public final class CausticaConfig {
             /** Underwater wave-refracted shafts, wave refraction blur, and depth-tinted water fill. */
             public static final BooleanSetting UNDERWATER_GODRAYS_ENABLED =
                     bool("caustica.rt.weather.underwaterGodRays", "fog.god-rays.underwater", true);
+            /** Suppress vanilla rain columns and water-drop/splash particles while the RT precipitation path is active. */
+            public static final BooleanSetting SUPPRESS_VANILLA_PARTICLES =
+                    bool("caustica.rt.weather.suppressVanillaParticles", "weather.suppress-vanilla-particles", true);
 
             private Weather() {
             }

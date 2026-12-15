@@ -100,6 +100,8 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Weather.SNOW_ENABLED));
         list.addBig(qualityOption("caustica.options.rain.precipitationQuality",
                 CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY));
+        list.addBig(boolOption("caustica.options.rain.suppressVanillaParticles",
+                CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES));
 
         list.addHeader(Component.translatable("caustica.options.caustics.header"));
         list.addBig(boolOption("caustica.options.caustics.enabled",
