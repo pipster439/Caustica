@@ -15,8 +15,8 @@ public static const uint CULL_PRIMARY = 0x02u;
 public static const uint CULL_SECONDARY_NO_SELF = 0x01u;
 // Terrain-only rain sky-visibility mask: bit 3 is set on terrain/LOD instances and cleared on
 // dynamic entities, block entities, particles, and the first-person body. An upward wetness probe
-// from ground beneath an entity therefore ignores the entity standing on it unless the
-// rain-entity-shelter toggle restores the legacy secondary-ray mask.
+// from ground beneath an entity therefore ignores the entity standing on it; enabling the
+// rain-entity-shelter toggle switches the probe to the secondary-ray mask so entities block it.
 public static const uint CULL_RAIN_SKY = 0x08u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
