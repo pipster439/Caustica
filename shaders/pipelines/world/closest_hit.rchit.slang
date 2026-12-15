@@ -288,6 +288,7 @@ float2 parallaxOcclusionUv(MaterialHeader header, uint page, float2 localUv, flo
     float prevS = 0.0;
     float hitS = 1.0;
     bool found = false;
+    [loop]
     for (int i = 1; i <= steps; i++) {
         float s = float(i) * invSteps;
         float2 uv = clamp(startUv + rayDir * s, float2(0.0), float2(1.0));
@@ -304,6 +305,7 @@ float2 parallaxOcclusionUv(MaterialHeader header, uint page, float2 localUv, flo
     }
     float lo = prevS;
     float hi = hitS;
+    [loop]
     for (int i = 0; i < 2; i++) {
         float mid = 0.5 * (lo + hi);
         float2 uv = clamp(startUv + rayDir * mid, float2(0.0), float2(1.0));
@@ -425,6 +427,7 @@ float3 applyBreaking(float3 albedo709, uint rayCone, float3 rayOrigin, float3 ra
     }
     float3 hitPos = rayOrigin + rayDir * hitT;
     int3 blockPos = int3(floor(hitPos - n * 0.01));
+    [loop]
     for (uint bi = 0u; bi < breakCount; ++bi) {
         int4 ps = pcRef[0].breaking[bi].posSlot;
         if (all(ps.xyz == blockPos)) {

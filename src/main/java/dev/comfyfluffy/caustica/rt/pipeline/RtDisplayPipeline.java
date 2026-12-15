@@ -143,6 +143,7 @@ public final class RtDisplayPipeline {
                 && boundBloomView == bloomView && boundBloomSampler == bloomSampler) {
             return;
         }
+        ctx.waitIdle();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDescriptorImageInfo.Buffer outputInfo = VkDescriptorImageInfo.calloc(1, stack);
             outputInfo.get(0).imageView(outputImageView).imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL);

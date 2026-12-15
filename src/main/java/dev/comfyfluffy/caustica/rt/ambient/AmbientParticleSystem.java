@@ -374,12 +374,24 @@ public final class AmbientParticleSystem {
             default -> 4096;
         };
         int used = 0;
+        int exhausted = 0;
         while (used < budget && !tasks.isEmpty()) {
             if (taskCursor >= tasks.size()) {
                 taskCursor = 0;
             }
             ScanTask task = tasks.get(taskCursor);
             int remaining = 4096 - task.cursor;
+            if (remaining <= 0) {
+                taskCursor++;
+                if (taskCursor >= tasks.size()) {
+                    taskCursor = 0;
+                }
+                if (++exhausted >= tasks.size()) {
+                    break;
+                }
+                continue;
+            }
+            exhausted = 0;
             int step = Math.min(Math.min(remaining, budget - used), 256);
             for (int i = 0; i < step; i++) {
                 int local = task.cursor++;

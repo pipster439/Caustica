@@ -218,6 +218,7 @@ public float3 shadeDynamicLightsNeeUnderwater(float3 hitPos, float3 n, float3 v,
         float wSum = 0.0;
         float phatWinner = 0.0;
         DynamicLightCandidate winner = {};
+        [loop]
         for (uint c = 0u; c < candidateCount; c++) {
             uint index = selectDynamicLightAlias(count, capacity, seed);
             DynamicLightCandidate candidate = evaluateDynamicLight(lights[index], hitPos, n, v,

@@ -76,6 +76,7 @@ public void waterWaveSpectrum<let WITH_DT : int>(float2 p, float t, float footpr
     grad = float2(0.0, 0.0);
     gradDt = float2(0.0, 0.0);
     float lambda = 14.0;
+    [loop]
     for (int i = 0; i < WAVE_COUNT; i++) {
         float lodWeight = waterWaveLodWeight(lambda, footprint);
         if (lodWeight <= 0.0) break;
@@ -254,9 +255,15 @@ public float3 waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
             : (quality == 1 ? CAUSTIC_EPS : CAUSTIC_EPS_HIGH);
     // The wave slope field does not depend on the spectral IOR, so sample it once per finite-difference
     // corner and reuse the gradients across every spectral channel.
-    float2 g0 = waterCausticGrad(base, t, quality);
-    float2 gx = waterCausticGrad(base + float2(eps, 0.0), t, quality);
-    float2 gz = waterCausticGrad(base + float2(0.0, eps), t, quality);
+    float2 grads[3] = {};
+    [loop]
+    for (int k = 0; k < 3; ++k) {
+        float2 offset = k == 1 ? float2(eps, 0.0) : (k == 2 ? float2(0.0, eps) : float2(0.0, 0.0));
+        grads[k] = waterCausticGrad(base + offset, t, quality);
+    }
+    float2 g0 = grads[0];
+    float2 gx = grads[1];
+    float2 gz = grads[2];
     float neutral = causticFocus(base, inc, h, WATER_IOR, eps, g0, gx, gz);
     if (quality == 0) {
         return float3(lerp(1.0, neutral, fade));

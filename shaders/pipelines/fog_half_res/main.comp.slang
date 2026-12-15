@@ -47,6 +47,7 @@ FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax, b
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(topLevelAS, RAY_FLAG_NONE,
             excludeSelf ? FOG_CULL_SECONDARY_NO_SELF : FOG_CULL_SECONDARY, ray);
+    [loop]
     while (query.Proceed()) {
         if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) {
             continue;

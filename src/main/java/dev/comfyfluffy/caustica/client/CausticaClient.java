@@ -61,11 +61,12 @@ public final class CausticaClient implements ClientModInitializer {
 				RtContext ctx = RtContext.currentOrNull();
 				if (ctx != null) {
 					RtFrameStats.FRAME.beginIfInactive();
-					// Bring the world pipeline + LabPBR atlases up before terrain tessellates, so per-prim
-					// material flags resolve from the first section (PBR on join, no re-extract). No-op
-					// until we're in a world with the block atlas loaded, or once already created.
+					// Kick off or harvest asynchronous RT pipeline creation and bind LabPBR atlases before
+					// terrain tessellates so per-primitive material flags resolve on the first section build.
 					RtComposite.INSTANCE.ensureResourcesReady(ctx);
-					RtTerrain.update(ctx);
+					if (!RtComposite.INSTANCE.isWorldPipelineCompiling()) {
+						RtTerrain.update(ctx);
+					}
 					// Log DLSS-FG availability once when frame generation is enabled (capability query only;
 					// the present-loop integration that consumes it is built separately).
 					if (dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg.enabled()) {

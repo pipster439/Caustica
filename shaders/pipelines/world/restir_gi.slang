@@ -183,7 +183,6 @@ public bool restirGiPrimaryMatches(RestirGiReservoir rec, uint frameTag, float3 
 // Cloud-deck transmittance over one slab-crossing segment. Only invoked when the segment actually
 // intersects the deck; two midpoint density samples approximate the deck optical depth used by the
 // main path's cloud march while keeping reservoir validation cheap.
-[noinline]
 float restirGiCloudDeckTransmittance(float3 ro, float3 rd, float tMax, bool high) {
     bool enabled = high ? weatherHighCloudsEnabled(worldPush) : weatherLowCloudsEnabled(worldPush);
     if (!enabled) {
@@ -218,6 +217,7 @@ float restirGiCloudDeckTransmittance(float3 ro, float3 rd, float tMax, bool high
     float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
     float dt = (t1 - t0) * 0.5;
     float opticalDepth = 0.0;
+    [loop]
     for (int i = 0; i < 2; ++i) {
         float t = t0 + (float(i) + 0.5) * dt;
         float3 p = ro + rd * t;
@@ -235,7 +235,6 @@ float restirGiCloudDeckTransmittance(float3 ro, float3 rd, float tMax, bool high
 // weatherCompositeSegment transmittance: fog uses the same density field and tail rule with two
 // samples for short secondary segments and four samples plus a two-sample tail for sky rays; cloud
 // decks add slab optical depth only when the segment crosses them.
-[noinline]
 float3 restirGiWeatherTransmittance(float3 primaryHit, float3 secondaryPos, bool sky) {
     if (!weatherCloudsEnabled(worldPush) && !weatherAnyFogEnabled(worldPush)) {
         return float3(1.0);
@@ -261,6 +260,7 @@ float3 restirGiWeatherTransmittance(float3 primaryHit, float3 secondaryPos, bool
             float falloff = max(worldPush.weatherFog.z, 0.0);
             float densityScale = weatherFogTimeScale(worldPush, skyState(worldPush));
             float opticalDepth = 0.0;
+            [loop]
             for (int i = 0; i < steps; ++i) {
                 float t = start + (float(i) + 0.5) * dt;
                 float3 p = primaryHit + rd * t;
@@ -282,6 +282,7 @@ float3 restirGiWeatherTransmittance(float3 primaryHit, float3 secondaryPos, bool
                 if (tailLen > 0.0) {
                     int tailSamples = 2;
                     float tailDt = tailLen / float(tailSamples);
+                    [loop]
                     for (int j = 0; j < tailSamples; ++j) {
                         float t = fogLimit + (float(j) + 0.5) * tailDt;
                         float3 p = primaryHit + rd * t;
@@ -455,7 +456,15 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
     }
     float radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
     float ndl = max(0.0, dot(n, lightDir));
-    if (hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
+    float backNdl = max(0.0, dot(-n, lightDir));
+    bool evalFrontCelestial = hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0;
+    bool evalBackCelestial = sss > 0.0 && !farLod && hasCelestialLight && backNdl > 0.0
+            && radianceWeight > 0.0;
+    float celestialCloudT = (evalFrontCelestial || evalBackCelestial)
+            ? weatherCelestialTransmittance(evalFrontCelestial ? p : (hitPos - n * SURF_BIAS),
+                    lightDir, worldPush, cloudTransmittanceMap)
+            : 1.0;
+    if (evalFrontCelestial) {
         VisibilityResult shadow = visibility(p, lightDir, 10000.0);
         float3 vis = shadow.transmittance;
         if (medium.water && shadow.waterHitT > 0.0) {
@@ -464,7 +473,7 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
             }
             vis *= exp(-medium.extinction * shadow.waterHitT);
         }
-        vis *= weatherCelestialTransmittance(p, lightDir, worldPush, cloudTransmittanceMap);
+        vis *= celestialCloudT;
         vis *= radianceWeight;
         if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
             float3 brdf = diffAlb * INV_PI;
@@ -521,26 +530,22 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
                 medium.water, medium.extinction);
     }
 
-    if (sss > 0.0 && !farLod) {
-        float backNdl = max(0.0, dot(-n, lightDir));
-        if (hasCelestialLight && backNdl > 0.0) {
-            VisibilityResult shadowBack = visibility(hitPos - n * SURF_BIAS, lightDir, 10000.0);
-            float3 visB = shadowBack.transmittance;
-            if (medium.water && shadowBack.waterHitT > 0.0) {
-                if (waterWaves) {
-                    visB *= waterCaustic(hitPos + lightDir * shadowBack.waterHitT,
-                            lightDir, shadowBack.waterHitT);
-                }
-                visB *= exp(-medium.extinction * shadowBack.waterHitT);
+    if (evalBackCelestial) {
+        VisibilityResult shadowBack = visibility(hitPos - n * SURF_BIAS, lightDir, 10000.0);
+        float3 visB = shadowBack.transmittance;
+        if (medium.water && shadowBack.waterHitT > 0.0) {
+            if (waterWaves) {
+                visB *= waterCaustic(hitPos + lightDir * shadowBack.waterHitT,
+                        lightDir, shadowBack.waterHitT);
             }
-            visB *= weatherCelestialTransmittance(hitPos - n * SURF_BIAS, lightDir,
-                    worldPush, cloudTransmittanceMap);
-            visB *= radianceWeight;
-            if (max(visB.r, max(visB.g, visB.b)) > 0.0) {
-                float cosT = dot(lightDir, rd);
-                L += diffAlb * sss * SSS_STRENGTH * hg(cosT, SSS_G) * backNdl
-                        * celestialLight.illuminance * visB;
-            }
+            visB *= exp(-medium.extinction * shadowBack.waterHitT);
+        }
+        visB *= celestialCloudT;
+        visB *= radianceWeight;
+        if (max(visB.r, max(visB.g, visB.b)) > 0.0) {
+            float cosT = dot(lightDir, rd);
+            L += diffAlb * sss * SSS_STRENGTH * hg(cosT, SSS_G) * backNdl
+                    * celestialLight.illuminance * visB;
         }
     }
     return L;
@@ -709,6 +714,7 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
     bool hasWinner = false;
     float coneSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
     float coneWidth = max(rayConeWidth, RAY_CONE_MIN_WIDTH);
+    [loop]
     for (uint c = 0u; c < candidateCount; ++c) {
         float3 dir = cosineDir(primaryNormal, seed);
         float3 origin = primaryHit + primaryNormal * SURF_BIAS;
@@ -768,6 +774,7 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
             }
         }
         uint spatialSamples = settings.spatialSamples;
+        [loop]
         for (uint i = 0u; i < spatialSamples; ++i) {
             int2 offset = restirSpatialOffset(i, settings.spatialRadius);
             int2 neighborPix = int2(prevGiCoord) + offset;

@@ -55,6 +55,7 @@ public float2 ambientRippleGradientAt(float2 worldXZ, float sampleTime, float fo
     }
     float rewind = max(header.z - sampleTime, 0.0);
     float2 gradient = float2(0.0, 0.0);
+    [loop]
     for (uint i = 0u; i < count; ++i) {
         AmbientRipple ripple = fx.ripples[i];
         float age = ripple.centerAge.z - rewind;
@@ -84,13 +85,17 @@ public float2 ambientRippleGradientAt(float2 worldXZ, float sampleTime, float fo
 }
 
 /** Extinction density (per block) of all active waterfall mist volumes at a rebased point. */
-public float ambientMistSigma(float3 p, WorldPush push) {
-    if (!ambientMistActive(push)) {
+public float ambientMistSigmaAt(float3 p, uint worldFlags, uint64_t ambientEffectsAddr) {
+    if ((worldFlags & WORLD_FLAG_AMBIENT_EFFECTS) == 0u || ambientEffectsAddr == 0) {
         return 0.0;
     }
-    ConstPtr<AmbientEffects> fx = ConstPtr<AmbientEffects>(push.ambientEffectsAddr);
+    ConstPtr<AmbientEffects> fx = ConstPtr<AmbientEffects>(ambientEffectsAddr);
+    if (!(fx.header.y > 0.5)) {
+        return 0.0;
+    }
     uint count = min(uint(max(fx.header.y, 0.0)), AMBIENT_MAX_MIST);
     float sigma = 0.0;
+    [loop]
     for (uint i = 0u; i < count; ++i) {
         AmbientMist m = fx.mist[i];
         float radius = m.centerRadius.w;
@@ -110,4 +115,8 @@ public float ambientMistSigma(float3 p, WorldPush push) {
         sigma += max(m.params.x, 0.0) * radial * radial * vertical;
     }
     return min(sigma, 6.0);
+}
+
+public float ambientMistSigma(float3 p, WorldPush push) {
+    return ambientMistSigmaAt(p, push.flags, push.ambientEffectsAddr);
 }

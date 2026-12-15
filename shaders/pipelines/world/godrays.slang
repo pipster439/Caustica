@@ -55,6 +55,7 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
             + float(worldPush.frameIndex & 1023u) * 0.618);
     float transmittance = 1.0;
     float3 result = float3(0.0);
+    [loop]
     for (int i = 0; i < samples; i++) {
         float frac = (float(i) + frameJitter) / float(samples);
         float t = start + span * frac;

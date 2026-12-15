@@ -172,6 +172,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
 
     // The camera interface consumed bounce 0; the remaining configured bounce budget is the natural
     // cap for deterministic guide crossings too.
+    [loop]
     for (uint crossing = 0u; crossing < worldPush.maxBounces; ++crossing) {
         traceGuide(CULL_PRIMARY, ro, RAY_TMIN, direction, 10000.0,
                 rayConeWidth, rayConeSpread, medium.current.water);

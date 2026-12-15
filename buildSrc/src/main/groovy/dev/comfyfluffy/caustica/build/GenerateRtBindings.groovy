@@ -32,8 +32,7 @@ abstract class GenerateRtBindings extends DefaultTask {
                     G_NORMAL: "gNormal", G_ALBEDO: "gAlbedo", G_DEPTH: "gDepth", G_MOTION: "gMotion",
                     G_SPEC_ALBEDO: "gSpecAlbedo", G_SPEC_MOTION: "gSpecMotion",
                     CELESTIALS: "celestialsAtlas", SKY_VIEW: "skyViewLut", TRANSMITTANCE: "transmittanceLut",
-                    FOG_HALF_RES: "fogHalfRes", FOG_HALF_RES_DEPTH: "fogHalfResDepth",
-                    FOG_HALF_RES_NORMAL: "fogHalfResNormal",
+                    CAMERA_MEDIA: "cameraMedia",
                     CLOUD_TRANSMITTANCE: "cloudTransmittanceMap",
                     ENTITY_ALBEDO: "entityAlbedoTex", MATERIAL_SURFACE0: "materialSurface0Tex",
                     MATERIAL_NORMAL_AO: "materialNormalAoTex", MATERIAL_SURFACE1: "materialSurface1Tex"]],
@@ -63,6 +62,12 @@ abstract class GenerateRtBindings extends DefaultTask {
                     DEPTH: "gDepth", BLOCK_ALBEDO: "blockAlbedoAtlas", SKY_VIEW: "skyViewLut",
                     TRANSMITTANCE: "transmittanceLut", CLOUD_TRANSMITTANCE: "cloudTransmittanceMap",
                     NORMAL: "fogHalfResNormal", G_NORMAL: "gNormal"]],
+            [prefix: "CAMERA_MEDIA", source: "pipelines/camera_media/main.comp.slang", resources: [
+                    TLAS: "topLevelAS", CAMERA_MEDIA: "cameraMedia", FOG_HALF_RES: "fogHalfRes",
+                    FOG_HALF_RES_DEPTH: "fogHalfResDepth", FOG_HALF_RES_NORMAL: "fogHalfResNormal",
+                    DEPTH: "gDepth", G_NORMAL: "gNormal", BLOCK_ALBEDO: "blockAlbedoAtlas",
+                    SKY_VIEW: "skyViewLut", TRANSMITTANCE: "transmittanceLut",
+                    CLOUD_TRANSMITTANCE: "cloudTransmittanceMap"]],
             [prefix: "CLOUD_MAP", source: "pipelines/cloud_map/main.comp.slang", resources: [
                     OUTPUT: "cloudMapOut", TRANSMITTANCE: "transmittanceLut"]],
             [prefix: "OVERLAY_IMAGE", source: "pipelines/overlay_composite/glow.frag.slang", resources: [VALUE: "sourceImage"]],
@@ -74,15 +79,15 @@ abstract class GenerateRtBindings extends DefaultTask {
     Map reflect(File source, File scratchDir) {
         def stem = source.name.replaceAll(/\W+/, "-")
         def reflectionFile = new File(scratchDir, "${stem}.json")
-        def spvFile = new File(scratchDir, "${stem}.spv")
         def includeDirs = shaderRoot.get().asFileTree.matching { include "**/*.slang" }.files
                 .collect { it.parentFile }.unique().sort { it.absolutePath }
         def includes = [source.parentFile] + includeDirs.findAll { it != source.parentFile }
         execOps.exec {
+            // Skip SPIR-V codegen when only descriptor layout reflection is required.
             commandLine([slangc.get(), source.absolutePath] + includes.collectMany { ["-I", it.absolutePath] } + [
                     "-target", "spirv", "-profile", "spirv_1_5", "-matrix-layout-column-major",
                     "-warnings-as-errors", "all", "-warnings-disable", "41012",
-                    "-reflection-json", reflectionFile.absolutePath, "-o", spvFile.absolutePath])
+                    "-no-codegen", "-reflection-json", reflectionFile.absolutePath])
         }
         new JsonSlurper().parse(reflectionFile) as Map
     }
@@ -133,8 +138,7 @@ abstract class GenerateRtBindings extends DefaultTask {
                 ordinary.each { suffix, location -> constants["WORLD_${suffix}"] = location.index }
                 def guides = ordinary.findAll { suffix, ignored -> (suffix as String).startsWith("G_") }
                 def storageImages = guides + ordinary.findAll { suffix, ignored ->
-                    suffix == "OUTPUT" || suffix == "FOG_HALF_RES"
-                            || suffix == "FOG_HALF_RES_DEPTH" || suffix == "FOG_HALF_RES_NORMAL"
+                    suffix == "OUTPUT" || suffix == "CAMERA_MEDIA"
                 }
                 def samplers = ordinary.findAll { suffix, ignored -> suffix != "TLAS" && !storageImages.containsKey(suffix) }
                 constants.WORLD_GUIDE_COUNT = guides.size()

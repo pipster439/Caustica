@@ -359,6 +359,7 @@ public ScatteringResult integrateScatteredLuminance(
 
     float3 throughput = float3(1.0);
     float dt = tMax / float(steps);
+    [loop]
     for (int i = 0; i < steps; i++) {
         float t = (float(i) + 0.5) * dt;
         float3 p = originKm + dir * t;

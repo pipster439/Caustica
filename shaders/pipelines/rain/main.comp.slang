@@ -146,6 +146,7 @@ float3 rainStaticLightAt(float3 rebasedPosition, float3 viewDir, WorldPush push,
     ConstPtr<LightAlias> localAliases = ConstPtr<LightAlias>(pc.lightLocalAliasAddr);
     float3 sectionCoord = float3(coord);
     int sampleCount = max(samples, 1);
+    [loop]
     for (int sample = 0; sample < sampleCount; ++sample) {
         float2 seed = float2(randomSeed, float(sample));
         uint column = min(uint(rainRandom(seed, 3.0) * float(cell.spanCount)),
@@ -209,6 +210,7 @@ float3 rainDynamicLightAt(float3 rebasedPosition, float3 viewDir, WorldPush push
         return result;
     }
     count = min(count, 8u);
+    [loop]
     for (uint index = 0u; index < count; ++index) {
         DynamicLight light = ConstPtr<DynamicLight>(pc.dynamicLightAddr)[index];
         if ((light.flags & DYNAMIC_LIGHT_ACTIVE) == 0u || !(light.radius > 0.0)) {
@@ -390,6 +392,7 @@ float rainCelestialVisibility(float3 rebasedPosition, float3 lightDir, RainState
     float stepDistance = marchDistance / float(steps);
     float3 samplePoint = rebasedPosition;
     float visibility = 1.0;
+    [loop]
     for (int sample = 0; sample < steps; ++sample) {
         samplePoint += lightDir * stepDistance;
         float topY;
@@ -412,6 +415,7 @@ bool rainStreakColumnOpen(float3 head, float3 tail, RainState weather, WorldPush
     if (!rainColumnOpen(head, weather, push) || !rainColumnOpen(tail, weather, push)) {
         return false;
     }
+    [loop]
     for (int sample = 1; sample <= RAIN_STREAK_INTERIOR_SAMPLES; ++sample) {
         float t = float(sample) / float(RAIN_STREAK_INTERIOR_SAMPLES + 1);
         float3 point = head + (tail - head) * t;
@@ -434,6 +438,7 @@ bool rainSurfaceOpen(float3 rebasedPosition, RainState weather, WorldPush push) 
     return rebasedPosition.y + weather.occlusion.y >= topY - 0.9;
 }
 
+[noinline]
 float rainSplashAt(RainState weather, float3 rebasedPosition, float3 surfaceNormal,
                    float time, float intensity, float wetness, float viewDistance) {
     int rippleQuality = rainRippleQuality(weather);
@@ -450,12 +455,15 @@ float rainSplashAt(RainState weather, float3 rebasedPosition, float3 surfaceNorm
     float2 baseCell = floor(worldXz / cellSize);
     int ringCount = rippleQuality <= 0 ? 2 : (rippleQuality == 1 ? 3 : 4);
     float rings = 0.0;
+    [loop]
     for (int y = -1; y <= 1; ++y) {
+        [loop]
         for (int x = -1; x <= 1; ++x) {
             float2 cell = baseCell + float2(float(x), float(y));
             RainRippleDrop drop = rainRippleSampleDrop(weather, cell, time);
             float2 delta = worldXz - drop.center;
             float distance = length(delta);
+            [loop]
             for (int ring = 0; ring < ringCount; ++ring) {
                 float ringT = float(ring);
                 float ringAge = drop.age - 0.12 * ringT;
@@ -620,6 +628,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
         float3 streakRadiance = float3(0.0);
         float streakCoverage = 0.0;
 
+        [loop]
         for (int band = 0; band < streakBands; ++band) {
             float bandT = (float(band) + 0.5) / float(streakBands);
             float bandDistance = max(streakDistance * lerp(0.16, 0.92, bandT), 1.5);
@@ -707,7 +716,9 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float2 cellSize = baseCellSize * (1.0 + 0.09 * float(band));
             float2 gridOrigin = worldScroll + bandGridOffset;
 
+            [loop]
             for (int offsetY = -1; offsetY <= 1; ++offsetY) {
+                [loop]
                 for (int offsetX = -1; offsetX <= 1; ++offsetX) {
                     float2 cell = floor((pixelCenter + gridOrigin) / cellSize)
                             + float2(float(offsetX), float(offsetY));
@@ -761,6 +772,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
         float3 snowRadiance = float3(0.0);
         float snowCoverage = 0.0;
 
+        [loop]
         for (int band = 0; band < snowBands; ++band) {
             float bandT = (float(band) + 0.35) / float(snowBands);
             float bandDistance = maxDistance * lerp(0.06, 0.86, bandT * bandT);
@@ -803,7 +815,9 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float2 worldScroll = (bandPoint.xz + push.camOffset.xz + weather.occlusion.xz) * 32.0;
             float depthFactor = saturate(bandDistance / maxDistance);
 
+            [loop]
             for (int offsetY = -1; offsetY <= 1; ++offsetY) {
+                [loop]
                 for (int offsetX = -1; offsetX <= 1; ++offsetX) {
                     float2 cell = floor((pixelCenter + worldScroll) / cellSize)
                             + float2(float(offsetX), float(offsetY));

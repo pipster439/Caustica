@@ -75,8 +75,10 @@ import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
 import dev.comfyfluffy.caustica.rt.pipeline.RtHdrCompositePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRainPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRisPoolPipeline;
+import dev.comfyfluffy.caustica.rt.pipeline.RtCameraMediaPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtFogHalfResPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtCloudMapPipeline;
+import dev.comfyfluffy.caustica.rt.pipeline.RtPipelineCache;
 import dev.comfyfluffy.caustica.rt.pipeline.RtSdrPresentPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
@@ -88,8 +90,16 @@ import dev.comfyfluffy.caustica.rt.weather.WeatherSystem;
 
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * On-screen composite. Each frame, ray-trace into a render-res storage image (+ guide buffers), use
@@ -153,6 +163,8 @@ public final class RtComposite {
     private static final int WATER_ANCHOR_MASK = 4095;
     /** WorldPush.flags bit enabling dynamic point-light NEE on far-LOD terrain instances. */
     public static final int WORLD_FLAG_LOD_DYNAMIC_LIGHTS = 1 << 28;
+    /** WorldPush.flags bit indicating camera-segment participating media was precomputed in compute. */
+    public static final int WORLD_FLAG_CAMERA_MEDIA = 1 << 30;
     private static final float SKY_ANGLE_JUMP_RAD = 0.25f;
     private static final float SKY_TILT_JUMP_RAD = 1.0e-4f;
     // The versioned look package owns every photometric anchor and the sky geometry. Its sun illuminance is the
@@ -183,6 +195,12 @@ public final class RtComposite {
     }
 
     private RtPipeline worldPipeline;
+    private ExecutorService pipelineCompilerExecutor;
+    private CompletableFuture<AsyncPipelineBundle> worldPipelineFuture;
+    private long worldPipelineGeneration;
+    private volatile boolean compilingWorldPipeline;
+    private volatile boolean firstLaunchPipelineCompile;
+    private volatile long pipelineCompileStartNanos;
     // Set at the HEAD of Minecraft.reloadResourcePacks() (mixin): a resource reload recreates the block
     // atlas + entity textures. We tear down the world pipeline there (drops all descriptor references) and
     // rebuild it once the NEW atlas is in place — detected by the atlas view handle changing away from
@@ -254,6 +272,33 @@ public final class RtComposite {
             this.buffer = buffer;
         }
     }
+
+    private record AsyncPipelineBundle(
+            long generation,
+            int bindlessCapacity,
+            RtPipeline worldPipeline,
+            RtCameraMediaPipeline cameraMediaPipeline,
+            RtFogHalfResPipeline fogHalfResPipeline,
+            RtCloudMapPipeline cloudMapPipeline,
+            RtRainPipeline rainPipeline) {
+        void destroyAll() {
+            if (worldPipeline != null) {
+                worldPipeline.destroy();
+            }
+            if (cameraMediaPipeline != null) {
+                cameraMediaPipeline.destroy();
+            }
+            if (fogHalfResPipeline != null) {
+                fogHalfResPipeline.destroy();
+            }
+            if (cloudMapPipeline != null) {
+                cloudMapPipeline.destroy();
+            }
+            if (rainPipeline != null) {
+                rainPipeline.destroy();
+            }
+        }
+    }
     // Menu/non-RT present: converts the SDR main target (sRGB) to PQ-encoded at paper white so menus,
     // the title panorama and the loading screen present correctly to the PQ swapchain instead of being
     // raw-copied (misdisplayed). Lazily created; the image is sized to the swapchain.
@@ -309,9 +354,8 @@ public final class RtComposite {
     private RtRainPipeline rainPipeline;
     private RtRisPoolPipeline risPoolPipeline;
     private RtFogHalfResPipeline fogHalfResPipeline;
-    private long boundFogHalfResColorView;
-    private long boundFogHalfResDepthView;
-    private long boundFogHalfResNormalView;
+    private RtCameraMediaPipeline cameraMediaPipeline;
+    private long boundCameraMediaView;
     private RtCloudMapPipeline cloudMapPipeline;
     private long boundCloudMapView;
     private long boundCloudMapSampler;
@@ -407,6 +451,26 @@ public final class RtComposite {
 
     public boolean hasFailed() {
         return this.failed;
+    }
+
+    /** True once the world RT pipeline and its material bindings are ready to trace frames. */
+    public boolean isWorldPipelineReady() {
+        return worldPipeline != null && materialBindingsReady && !failed;
+    }
+
+    /** True while RT pipelines are compiling on the background compiler thread. */
+    public boolean isWorldPipelineCompiling() {
+        return compilingWorldPipeline;
+    }
+
+    /** Status banner text displayed while RT pipelines compile asynchronously. */
+    public String worldPipelineCompileStatusText() {
+        long startNs = pipelineCompileStartNanos;
+        double elapsedSec = startNs > 0L ? Math.max(0.0, (System.nanoTime() - startNs) / 1.0e9) : 0.0;
+        if (firstLaunchPipelineCompile) {
+            return String.format(Locale.ROOT, "Compiling RT pipelines (first launch)... %.1fs", elapsedSec);
+        }
+        return String.format(Locale.ROOT, "Compiling RT pipelines... %.1fs", elapsedSec);
     }
 
     /** Dynamic point-light block level ({@code 0..15}) at a world-space position. */
@@ -728,6 +792,26 @@ public final class RtComposite {
             return false;
         }
         try {
+            // A resource reload re-stitches the block atlas. We've already torn down the world pipeline
+            // (onResourceReloadStart) so nothing references the old atlas, but MC's deferred free keeps the
+            // old view handle live for a few frames, then swaps in the new atlas (whose GPU upload may lag,
+            // leaving the handle 0 transiently). Skip RT — vanilla renders — until the handle becomes a
+            // fresh, non-zero value different from what we last bound; only then rebuild against it.
+            if (reloadRebindRequested) {
+                long atlas = blockAlbedoAtlasView();
+                if (atlas == 0L || atlas == boundBlockAlbedoAtlasHandle) {
+                    return false;
+                }
+            }
+            refreshPipelineShapeIfNeeded(ctx);
+            RtPipeline active = ensureWorld(ctx);
+            if (active == null) {
+                return false;
+            }
+            if (materialEpochTraceGate) {
+                materialEpochTraceGate = false;
+                return false;
+            }
             if (displayPipeline == null) {
                 displayPipeline = RtDisplayPipeline.create(ctx);
             }
@@ -743,6 +827,9 @@ public final class RtComposite {
             if (fogHalfResPipeline == null) {
                 fogHalfResPipeline = RtFogHalfResPipeline.create(ctx);
             }
+            if (cameraMediaPipeline == null) {
+                cameraMediaPipeline = RtCameraMediaPipeline.create(ctx);
+            }
             if (cloudMapPipeline == null) {
                 cloudMapPipeline = RtCloudMapPipeline.create(ctx);
             }
@@ -750,9 +837,6 @@ public final class RtComposite {
                 depthCopyPipeline = RtDepthCopyPipeline.create(ctx);
             }
             if (skyLut == null) {
-                // Normally already created by ensureWorld before the pipeline exists at all; this only
-                // fires if render() somehow runs before the tick-driven ensureResourcesReady has, which
-                // ensureWorld's own binding order otherwise guarantees never happens.
                 skyLut = RtSkyLut.create(ctx);
             }
             if (debugPresentPipeline == null) {
@@ -786,17 +870,6 @@ public final class RtComposite {
             if (lookLut == null) {
                 lookLut = RtToneLut.loadResource(ctx, LOOK.lmtResource());
             }
-            // A resource reload re-stitches the block atlas. We've already torn down the world pipeline
-            // (onResourceReloadStart) so nothing references the old atlas, but MC's deferred free keeps the
-            // old view handle live for a few frames, then swaps in the new atlas (whose GPU upload may lag,
-            // leaving the handle 0 transiently). Skip RT — vanilla renders — until the handle becomes a
-            // fresh, non-zero value different from what we last bound; only then rebuild against it.
-            if (reloadRebindRequested) {
-                long atlas = blockAlbedoAtlasView();
-                if (atlas == 0L || atlas == boundBlockAlbedoAtlasHandle) {
-                    return false;
-                }
-            }
             ensureOutput(ctx, width, height);
             reservoirs.ensure(ctx, renderW, renderH, restirRequested());
             giReservoirs.ensure(ctx, renderW, renderH, restirGiRequested(),
@@ -815,21 +888,25 @@ public final class RtComposite {
                     skyLut != null ? skyLut.transmittanceView() : 0L,
                     skyLut != null ? skyLut.sampler() : 0L,
                     cloudMapView(), cloudMapSampler());
+            cameraMediaPipeline.ensureResources(ctx, renderW, renderH);
+            cameraMediaPipeline.setImages(
+                    fogHalfResPipeline.colorImage().view,
+                    fogHalfResPipeline.depthImage().view,
+                    fogHalfResPipeline.normalImage().view,
+                    gDepth.view, gNormal.view, blockAlbedoAtlasView(), atlasSampler(ctx),
+                    skyLut != null ? skyLut.skyViewView() : 0L,
+                    skyLut != null ? skyLut.transmittanceView() : 0L,
+                    skyLut != null ? skyLut.sampler() : 0L,
+                    cloudMapView(), cloudMapSampler());
+            bindCameraMediaToWorld(ctx);
             rainPipeline.ensureResources(ctx, width, height);
             // Both calls above invalidate the rain bindings when they replace a sampled image;
             // otherwise setImages is a no-op and leaves the descriptor set untouched.
             rainPipeline.setImages(rrOutput.view, gDepth.view, gNormal.view, rainPipeline.sampler(),
                     skyLut != null ? skyLut.skyViewView() : 0L,
                     skyLut != null ? skyLut.transmittanceView() : 0L);
-            // ensureOutput's rebuild path (only taken on resize/RR-setting change) already rebinds
-            // displayPipeline's descriptor set; this covers the case ensureOutput early-returned but
-            // hdrToneLut/lookLut may have been hot-swapped just above; setImages is a no-op if the bound
-            // views already match, so this is cheap on every other frame.
-            RtToneLut boundLookLut = lookLut;
-            displayPipeline.setImages(displayImage.view, rrOutput.view, exposure.image().view, hdrDisplayImage.view,
-                    sdrToneLut.view(), sdrToneLut.sampler(), hdrToneLut.view(), hdrToneLut.sampler(),
-                    boundLookLut.view(), boundLookLut.sampler(), bloomLevels[0].view, bloomPipeline.sampler());
-            bloomPipeline.setImages(rrOutput.view, exposure.image().view, bloomLevels);
+            // displayPipeline and bloomPipeline bind their final displayScene (rrOutput or rain output)
+            // inside recordFrame() once precipitation compositing is resolved for this frame.
             debugPresentPipeline.setImages(displayImage.view, gNormal.view, gAlbedo.view, gDepth.view,
                     gMotion.view, gSpecAlbedo.view, gSpecMotion.view, rrOutput.view, exposure.image().view,
                     exposure.stateBuffer());
@@ -837,12 +914,6 @@ public final class RtComposite {
             // manual -> auto at runtime (video settings), the auto-mode histogram/state/pipeline must be
             // allocated before recordFrame's exposure.record() below needs them, or it throws.
             exposure.ensureResources(ctx);
-            refreshPipelineShapeIfNeeded(ctx);
-            RtPipeline active = ensureWorld(ctx);
-            if (materialEpochTraceGate) {
-                materialEpochTraceGate = false;
-                return false;
-            }
             refreshMaterialBindingsIfNeeded(ctx);
             updateMotion();
             recordFrame(ctx, active, nativeColor);
@@ -883,25 +954,83 @@ public final class RtComposite {
         }
     }
 
+    private ExecutorService ensurePipelineCompilerExecutor() {
+        if (pipelineCompilerExecutor == null || pipelineCompilerExecutor.isShutdown()) {
+            pipelineCompilerExecutor = Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "Caustica-RT-Pipeline-Compiler");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+        return pipelineCompilerExecutor;
+    }
+
     private RtPipeline ensureWorld(RtContext ctx) {
-        if (worldPipeline == null) {
-            // Must exist before bindWorldTextures below writes the sky-LUT descriptors. This is the
-            // earliest possible bind: ensureResourcesReady drives this from the client tick, ahead of the
-            // render()/composite path. bindWorldTextures only ever runs again on a
-            // resource reload, so a skyLut that is still null on this first call stays permanently unbound
-            // and every miss/raygen sky sample reads the pre-vkUpdateDescriptorSets undefined descriptor
-            // (VUID-vkCmdTraceRaysKHR-None-08114).
-            if (skyLut == null) {
-                skyLut = RtSkyLut.create(ctx);
+        if (worldPipeline != null) {
+            return worldPipeline;
+        }
+        // Sky LUTs must exist before bindWorldTextures writes the sky-LUT descriptors.
+        if (skyLut == null) {
+            skyLut = RtSkyLut.create(ctx);
+        }
+        if (worldPipelineFuture != null) {
+            if (!worldPipelineFuture.isDone()) {
+                return null;
             }
-            bindlessTextureCapacity = RtEntityTextures.maxTextures();
-            worldPipeline = RtPipeline.create(ctx, new String[]{
-                            RtDeviceBringup.worldPrimaryRaygenShader(),
-                            RtDeviceBringup.worldRaygenShader()},
-                    new String[]{"sky.rmiss.spv", "guide.rmiss.spv"},
-                    "closest_hit.rchit.spv", "any_hit.rahit.spv",
-                    WorldPushConstantsData.BYTE_SIZE, bindlessTextureCapacity);
-            // Per-frame world data lives in this BDA ring; the pipeline pushes its address and hot fields.
+            CompletableFuture<AsyncPipelineBundle> completed = worldPipelineFuture;
+            worldPipelineFuture = null;
+            compilingWorldPipeline = false;
+            AsyncPipelineBundle bundle;
+            try {
+                bundle = completed.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                failed = true;
+                CausticaMod.LOGGER.error("Async RT pipeline creation interrupted; reverting to vanilla path", e);
+                return null;
+            } catch (ExecutionException e) {
+                failed = true;
+                CausticaMod.LOGGER.error("Async RT pipeline creation failed; reverting to vanilla path",
+                        e.getCause() != null ? e.getCause() : e);
+                return null;
+            }
+            // Device-lifetime compute pipelines are independent of world resource reloads.
+            if (bundle.cameraMediaPipeline() != null) {
+                if (cameraMediaPipeline == null) {
+                    cameraMediaPipeline = bundle.cameraMediaPipeline();
+                } else {
+                    bundle.cameraMediaPipeline().destroy();
+                }
+            }
+            if (bundle.fogHalfResPipeline() != null) {
+                if (fogHalfResPipeline == null) {
+                    fogHalfResPipeline = bundle.fogHalfResPipeline();
+                } else {
+                    bundle.fogHalfResPipeline().destroy();
+                }
+            }
+            if (bundle.cloudMapPipeline() != null) {
+                if (cloudMapPipeline == null) {
+                    cloudMapPipeline = bundle.cloudMapPipeline();
+                } else {
+                    bundle.cloudMapPipeline().destroy();
+                }
+            }
+            if (bundle.rainPipeline() != null) {
+                if (rainPipeline == null) {
+                    rainPipeline = bundle.rainPipeline();
+                } else {
+                    bundle.rainPipeline().destroy();
+                }
+            }
+            if (bundle.generation() != worldPipelineGeneration) {
+                if (bundle.worldPipeline() != null) {
+                    bundle.worldPipeline().destroy();
+                }
+                return startAsyncWorldBuild(ctx);
+            }
+            worldPipeline = bundle.worldPipeline();
+            bindlessTextureCapacity = bundle.bindlessCapacity();
             if (pushRing == null) {
                 pushRing = new PushSlot[PUSH_RING];
                 for (int i = 0; i < PUSH_RING; i++) {
@@ -915,10 +1044,74 @@ public final class RtComposite {
             }
             bindWorldTextures(ctx);
             reloadRebindRequested = false;
+            return worldPipeline;
         }
-        // The TLAS is rebuilt and bound per frame in recordFrame since dynamic entity content animates
-        // the instance set every frame.
-        return worldPipeline;
+        return startAsyncWorldBuild(ctx);
+    }
+
+    private RtPipeline startAsyncWorldBuild(RtContext ctx) {
+        long generation = worldPipelineGeneration;
+        int desiredBindlessCapacity = RtEntityTextures.maxTextures();
+        String primaryShader = RtDeviceBringup.worldPrimaryRaygenShader();
+        String indirectShader = RtDeviceBringup.worldRaygenShader();
+        boolean needCameraMedia = cameraMediaPipeline == null;
+        boolean needFogHalfRes = fogHalfResPipeline == null;
+        boolean needCloudMap = cloudMapPipeline == null;
+        boolean needRain = rainPipeline == null;
+        boolean firstLaunch = !Files.isRegularFile(
+                RtPipelineCache.defaultCacheDirectory().resolve("world-rt-pipeline.vkcache"));
+        firstLaunchPipelineCompile = firstLaunch;
+        pipelineCompileStartNanos = System.nanoTime();
+        compilingWorldPipeline = true;
+        CausticaMod.LOGGER.info(
+                "Starting async RT pipeline creation (generation={}, bindless={}, firstLaunch={}, raygens={}+{})",
+                generation, desiredBindlessCapacity, firstLaunch, primaryShader, indirectShader);
+        worldPipelineFuture = CompletableFuture.supplyAsync(() -> {
+            RtPipeline createdWorld = null;
+            RtCameraMediaPipeline createdCameraMedia = null;
+            RtFogHalfResPipeline createdFogHalfRes = null;
+            RtCloudMapPipeline createdCloudMap = null;
+            RtRainPipeline createdRain = null;
+            try {
+                if (needCloudMap) {
+                    createdCloudMap = RtCloudMapPipeline.create(ctx);
+                }
+                if (needFogHalfRes) {
+                    createdFogHalfRes = RtFogHalfResPipeline.create(ctx);
+                }
+                if (needCameraMedia) {
+                    createdCameraMedia = RtCameraMediaPipeline.create(ctx);
+                }
+                if (needRain) {
+                    createdRain = RtRainPipeline.create(ctx);
+                }
+                createdWorld = RtPipeline.create(ctx,
+                        new String[]{primaryShader, indirectShader},
+                        new String[]{"sky.rmiss.spv", "guide.rmiss.spv"},
+                        "closest_hit.rchit.spv", "any_hit.rahit.spv",
+                        WorldPushConstantsData.BYTE_SIZE, desiredBindlessCapacity);
+                return new AsyncPipelineBundle(generation, desiredBindlessCapacity,
+                        createdWorld, createdCameraMedia, createdFogHalfRes, createdCloudMap, createdRain);
+            } catch (Throwable t) {
+                if (createdWorld != null) {
+                    createdWorld.destroy();
+                }
+                if (createdCameraMedia != null) {
+                    createdCameraMedia.destroy();
+                }
+                if (createdFogHalfRes != null) {
+                    createdFogHalfRes.destroy();
+                }
+                if (createdCloudMap != null) {
+                    createdCloudMap.destroy();
+                }
+                if (createdRain != null) {
+                    createdRain.destroy();
+                }
+                throw t;
+            }
+        }, ensurePipelineCompilerExecutor());
+        return null;
     }
 
     private void refreshPipelineShapeIfNeeded(RtContext ctx) {
@@ -930,10 +1123,14 @@ public final class RtComposite {
             return;
         }
         ctx.waitIdle();
+        worldPipelineGeneration++;
         worldPipeline.destroy();
         worldPipeline = null;
         bindlessTextureCapacity = 0;
         materialBindingsReady = false;
+        boundCameraMediaView = 0L;
+        boundCloudMapView = 0L;
+        boundCloudMapSampler = 0L;
     }
 
     /**
@@ -972,7 +1169,7 @@ public final class RtComposite {
                         skyLut.sampler());
             }
         }
-        bindFogHalfResToWorld(ctx);
+        bindCameraMediaToWorld(ctx);
         bindCloudMapToWorld(ctx);
         // Atlas UVs and material IDs are one resource epoch. Drop old terrain as a unit rather than
         // incrementally displaying old UVs/IDs against the new atlas/table.
@@ -1015,6 +1212,7 @@ public final class RtComposite {
     public void onResourceReloadStart() {
         reloadRebindRequested = true;
         materialBindingsReady = false;
+        worldPipelineGeneration++;
         invalidateSkyAngleHistory();
         reservoirs.resetHistory();
         giReservoirs.resetHistory();
@@ -1027,13 +1225,14 @@ public final class RtComposite {
                 worldPipeline = null;
                 bindlessTextureCapacity = 0;
             }
-            boundFogHalfResColorView = 0L;
-            boundFogHalfResDepthView = 0L;
-            boundFogHalfResNormalView = 0L;
+            boundCameraMediaView = 0L;
             boundCloudMapView = 0L;
             boundCloudMapSampler = 0L;
             if (fogHalfResPipeline != null) {
                 fogHalfResPipeline.invalidateImageBindings();
+            }
+            if (cameraMediaPipeline != null) {
+                cameraMediaPipeline.invalidateImageBindings();
             }
             if (cloudMapPipeline != null) {
                 cloudMapPipeline.invalidateImageBindings();
@@ -1055,26 +1254,21 @@ public final class RtComposite {
         worldPipeline.setExtraStorageImage(5, gSpecMotion.view);
     }
 
-    /** Bind the half-resolution fog/god-ray media, depth, and normal images into the world pipeline. */
-    private void bindFogHalfResToWorld(RtContext ctx) {
-        if (worldPipeline == null || fogHalfResPipeline == null || ctx == null) {
+    /** Bind the render-resolution camera participating media image into the world pipeline. */
+    private void bindCameraMediaToWorld(RtContext ctx) {
+        if (worldPipeline == null || cameraMediaPipeline == null || ctx == null) {
             return;
         }
-        RtImage color = fogHalfResPipeline.colorImage();
-        RtImage depth = fogHalfResPipeline.depthImage();
-        RtImage normal = fogHalfResPipeline.normalImage();
-        if (color == null || depth == null || normal == null) {
+        RtImage media = cameraMediaPipeline.image();
+        if (media == null) {
             return;
         }
-        if (boundFogHalfResColorView == color.view && boundFogHalfResDepthView == depth.view
-                && boundFogHalfResNormalView == normal.view) {
+        if (boundCameraMediaView == media.view) {
             return;
         }
         ctx.waitIdle();
-        worldPipeline.setFogHalfResImages(color.view, depth.view, normal.view);
-        boundFogHalfResColorView = color.view;
-        boundFogHalfResDepthView = depth.view;
-        boundFogHalfResNormalView = normal.view;
+        worldPipeline.setCameraMediaImage(media.view);
+        boundCameraMediaView = media.view;
     }
 
     private long cloudMapView() {
@@ -1225,7 +1419,13 @@ public final class RtComposite {
             risPoolPipeline.setDepthImage(gDepth.view);
         }
         if (fogHalfResPipeline != null) {
+            fogHalfResPipeline.invalidateImageBindings();
             fogHalfResPipeline.ensureResources(ctx, renderW, renderH);
+        }
+        if (cameraMediaPipeline != null) {
+            cameraMediaPipeline.invalidateImageBindings();
+            cameraMediaPipeline.ensureResources(ctx, renderW, renderH);
+            boundCameraMediaView = 0L;
         }
         exposure.ensureResources(ctx);
 
@@ -1237,7 +1437,7 @@ public final class RtComposite {
         if (worldPipeline != null) {
             worldPipeline.setStorageImage(output.view);
             bindGuideImages();
-            bindFogHalfResToWorld(ctx);
+            bindCameraMediaToWorld(ctx);
             bindCloudMapToWorld(ctx);
         }
         RtToneLut boundLookLut = lookLut;
@@ -1627,6 +1827,13 @@ public final class RtComposite {
             if (CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.value()) {
                 flags |= 1 << 27;
             }
+            boolean cameraMediaActive = (flags & 0b01) == 0
+                    && (lowCloudsActive || highCloudsActive
+                        || preHalfResFogDensity > 0f || preHalfResCaveDust > 0f || ambientEffects.hasMist())
+                    && cameraMediaPipeline != null && cameraMediaPipeline.ready();
+            if (cameraMediaActive) {
+                flags |= WORLD_FLAG_CAMERA_MEDIA;
+            }
             float cloudMapPack = cloudMapActive
                     ? 1f + CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.value() : 0f;
             float effectiveFogDensity = SkyEnvironment.effectiveFogDensity(skyMode, weather.fogDensity());
@@ -1841,6 +2048,13 @@ public final class RtComposite {
                     int halfW = Math.max(1, (renderW + 1) / 2);
                     int halfH = Math.max(1, (renderH + 1) / 2);
                     fogHalfResPipeline.dispatch(cmd, pushConstants, halfW, halfH);
+                }
+            }
+            if (cameraMediaActive) {
+                try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "camera media");
+                     RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.cameraMedia")) {
+                    cameraMediaPipeline.setTlas(frameTlas.accel.handle, graphicsUse, graphicsUseWaiter);
+                    cameraMediaPipeline.dispatch(cmd, pushConstants, renderW, renderH);
                 }
             }
             if (risPoolOn) {
@@ -2172,6 +2386,27 @@ public final class RtComposite {
     }
 
     public void destroy() {
+        // Drain any in-flight asynchronous pipeline compilation before tearing down Vulkan device objects.
+        worldPipelineGeneration++;
+        CompletableFuture<AsyncPipelineBundle> pending = worldPipelineFuture;
+        worldPipelineFuture = null;
+        compilingWorldPipeline = false;
+        if (pending != null) {
+            try {
+                AsyncPipelineBundle stale = pending.get(120, TimeUnit.SECONDS);
+                if (stale != null) {
+                    stale.destroyAll();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | TimeoutException e) {
+                CausticaMod.LOGGER.warn("Timed out or failed while draining async RT pipeline compiler", e);
+            }
+        }
+        if (pipelineCompilerExecutor != null) {
+            pipelineCompilerExecutor.shutdownNow();
+            pipelineCompilerExecutor = null;
+        }
         // Teardown runs after the device is idle (CLIENT_STOPPING waits), so the TLAS ring's slots are no
         // longer in flight and can be freed immediately.
         tlasRing.destroy();
@@ -2259,9 +2494,11 @@ public final class RtComposite {
             fogHalfResPipeline.destroy();
             fogHalfResPipeline = null;
         }
-        boundFogHalfResColorView = 0L;
-        boundFogHalfResDepthView = 0L;
-        boundFogHalfResNormalView = 0L;
+        if (cameraMediaPipeline != null) {
+            cameraMediaPipeline.destroy();
+            cameraMediaPipeline = null;
+        }
+        boundCameraMediaView = 0L;
         if (cloudMapPipeline != null) {
             cloudMapPipeline.destroy();
             cloudMapPipeline = null;

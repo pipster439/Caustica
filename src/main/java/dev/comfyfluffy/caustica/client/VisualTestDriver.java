@@ -68,6 +68,10 @@ public final class VisualTestDriver {
             restirSpinYawPerTick = 0.0f;
             return;
         }
+        if (RtComposite.enabled() && !RtComposite.INSTANCE.hasFailed()
+                && !RtComposite.INSTANCE.isWorldPipelineReady()) {
+            return;
+        }
         if (restirSpinYawPerTick != 0.0f) {
             setPlayerRotation(client, client.player.getYRot() + restirSpinYawPerTick,
                     client.player.getXRot());

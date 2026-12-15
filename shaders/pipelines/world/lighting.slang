@@ -412,6 +412,7 @@ Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 di
         uint start = slotSeed & (RIS_POOL_SIZE - 1u);
         // Odd stride is coprime with the power-of-two pool size, so candidates walk distinct slots.
         uint stride = ((slotSeed >> 5u) | 1u) & (RIS_POOL_SIZE - 1u);
+        [loop]
         for (uint c = 0u; c < candidateCount; c++) {
             uint slot = (start + c * stride) & (RIS_POOL_SIZE - 1u);
             RisPoolEntry entry = ConstPtr<RisPoolEntry>(pc.risPoolAddr)[poolBase + slot];
@@ -466,6 +467,7 @@ Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 di
             ? max(1u, (candidateCount + 2u) / 4u) : candidateCount;
     uint localCandidateCount = candidateCount - globalCandidateCount;
     float localProbability = float(localCandidateCount) / float(candidateCount);
+    [loop]
     for (uint c = 0u; c < candidateCount; c++) {
         uint li;
         uint globalsBefore = (c * globalCandidateCount) / candidateCount;
@@ -644,6 +646,7 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
                     hitPos, n, v, rd, diffAlb, F0, rough, sss, settings.visibilityReuse, seed);
         }
         uint spatialSamples = settings.spatialSamples;
+        [loop]
         for (uint i = 0u; i < spatialSamples; ++i) {
             int2 offset = restirSpatialOffset(i, settings.spatialRadius);
             int2 neighborPix = prevPix + offset;

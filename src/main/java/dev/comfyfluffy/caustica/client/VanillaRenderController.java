@@ -133,6 +133,9 @@ public final class VanillaRenderController {
 		if (RtTerrain.currentOrNull() == null) {
 			return "RT terrain is not ready";
 		}
+		if (RtComposite.INSTANCE.isWorldPipelineCompiling()) {
+			return "RT pipelines are compiling asynchronously";
+		}
 		if (RtComposite.INSTANCE.requiresVanillaWorldFallback()) {
 			return "RT resources are crossing an epoch boundary";
 		}

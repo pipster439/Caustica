@@ -210,6 +210,7 @@ public final class RtBloomPipeline {
                 && sameViews(levels)) {
             return;
         }
+        ctx.waitIdle();
         int levelCount = levels.length;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             int stepCount = 1 + (levelCount - 1) * 2; // prefilter + downsamples + upsamples

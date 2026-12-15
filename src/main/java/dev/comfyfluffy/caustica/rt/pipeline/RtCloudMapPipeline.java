@@ -25,10 +25,9 @@ import org.lwjgl.vulkan.VkPushConstantRange;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.util.List;
 
 import static dev.comfyfluffy.caustica.rt.RtContext.check;
 import static dev.comfyfluffy.caustica.rt.pipeline.RtBindings.*;
@@ -77,7 +76,12 @@ public final class RtCloudMapPipeline {
 
     public static RtCloudMapPipeline create(RtContext ctx) {
         VkDevice vk = ctx.vk();
-        try (MemoryStack stack = MemoryStack.stackPush()) {
+        byte[] shaderBytes = RtPipelineCache.readShaderResource(RtCloudMapPipeline.class, SHADER);
+        byte[] cacheKey = RtPipelineCache.computeKeyHash(
+                "cloud_map:pc=" + WorldPushConstantsData.BYTE_SIZE,
+                List.of(new RtPipelineCache.ShaderInput(SHADER, shaderBytes)));
+        try (MemoryStack stack = MemoryStack.stackPush();
+             RtPipelineCache.Session cache = RtPipelineCache.open(ctx, "cloud-map-compute", cacheKey)) {
             VkDescriptorSetLayoutBinding.Buffer bindings =
                     VkDescriptorSetLayoutBinding.calloc(CLOUD_MAP_BINDING_COUNT, stack);
             bindings.get(CLOUD_MAP_OUTPUT).binding(CLOUD_MAP_OUTPUT)
@@ -128,7 +132,7 @@ public final class RtCloudMapPipeline {
             RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_PIPELINE_LAYOUT, pipelineLayout,
                     "cloud map pipeline layout");
 
-            long module = loadModule(vk, stack);
+            long module = createShaderModule(vk, stack, shaderBytes);
             RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_SHADER_MODULE, module,
                     "cloud map shader module");
             VkPipelineShaderStageCreateInfo stage = VkPipelineShaderStageCreateInfo.calloc(stack)
@@ -138,9 +142,10 @@ public final class RtCloudMapPipeline {
                     VkComputePipelineCreateInfo.calloc(1, stack);
             pipelineInfo.get(0).sType$Default().stage(stage).layout(pipelineLayout);
             LongBuffer pipelineHandle = stack.mallocLong(1);
-            check(VK10.vkCreateComputePipelines(vk, VK10.VK_NULL_HANDLE, pipelineInfo, null,
+            check(VK10.vkCreateComputePipelines(vk, cache.handle(), pipelineInfo, null,
                     pipelineHandle), "vkCreateComputePipelines(rt cloud map)");
             VK10.vkDestroyShaderModule(vk, module, null);
+            cache.save();
             RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_PIPELINE, pipelineHandle.get(0),
                     "cloud map compute pipeline");
 
@@ -279,16 +284,7 @@ public final class RtCloudMapPipeline {
         destroyed = true;
     }
 
-    private static long loadModule(VkDevice vk, MemoryStack stack) {
-        byte[] bytes;
-        try (InputStream input = RtCloudMapPipeline.class.getResourceAsStream(SHADER)) {
-            if (input == null) {
-                throw new IllegalStateException("missing SPIR-V resource: " + SHADER);
-            }
-            bytes = input.readAllBytes();
-        } catch (IOException e) {
-            throw new IllegalStateException("failed to read SPIR-V resource: " + SHADER, e);
-        }
+    private static long createShaderModule(VkDevice vk, MemoryStack stack, byte[] bytes) {
         ByteBuffer code = MemoryUtil.memAlloc(bytes.length).put(bytes);
         code.flip();
         try {

@@ -23,11 +23,12 @@ import org.lwjgl.vulkan.VkStridedDeviceAddressRegionKHR;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.lwjgl.vulkan.VkWriteDescriptorSetAccelerationStructureKHR;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.util.ArrayList;
+import java.util.List;
 
+import dev.comfyfluffy.caustica.CausticaMod;
 import dev.comfyfluffy.caustica.rt.RtContext;
 import dev.comfyfluffy.caustica.rt.RtDebugLabels;
 import dev.comfyfluffy.caustica.rt.RtDeviceBringup;
@@ -169,13 +170,7 @@ public final class RtPipeline {
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
                     .stageFlags(VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_RAYGEN_BIT_KHR);
-            binds.get(WORLD_FOG_HALF_RES).binding(WORLD_FOG_HALF_RES)
-                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                    .descriptorCount(1).stageFlags(VK_SHADER_STAGE_RAYGEN_BIT_KHR);
-            binds.get(WORLD_FOG_HALF_RES_DEPTH).binding(WORLD_FOG_HALF_RES_DEPTH)
-                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                    .descriptorCount(1).stageFlags(VK_SHADER_STAGE_RAYGEN_BIT_KHR);
-            binds.get(WORLD_FOG_HALF_RES_NORMAL).binding(WORLD_FOG_HALF_RES_NORMAL)
+            binds.get(WORLD_CAMERA_MEDIA).binding(WORLD_CAMERA_MEDIA)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
                     .descriptorCount(1).stageFlags(VK_SHADER_STAGE_RAYGEN_BIT_KHR);
             binds.get(WORLD_CLOUD_TRANSMITTANCE).binding(WORLD_CLOUD_TRANSMITTANCE)
@@ -281,19 +276,49 @@ public final class RtPipeline {
             int chitStage = raygenCount + missCount;
             int ahitStage = chitStage + 1;
             int stageCount = raygenCount + missCount + 1 + (hasAhit ? 1 : 0);
+
+            // Read all SPIR-V resources once so the pipeline cache key and shader modules consume
+            // identical bytecode.
+            List<RtPipelineCache.ShaderInput> cacheInputs = new ArrayList<>(stageCount);
+            byte[][] rgenBytes = new byte[raygenCount][];
+            for (int g = 0; g < raygenCount; g++) {
+                rgenBytes[g] = RtPipelineCache.readShaderResource(RtPipeline.class, SHADER_DIR + rgen[g]);
+                cacheInputs.add(new RtPipelineCache.ShaderInput("rgen:" + rgen[g], rgenBytes[g]));
+            }
+            byte[][] rmissBytes = new byte[missCount][];
+            for (int m = 0; m < missCount; m++) {
+                rmissBytes[m] = RtPipelineCache.readShaderResource(RtPipeline.class, SHADER_DIR + rmiss[m]);
+                cacheInputs.add(new RtPipelineCache.ShaderInput("rmiss:" + rmiss[m], rmissBytes[m]));
+            }
+            byte[] rchitBytes = RtPipelineCache.readShaderResource(RtPipeline.class, SHADER_DIR + rchit);
+            cacheInputs.add(new RtPipelineCache.ShaderInput("rchit:" + rchit, rchitBytes));
+            byte[] rahitBytes = hasAhit
+                    ? RtPipelineCache.readShaderResource(RtPipeline.class, SHADER_DIR + rahit)
+                    : null;
+            if (hasAhit) {
+                cacheInputs.add(new RtPipelineCache.ShaderInput("rahit:" + rahit, rahitBytes));
+            }
+            boolean ommEnabled = RtDeviceBringup.ommEnabled();
+            String cacheConfig = "world_rt:omm=" + ommEnabled
+                    + ":ser=" + RtDeviceBringup.serExtEnabled()
+                    + ":pc=" + pushConstantSize
+                    + ":bindless=" + bindlessTextures
+                    + ":groups=" + raygenCount + "," + missCount + "," + hitGroupCount;
+            byte[] cacheKey = RtPipelineCache.computeKeyHash(cacheConfig, cacheInputs);
+
             long[] mGen = new long[raygenCount];
             for (int g = 0; g < raygenCount; g++) {
-                mGen[g] = loadModule(vk, stack, rgen[g]);
+                mGen[g] = createModule(vk, stack, rgen[g], rgenBytes[g]);
                 RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_SHADER_MODULE, mGen[g], label + " " + rgen[g]);
             }
             long[] mMiss = new long[missCount];
             for (int m = 0; m < missCount; m++) {
-                mMiss[m] = loadModule(vk, stack, rmiss[m]);
+                mMiss[m] = createModule(vk, stack, rmiss[m], rmissBytes[m]);
                 RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_SHADER_MODULE, mMiss[m], label + " " + rmiss[m]);
             }
-            long mHit = loadModule(vk, stack, rchit);
+            long mHit = createModule(vk, stack, rchit, rchitBytes);
             RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_SHADER_MODULE, mHit, label + " " + rchit);
-            long mAhit = hasAhit ? loadModule(vk, stack, rahit) : 0L;
+            long mAhit = hasAhit ? createModule(vk, stack, rahit, rahitBytes) : 0L;
             if (hasAhit) {
                 RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_SHADER_MODULE, mAhit, label + " " + rahit);
             }
@@ -330,14 +355,34 @@ public final class RtPipeline {
             // Depth 1: secondary shadow/visibility rays are issued sequentially from raygen (not
             // nested in closest-hit), so each traceRayEXT is depth 1 — no recursion budget needed.
             rtpci.get(0).sType$Default().pStages(stages).pGroups(groups).maxPipelineRayRecursionDepth(1).layout(layout);
-            if (RtDeviceBringup.ommEnabled()) {
+            if (ommEnabled) {
                 rtpci.get(0).flags(VK_PIPELINE_CREATE_RAY_TRACING_OPACITY_MICROMAP_BIT_EXT);
             }
             LongBuffer pPipeline = stack.mallocLong(1);
-            check(vkCreateRayTracingPipelinesKHR(vk, VK10.VK_NULL_HANDLE, VK10.VK_NULL_HANDLE, rtpci, null, pPipeline),
-                    "vkCreateRayTracingPipelinesKHR");
+            long createStartNs = System.nanoTime();
+            boolean cacheHit;
+            String cacheMissReason;
+            int cacheBlobBytes;
+            try (RtPipelineCache.Session cache = RtPipelineCache.open(ctx, "world-rt-pipeline", cacheKey)) {
+                cacheHit = cache.initialHit();
+                cacheMissReason = cache.missReason();
+                check(vkCreateRayTracingPipelinesKHR(vk, VK10.VK_NULL_HANDLE, cache.handle(), rtpci, null, pPipeline),
+                        "vkCreateRayTracingPipelinesKHR");
+                cache.save();
+                cacheBlobBytes = cache.persistedBytes();
+            }
+            long createElapsedMs = (System.nanoTime() - createStartNs) / 1_000_000L;
             long pipeline = pPipeline.get(0);
             RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_PIPELINE, pipeline, label);
+            CausticaMod.LOGGER.info(
+                    "RT world pipeline created in {} ms (cache={}, reason={}, blob={} KB, raygens={}, ser={}, omm={})",
+                    createElapsedMs,
+                    cacheHit ? "HIT" : "MISS",
+                    cacheHit ? "validated" : cacheMissReason,
+                    cacheBlobBytes / 1024,
+                    String.join("+", rgen),
+                    RtDeviceBringup.serExtEnabled(),
+                    ommEnabled);
 
             for (int g = 0; g < raygenCount; g++) {
                 VK10.vkDestroyShaderModule(vk, mGen[g], null);
@@ -465,11 +510,9 @@ public final class RtPipeline {
         writeAtlasBinding(WORLD_TRANSMITTANCE, transmittanceImageView, sampler);
     }
 
-    /** Bind the half-resolution camera fog/god-ray media, depth, and normal guides across every ring slot. */
-    public void setFogHalfResImages(long colorImageView, long depthImageView, long normalImageView) {
-        writeStorageImageBinding(WORLD_FOG_HALF_RES, colorImageView);
-        writeStorageImageBinding(WORLD_FOG_HALF_RES_DEPTH, depthImageView);
-        writeStorageImageBinding(WORLD_FOG_HALF_RES_NORMAL, normalImageView);
+    /** Bind the render-resolution camera media image across every ring slot. */
+    public void setCameraMediaImage(long imageView) {
+        writeStorageImageBinding(WORLD_CAMERA_MEDIA, imageView);
     }
 
     /** Bind the per-frame top-down cloud transmittance map across every ring slot. */
@@ -595,16 +638,7 @@ public final class RtPipeline {
         return (v + a - 1) & ~(a - 1);
     }
 
-    private static long loadModule(VkDevice vk, MemoryStack stack, String name) {
-        byte[] bytes;
-        try (InputStream in = RtPipeline.class.getResourceAsStream(SHADER_DIR + name)) {
-            if (in == null) {
-                throw new IllegalStateException("missing SPIR-V resource: " + SHADER_DIR + name);
-            }
-            bytes = in.readAllBytes();
-        } catch (IOException e) {
-            throw new IllegalStateException("failed to read SPIR-V resource: " + SHADER_DIR + name, e);
-        }
+    private static long createModule(VkDevice vk, MemoryStack stack, String name, byte[] bytes) {
         ByteBuffer code = MemoryUtil.memAlloc(bytes.length).put(bytes);
         code.flip();
         try {

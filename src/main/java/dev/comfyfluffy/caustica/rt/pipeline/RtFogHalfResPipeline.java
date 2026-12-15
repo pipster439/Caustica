@@ -27,10 +27,9 @@ import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.lwjgl.vulkan.VkWriteDescriptorSetAccelerationStructureKHR;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.util.List;
 
 import static dev.comfyfluffy.caustica.rt.RtContext.check;
 import static dev.comfyfluffy.caustica.rt.pipeline.RtBindings.*;
@@ -100,7 +99,12 @@ public final class RtFogHalfResPipeline {
 
     public static RtFogHalfResPipeline create(RtContext ctx) {
         VkDevice vk = ctx.vk();
-        try (MemoryStack stack = MemoryStack.stackPush()) {
+        byte[] shaderBytes = RtPipelineCache.readShaderResource(RtFogHalfResPipeline.class, SHADER);
+        byte[] cacheKey = RtPipelineCache.computeKeyHash(
+                "fog_half_res:pc=" + WorldPushConstantsData.BYTE_SIZE,
+                List.of(new RtPipelineCache.ShaderInput(SHADER, shaderBytes)));
+        try (MemoryStack stack = MemoryStack.stackPush();
+             RtPipelineCache.Session cache = RtPipelineCache.open(ctx, "fog-half-res-compute", cacheKey)) {
             VkDescriptorSetLayoutBinding.Buffer bindings =
                     VkDescriptorSetLayoutBinding.calloc(FOG_HALF_RES_BINDING_COUNT, stack);
             bindings.get(FOG_HALF_RES_TLAS).binding(FOG_HALF_RES_TLAS)
@@ -172,7 +176,7 @@ public final class RtFogHalfResPipeline {
             RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_PIPELINE_LAYOUT, pipelineLayout,
                     "fog half-res pipeline layout");
 
-            long module = loadModule(vk, stack);
+            long module = createShaderModule(vk, stack, shaderBytes);
             RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_SHADER_MODULE, module,
                     "fog half-res shader module");
             VkPipelineShaderStageCreateInfo stage = VkPipelineShaderStageCreateInfo.calloc(stack)
@@ -182,9 +186,10 @@ public final class RtFogHalfResPipeline {
                     VkComputePipelineCreateInfo.calloc(1, stack);
             pipelineInfo.get(0).sType$Default().stage(stage).layout(pipelineLayout);
             LongBuffer pipelineHandle = stack.mallocLong(1);
-            check(VK10.vkCreateComputePipelines(vk, VK10.VK_NULL_HANDLE, pipelineInfo, null,
+            check(VK10.vkCreateComputePipelines(vk, cache.handle(), pipelineInfo, null,
                     pipelineHandle), "vkCreateComputePipelines(rt fog half-res)");
             VK10.vkDestroyShaderModule(vk, module, null);
+            cache.save();
             RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_PIPELINE, pipelineHandle.get(0),
                     "fog half-res compute pipeline");
 
@@ -357,7 +362,8 @@ public final class RtFogHalfResPipeline {
             barrier.get(0)
                     .srcStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR)
                     .srcAccessMask(KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR)
-                    .dstStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR)
+                    .dstStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                            | KHRSynchronization2.VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR)
                     .dstAccessMask(KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR);
             VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default()
                     .pMemoryBarriers(barrier);
@@ -423,16 +429,7 @@ public final class RtFogHalfResPipeline {
         destroyed = true;
     }
 
-    private static long loadModule(VkDevice vk, MemoryStack stack) {
-        byte[] bytes;
-        try (InputStream input = RtFogHalfResPipeline.class.getResourceAsStream(SHADER)) {
-            if (input == null) {
-                throw new IllegalStateException("missing SPIR-V resource: " + SHADER);
-            }
-            bytes = input.readAllBytes();
-        } catch (IOException e) {
-            throw new IllegalStateException("failed to read SPIR-V resource: " + SHADER, e);
-        }
+    private static long createShaderModule(VkDevice vk, MemoryStack stack, byte[] bytes) {
         ByteBuffer code = MemoryUtil.memAlloc(bytes.length).put(bytes);
         code.flip();
         try {

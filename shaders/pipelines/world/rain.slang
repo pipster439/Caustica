@@ -203,6 +203,7 @@ public float rainFbm(float2 p) {
     float value = 0.0;
     float amplitude = 0.55;
     float2 q = p;
+    [loop]
     for (int octave = 0; octave < 3; ++octave) {
         value += rainValueNoise(q) * amplitude;
         q = q * 2.03 + float2(17.1, -9.7);
@@ -338,13 +339,16 @@ public float2 rainRippleGradient(RainState rain, float2 worldXZ, float time, flo
     float radiusLimit = clamp(rain.limits.z, 0.05, 1.0);
     int ringCount = rippleQuality <= 0 ? 2 : (rippleQuality == 1 ? 3 : 4);
     float fineWeight = rippleQuality <= 0 ? 0.0 : (rippleQuality == 1 ? 1.0 : 1.65);
+    [loop]
     for (int y = -1; y <= 1; ++y) {
+        [loop]
         for (int x = -1; x <= 1; ++x) {
             float2 cell = baseCell + float2(float(x), float(y));
             RainRippleDrop drop = rainRippleSampleDrop(rain, cell, time);
             float2 delta = worldXZ - drop.center;
             float distance = length(delta);
             float2 radial = delta / max(distance, 1.0e-4);
+            [loop]
             for (int ring = 0; ring < ringCount; ++ring) {
                 float ringT = float(ring);
                 float ringAge = drop.age - 0.12 * ringT;

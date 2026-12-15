@@ -6,6 +6,7 @@ GPU pipeline shader packages under `shaders/pipelines/`. Each subdirectory conta
 ## Subdirectories & Boundaries
 - [block_outline](./block_outline/README.md): Raster vertex/fragment pipeline for the block-breaking outline; projects camera-relative edges and discards endpoints occluded in `tlas` via inline `RayQuery` (`CULL_PRIMARY = 0x02u`).
 - [bloom](./bloom/README.md): Compute bloom pyramid pass (`MODE_PREFILTER`, `MODE_DOWNSAMPLE`, `MODE_UPSAMPLE`) with exposure-scaled Karis prefilter, 13-tap downsample, rolloff, and in-place tent upsample.
+- [camera_media](./camera_media/main.comp.slang): Render-resolution compute pass combining half-resolution fog bilateral upsampling (or full-resolution fog/god-rays/local light cones) with camera-segment volumetric cloud marching into `cameraMedia` for `world/indirect.rgen.slang`.
 - [cloud_map](./cloud_map/README.md): Per-frame top-down cloud transmittance map compute pass (128x128 Low, 256x256 Medium/High) covering the camera-centered 512-block radius of the periodic cloud domain; writes low/high/combined deck transmittance for terrain/fog shadows and cloud lighting.
 - [debug_present](./debug_present/README.md): Post-display compute pass rendering `DebugPresentPush.debugView` modes `1..9` (normal, albedo, depth, roughness, specular albedo, specular motion, exposure false color, metering weight, motion).
 - [depth_copy](./depth_copy/README.md): Fullscreen fragment pass copying reversed-Z guide depth from render resolution into the main target's `SV_Depth` attachment via `DepthCopyPush.sourceScale`.
@@ -20,7 +21,7 @@ GPU pipeline shader packages under `shaders/pipelines/`. Each subdirectory conta
 - [rain](./rain/README.md): Post-DLSS display-resolution rain composite compute pass rendering procedural streaks and splash rings with heightmap occlusion, static light grid, dynamic lights, and optional `skyViewLut` ambient.
 - [sdr_present](./sdr_present/README.md): Compute pass converting a complete sRGB/BT.709 SDR frame to PQ/BT.2020 `rgba16f` at `PresentPush.uiNits`.
 - [sky_lut](./sky_lut/README.md): Three compute passes baking static transmittance (256x64), static multiscatter (32x32), and per-frame two-body sky-view (192x216) atmosphere LUTs.
-- [world](./world/README.md): Wavefront ray-tracing pipeline (`primary.rgen`, `indirect.rgen` / `indirect_ser.rgen`, `closest_hit.rchit`, `any_hit.rahit`, `sky.rmiss`, `guide.rmiss`, `shadow.rmiss`) plus shared modules for world ABI, lighting/RIS, DLSS-RR guides, sky physics, water waves/caustics, weather, and rain wetness.
+- [world](./world/README.md): Wavefront ray-tracing pipeline (`primary.rgen`, `indirect.rgen` / `indirect_ser.rgen`, `closest_hit.rchit`, `any_hit.rahit`, `sky.rmiss`, `guide.rmiss`) plus shared modules for world ABI, lighting/RIS, DLSS-RR guides, sky physics, water waves/caustics, weather, and rain wetness.
 
 ## Invariants
 - Every pipeline directory defines its descriptor/push bindings in `bindings.slang` except `depth_copy`, whose `main.frag.slang` declares `DepthCopyPush` and `sourceTexture` inline; `hdr_composite` and `sdr_present` declare local `PresentPush` structs in `main.comp.slang`.

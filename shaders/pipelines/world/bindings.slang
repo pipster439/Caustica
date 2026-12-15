@@ -20,17 +20,13 @@ import world_common;
 [[vk::binding(9, 0)]] public Sampler2D celestialsAtlas;
 [[vk::binding(10, 0)]] public Sampler2D skyViewLut;
 [[vk::binding(11, 0)]] public Sampler2D transmittanceLut;
-// Half-resolution camera fog/god-ray media (rgb pre-exposed ACEScg radiance, a fog transmittance)
-// and its linear scene distance, produced by the fog_half_res compute pass before the indirect trace.
-[[vk::binding(12, 0)]] [format("rgba16f")] public RWTexture2D<float4> fogHalfRes;
-[[vk::binding(13, 0)]] [format("r32f")] public RWTexture2D<float> fogHalfResDepth;
+// Render-resolution camera-segment media (rgb pre-exposed ACEScg radiance, a combined transmittance),
+// produced by the camera_media compute pass before the indirect trace.
+[[vk::binding(12, 0)]] [format("rgba16f")] public RWTexture2D<float4> cameraMedia;
 // Per-frame top-down cloud transmittance map centered on the camera: rgb = (low deck, high deck,
 // combined transmittance), produced by the cloud_map compute pass after the primary trace and
-// before the half-resolution fog compute and indirect trace that consume it.
-[[vk::binding(14, 0)]] public Sampler2D cloudTransmittanceMap;
-// Representative surface normal (xyz, zero for sky) chosen with the half-res scene distance so the
-// depth-aware bilateral upsample can also reject normal discontinuities across silhouette edges.
-[[vk::binding(15, 0)]] [format("rgba16f")] public RWTexture2D<float4> fogHalfResNormal;
+// before the fog/media compute passes and indirect trace that consume it.
+[[vk::binding(13, 0)]] public Sampler2D cloudTransmittanceMap;
 
 [[vk::binding(0, 1)]] public Sampler2D entityAlbedoTex[];
 [[vk::binding(1, 1)]] public Sampler2D materialSurface0Tex[];

@@ -210,6 +210,7 @@ public static const uint WORLD_FLAG_CLOUD_MAP = 1u << 26u;
 public static const uint WORLD_FLAG_CLOUD_FAST_HIGH = 1u << 27u;
 public static const uint WORLD_FLAG_LOD_DYNAMIC_LIGHTS = 1u << 28u;
 public static const uint WORLD_FLAG_AMBIENT_EFFECTS = 1u << 29u;
+public static const uint WORLD_FLAG_CAMERA_MEDIA = 1u << 30u;
 public static const uint WORLD_FLAG_SNOW = 1u << 10u;
 
 // Underwater light shafts, wave refraction blur, and depth-tinted water fill are enabled by the
@@ -248,6 +249,10 @@ public int weatherFogHalfResQuality(WorldPush push) {
 
 public bool weatherFogHalfResActive(WorldPush push) {
     return weatherFogHalfResQuality(push) >= 0;
+}
+
+public bool weatherCameraMediaActive(WorldPush push) {
+    return (push.flags & WORLD_FLAG_CAMERA_MEDIA) != 0u;
 }
 
 // weatherAdvection.w: cloud transmittance map control. 0 disables the per-frame top-down map;
