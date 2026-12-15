@@ -1070,7 +1070,7 @@ public final class CausticaConfig {
             /** 0 = Low (128x128, 4 light steps), 1 = Medium (256x256, 8), 2 = High (256x256, 12). */
             public static final IntSetting CLOUD_TRANSMITTANCE_MAP_QUALITY =
                     intChoice("caustica.rt.weather.cloudTransmittanceMapQuality",
-                            "clouds.transmittance-map.quality", 1, List.of(0, 1, 2));
+                            "clouds.transmittance-map.quality", 0, List.of(0, 1, 2));
             /** High-tier cloud lighting optimization: map-assisted shadowing, reduced light steps, and 2-octave detail noise. */
             public static final BooleanSetting CLOUD_FAST_HIGH =
                     bool("caustica.rt.weather.cloudFastHigh", "clouds.fast-high", true);
@@ -1137,7 +1137,7 @@ public final class CausticaConfig {
                     bool("caustica.rt.weather.rainEntityShelter", "weather.rain-entity-shelter", false);
             /** Half-resolution camera-segment fog and god-ray buffer with depth-aware bilateral upsampling. */
             public static final BooleanSetting FOG_HALF_RES_ENABLED =
-                    bool("caustica.rt.weather.fogHalfResEnabled", "fog.half-res.enabled", true);
+                    bool("caustica.rt.weather.fogHalfResEnabled", "fog.half-res.enabled", false);
             /** 0 = Low (reduced sample tier, 2x2 bilateral), 1 = Medium (configured samples, 2x2), 2 = High (+ 3x3 bilateral). */
             public static final IntSetting FOG_HALF_RES_QUALITY =
                     intChoice("caustica.rt.weather.fogHalfResQuality", "fog.half-res.quality", 1,

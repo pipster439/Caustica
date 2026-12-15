@@ -21,9 +21,10 @@ blocks) of the camera.
   march, so map shadows stay aligned with the rendered clouds.
 - Reference height `weatherCloudMapReferenceY` sits 4 blocks below the lowest enabled cloud deck.
   Each texel marches the low and high decks toward the dominant light with `weatherCloudMapDeckTransmittance`
-  (midpoint sampling, 4/8/12 steps by map quality tier).
+  (midpoint sampling, 4/8/12 steps by map quality tier, default Low 128x128/4 steps). The bake uses
+  the two-octave density path so its cost stays bounded regardless of the fast-high toggle.
 - Disabled map control, zero cloud light budget, non-Earth sky modes, and lights at or below the
   horizon fill the map with white transmittance so consumers fall back cleanly.
 - The image is single-buffered: the dispatch and every consumer run in the same command buffer,
-  with a memory barrier after the dispatch. `RtCloudMapPipeline.ensureResources` recreates the image
-  when the map quality tier changes.
+  with a compute-to-ray-tracing shader barrier after the dispatch. `RtCloudMapPipeline.ensureResources`
+  recreates the image when the map quality tier changes.

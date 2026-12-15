@@ -1105,7 +1105,9 @@ public float weatherCloudMapDeckTransmittance(float3 p, float3 lightDir, WorldPu
         return 1.0;
     }
     WeatherCloudParams params = weatherMakeCloudParams(push, high);
-    bool cheap = weatherCloudFastHigh(push);
+    // The map is a low-resolution top-down approximation; two-octave noise keeps the bake cheap
+    // regardless of the fast-high toggle.
+    bool cheap = true;
     float opticalDepth = 0.0;
     float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
     for (int i = 0; i < steps; i++) {
@@ -1327,7 +1329,9 @@ int weatherDeckSteps(WorldPush push, bool high, float rayConeSpread, float span)
     if (quality == 0) {
         total = max(8, (total + 1) / 2);
     } else if (quality == 2) {
-        total = min(WEATHER_CLOUD_MAX_STEPS, total * 2);
+        // Fast-high trades the doubled High sample count for map-assisted lighting and two-octave
+        // noise so High stays close to the Medium march cost.
+        total = weatherCloudFastHigh(push) ? total : min(WEATHER_CLOUD_MAX_STEPS, total * 2);
     }
     total = clamp(total, 1, WEATHER_CLOUD_MAX_STEPS);
     bool lowOn = weatherLowCloudsEnabled(push);

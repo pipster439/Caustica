@@ -1132,7 +1132,7 @@ public final class VisualTestDriver {
         captureWithDebug(client, "clouds-high-baseline");
         step(client, 0, () -> {
             CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(true);
-            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);
             CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(false);
         });
         step(client, 30, () -> {
@@ -1147,7 +1147,7 @@ public final class VisualTestDriver {
         captureWithDebug(client, "clouds-high-fast-high-only");
         step(client, 0, () -> {
             CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(true);
-            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);
             CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(true);
         });
         step(client, 30, () -> {
@@ -1159,7 +1159,7 @@ public final class VisualTestDriver {
         captureWithDebug(client, "clouds-high-map-quality-high");
         step(client, 0, () -> {
             CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(true);
-            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);
             CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(true);
             CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(1);
             CausticaConfig.Rt.Weather.CLOUD_TYPE.set(0);

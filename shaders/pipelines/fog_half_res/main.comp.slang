@@ -27,6 +27,7 @@ struct FogShadowVisibility {
 // Shadow visibility matching the world pipeline's shadow ray any-hit contract for terrain and LOD
 // buckets. Entity any-hit geometry is treated as an opaque blocker because entity textures are not
 // bound to this pass; solid geometry is flagged opaque and committed by RayQuery itself.
+[noinline]
 FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax) {
     FogShadowVisibility result;
     result.transmittance = float3(1.0);
@@ -133,6 +134,26 @@ float representativeSceneDistance(uint2 halfPix, uint2 renderDims, float3 camOri
     return anyValid ? nearest : 10000.0;
 }
 
+// Keep the fog march and shadow-traced shaft loop out of the entry point so the compute kernel
+// stays register-light and compiles quickly.
+[noinline]
+WeatherFogSample fogHalfResMarch(float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
+                                 SkyState sky, CelestialLight light, bool allowShafts,
+                                 Sampler2D skyViewLut, uint64_t dynamicLightAddr,
+                                 Sampler2D cloudTransmittanceMap, int quality) {
+    return weatherMarchFogWithQuality(ro, rd, tMin, tMax, push, sky, light, allowShafts,
+            skyViewLut, dynamicLightAddr, cloudTransmittanceMap, quality);
+}
+
+[noinline]
+float3 fogHalfResShafts(float3 ro, float3 rd, float tMin, float tMax, SkyState sky,
+                        CelestialLight light, bool allowShafts, int quality,
+                        Sampler2D cloudTransmittanceMap) {
+    FogRayQueryShadowTracer tracer;
+    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, sky, light, allowShafts, quality,
+            cloudTransmittanceMap, tracer);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
@@ -163,12 +184,11 @@ void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     bool allowShafts = rayConeSpread < 0.25;
 
     float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
-    WeatherFogSample fog = weatherMarchFogWithQuality(camOrigin, camDir, 0.0, fogLimit,
+    WeatherFogSample fog = fogHalfResMarch(camOrigin, camDir, 0.0, fogLimit,
             worldPush, pathSky, pathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
             cloudTransmittanceMap, effectiveFogQuality);
-    FogRayQueryShadowTracer tracer;
-    float3 shafts = weatherGodRayShaftsImpl(camOrigin, camDir, 0.0, tScene, pathSky,
-            pathCelestialLight, allowShafts, effectiveGodQuality, cloudTransmittanceMap, tracer);
+    float3 shafts = fogHalfResShafts(camOrigin, camDir, 0.0, tScene, pathSky,
+            pathCelestialLight, allowShafts, effectiveGodQuality, cloudTransmittanceMap);
     float3 radianceAces = bt709ToAcesCg(fog.color + shafts);
     float preExposure = max(worldPush.preExposure, 1.0e-6);
     fogHalfRes[halfPix] = float4(
