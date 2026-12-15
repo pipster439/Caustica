@@ -205,18 +205,20 @@ public final class NgxRuntime {
             }
         }
         for (String name : bundledFeatureLibraryNames()) {
-            if (bundled.add(name)) {
-                extractBundledNative(name, dir.resolve(name));
+            if (!bundled.contains(name) && extractBundledNative(name, dir.resolve(name))) {
+                bundled.add(name);
             }
         }
         // Remove cached feature libraries that are not part of the active bundle so the loader can
         // only pick up bundled libraries from this mod version.
-        try (Stream<Path> files = Files.list(dir)) {
-            for (Path path : files.toList()) {
-                String name = path.getFileName().toString();
-                if (PLATFORM_NATIVES.isFeatureLibrary(name) && !bundled.contains(name)) {
-                    Files.deleteIfExists(path);
-                    CausticaMod.LOGGER.warn("Removed stale unbundled NGX library {}", path);
+        if (!bundled.isEmpty()) {
+            try (Stream<Path> files = Files.list(dir)) {
+                for (Path path : files.toList()) {
+                    String name = path.getFileName().toString();
+                    if (PLATFORM_NATIVES.isFeatureLibrary(name) && !bundled.contains(name)) {
+                        Files.deleteIfExists(path);
+                        CausticaMod.LOGGER.warn("Removed stale unbundled NGX library {}", path);
+                    }
                 }
             }
         }
