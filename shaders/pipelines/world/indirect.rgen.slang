@@ -532,7 +532,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 // rays, so this term never double-counts the direct sun.
                 if (skyFillRay && isWater && !entering && medium.current.water) {
                     if (waterWaves) {
-                        throughput *= waterCaustic(hitPos, rd, payload.hitT);
+                        throughput *= waterCaustic(hitPos, rd, segmentT);
                     }
                 }
                 // Crossing into or out of the volume. Absorption is the medium's job from here, so the
