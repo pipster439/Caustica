@@ -35,112 +35,15 @@ import sky;
 import bindings;
 import weather;
 import rain;
+import godrays;
 
 // The moon enters through a narrow refracted cone and is multiply scattered before it reaches a
 // submerged receiver. The single-scatter hemisphere conversion omits that concentration and the
 // multiple-scattering tail, so the direct term uses a bounded gain to keep the water ambient visible.
 static const float WATER_MOON_AMBIENT_GAIN = 8.0;
-static const float GODRAY_SHADOW_DISTANCE = 256.0;
 static const float WATER_SHAFT_MAX_DISTANCE = 48.0;
 static const float WATER_SHAFT_GAIN = 0.14;
 static const float WATER_DIRECT_FILL = 0.03;
-
-/**
- * Shadow-traced single scattering (Tyndall shafts) through fog and cave dust. This lives in the
- * ray-generation stage because shadow rays require TraceRay; weather.slang stays free of trace so
- * the weather march can be inlined without duplicating ray-tracing code. The result is BT.709
- * in-scattered radiance integrated over the same fog interval with its own extinction.
- */
-[noinline]
-float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyState sky,
-                           CelestialLight light, bool allowShafts) {
-    if (!allowShafts || !weatherAnyFogEnabled(worldPush) || !weatherGodRaysEnabled(worldPush)
-            || dot(light.illuminance, float3(0.2126, 0.7152, 0.0722)) <= 0.0) {
-        return float3(0.0);
-    }
-    float fogLimit = min(max(worldPush.weatherFog.w, 0.0), 192.0);
-    float start = clamp(tMin, 0.0, fogLimit);
-    float end = min(max(tMax, 0.0), fogLimit);
-    if (end <= start) {
-        return float3(0.0);
-    }
-    int quality = clamp(int(worldPush.weatherGodRays.y), 0, 2);
-    int samples = quality == 0 ? 2 : (quality == 1 ? 4 : 8);
-    float span = end - start;
-    float baseY = weatherFogBaseY(worldPush);
-    float densityBase = max(worldPush.weatherFog.x, 0.0);
-    float falloff = max(worldPush.weatherFog.z, 0.0);
-    float densityScale = weatherFogTimeScale(worldPush, sky);
-    float3 shaftGain = light.illuminance * (weatherShaftPhase(dot(rd, light.dir)) * 0.42)
-            * weatherShaftTransmittance(worldPush) * max(worldPush.weatherGodRays.z, 0.0);
-    bool flashActive = weatherLightningActive(worldPush);
-    float3 flashDir = flashActive ? weatherLightningDirection(worldPush) : float3(0.0, 1.0, 0.0);
-    float3 flashGain = flashActive
-            ? weatherLightningIlluminance(worldPush)
-                    * (weatherShaftPhase(dot(rd, flashDir)) * 0.42)
-                    * max(worldPush.weatherGodRays.z, 0.0)
-            : float3(0.0);
-    int flashQuality = weatherLightningQuality(worldPush);
-    float3 shaftT = normalize(cross(light.dir, abs(light.dir.y) < 0.99
-            ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
-    float3 shaftB = cross(light.dir, shaftT);
-    float shaftCone = tan(min(light.halfAngle, 0.35)) * 0.6;
-    float frameJitter = weatherHash13(ro * 0.73 + rd * 9.17
-            + float(worldPush.frameIndex & 1023u) * 0.618);
-    float transmittance = 1.0;
-    float3 result = float3(0.0);
-    for (int i = 0; i < samples; i++) {
-        float frac = (float(i) + frameJitter) / float(samples);
-        float t = start + span * frac;
-        float3 p = ro + rd * t;
-        float surfaceSigma;
-        float caveSigma;
-        weatherFogSigmas(p, worldPush, densityBase, baseY, falloff, densityScale,
-                surfaceSigma, caveSigma);
-        float sigma = surfaceSigma + caveSigma;
-        float dt = span / float(samples);
-        if (sigma > 1.0e-7) {
-            float2 rnd = float2(
-                    weatherHash13(p * 0.173 + float(worldPush.frameIndex & 1023u) * 0.618 + rd * 1.31),
-                    weatherHash13(p * 0.119 + float(worldPush.frameIndex & 1023u) * 0.414
-                            + light.dir * 2.17));
-            float radius = sqrt(rnd.x) * shaftCone;
-            float angle = rnd.y * 6.2831853;
-            float3 sampleDir = normalize(light.dir + shaftT * (cos(angle) * radius)
-                    + shaftB * (sin(angle) * radius));
-            float3 vis = visibility(p + sampleDir * 0.05, sampleDir,
-                    GODRAY_SHADOW_DISTANCE).transmittance;
-            float stepT = exp(-min(sigma * dt, 60.0));
-            result += transmittance * shaftGain * vis * (1.0 - stepT);
-            if (flashActive && max(flashGain.r, max(flashGain.g, flashGain.b)) > 0.0) {
-                float3 flashVis = float3(0.65);
-                if (flashQuality >= 1) {
-                    float3 flashT = normalize(cross(flashDir, abs(flashDir.y) < 0.99
-                            ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
-                    float3 flashB = cross(flashDir, flashT);
-                    float2 flashRnd = float2(
-                            weatherHash13(p * 0.211 + float(worldPush.frameIndex & 1023u) * 0.618
-                                    + rd * 1.73),
-                            weatherHash13(p * 0.157 + float(worldPush.frameIndex & 1023u) * 0.414
-                                    + flashDir * 2.31));
-                    float flashRadius = sqrt(flashRnd.x) * shaftCone;
-                    float flashAngle = flashRnd.y * 6.2831853;
-                    float3 flashSampleDir = normalize(flashDir
-                            + flashT * (cos(flashAngle) * flashRadius)
-                            + flashB * (sin(flashAngle) * flashRadius));
-                    flashVis = visibility(p + flashSampleDir * 0.05, flashSampleDir,
-                            GODRAY_SHADOW_DISTANCE).transmittance;
-                }
-                result += transmittance * flashGain * flashVis * (1.0 - stepT);
-            }
-            transmittance *= stepT;
-        }
-        if (transmittance < 0.01) {
-            break;
-        }
-    }
-    return min(max(result, float3(0.0)), float3(HALF_MAX));
-}
 
 /**
  * Underwater light shafts: shadow-traced single scattering of the wave-refracted celestial light
@@ -217,6 +120,85 @@ float3 waterGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, float sur
         }
     }
     return min(max(result, float3(0.0)), float3(HALF_MAX));
+}
+
+public struct WorldWeatherShadowTracer : IWeatherShadowTracer {
+    public VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax) {
+        return visibility(origin, dir, tmax);
+    }
+};
+
+[noinline]
+float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyState sky,
+                           CelestialLight light, bool allowShafts) {
+    WorldWeatherShadowTracer tracer;
+    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, sky, light, allowShafts, -1, tracer);
+}
+
+// Depth-aware bilateral upsample of the half-resolution camera fog/god-ray buffer. Full-resolution
+// pixels weight the neighboring half-resolution texels by bilinear (or 3x3 tent at High) coverage
+// and by depth similarity to the pixel's own camera-segment distance, so foreground silhouettes do
+// not bleed fog or shafts onto the background behind them.
+WeatherMediaAces sampleHalfResFogMedia(uint2 pix, float tFull) {
+    WeatherMediaAces result;
+    result.color = float3(0.0);
+    result.transmittance = 1.0;
+    uint renderW, renderH, halfW, halfH;
+    gDepth.GetDimensions(renderW, renderH);
+    fogHalfRes.GetDimensions(halfW, halfH);
+    if (renderW == 0u || renderH == 0u || halfW == 0u || halfH == 0u) {
+        return result;
+    }
+    float2 uv = (float2(pix) + 0.5) / float2(renderW, renderH);
+    float2 hcoord = uv * float2(halfW, halfH) - 0.5;
+    int halfQuality = weatherFogHalfResQuality(worldPush);
+    int2 maxCoord = int2(int(halfW) - 1, int(halfH) - 1);
+    float sigma = max(0.10 * max(tFull, 1.0), 1.0);
+    float4 accum = float4(0.0);
+    float weightSum = 0.0;
+    if (halfQuality >= 2) {
+        int2 center = int2(floor(hcoord + 0.5));
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int2 coord = clamp(center + int2(dx, dy), int2(0), maxCoord);
+                float2 tc = float2(center) + float2(dx, dy);
+                float2 dist = abs(tc - hcoord);
+                float bw = max(0.0, 1.0 - dist.x) * max(0.0, 1.0 - dist.y);
+                if (bw <= 0.0) {
+                    continue;
+                }
+                float tSample = fogHalfResDepth[coord];
+                float dw = exp(-abs(tSample - tFull) / sigma) + 1.0e-4;
+                float w = bw * dw;
+                accum += fogHalfRes[coord] * w;
+                weightSum += w;
+            }
+        }
+    } else {
+        int2 base = int2(floor(hcoord));
+        float2 f = frac(hcoord);
+        for (int dy = 0; dy <= 1; dy++) {
+            for (int dx = 0; dx <= 1; dx++) {
+                int2 coord = clamp(base + int2(dx, dy), int2(0), maxCoord);
+                float bw = (dx == 0 ? 1.0 - f.x : f.x) * (dy == 0 ? 1.0 - f.y : f.y);
+                if (bw <= 0.0) {
+                    continue;
+                }
+                float tSample = fogHalfResDepth[coord];
+                float dw = exp(-abs(tSample - tFull) / sigma) + 1.0e-4;
+                float w = bw * dw;
+                accum += fogHalfRes[coord] * w;
+                weightSum += w;
+            }
+        }
+    }
+    if (weightSum > 1.0e-6) {
+        accum /= weightSum;
+        float preExposure = max(worldPush.preExposure, 1.0e-6);
+        result.color = accum.rgb / preExposure;
+        result.transmittance = saturate(accum.a);
+    }
+    return result;
 }
 
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
@@ -357,19 +339,38 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         if (!medium.current.water
                 && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
             bool allowShafts = bounce == 0 && rayConeSpread < 0.25;
-            WeatherMediaSample weather = weatherCompositeSegment(
-                    ro, rd, segmentT, worldPush, pathSky, pathCelestialLight, rayConeSpread,
-                    allowShafts);
-            float3 weatherRadiance = bt709ToAcesCg(weather.color
-                    + weatherGodRayShafts(ro, rd, 0.0, segmentT, pathSky, pathCelestialLight,
-                            allowShafts));
-            if (miss) {
-                float3 sky = payloadSky();
-                L += throughput * (weatherRadiance + weather.transmittance * sky);
-                break;
+            bool cameraHalfRes = bounce == 0 && weatherFogHalfResActive(worldPush)
+                    && weatherAnyFogEnabled(worldPush);
+            if (cameraHalfRes) {
+                WeatherMediaAces fog = sampleHalfResFogMedia(pix, segmentT);
+                WeatherMediaSample clouds = weatherCompositeSegmentCloudOnly(ro, rd, segmentT,
+                        worldPush, pathSky, pathCelestialLight, rayConeSpread,
+                        skyViewLut, pc.dynamicLightAddr);
+                WeatherMediaAces merged = weatherMergeFogCloudsAces(fog.color, fog.transmittance,
+                        clouds, ro, worldPush);
+                float3 weatherRadiance = merged.color;
+                if (miss) {
+                    float3 sky = payloadSky();
+                    L += throughput * (weatherRadiance + merged.transmittance * sky);
+                    break;
+                }
+                L += throughput * weatherRadiance;
+                throughput *= merged.transmittance;
+            } else {
+                WeatherMediaSample weather = weatherCompositeSegment(
+                        ro, rd, segmentT, worldPush, pathSky, pathCelestialLight, rayConeSpread,
+                        allowShafts, skyViewLut, pc.dynamicLightAddr);
+                float3 weatherRadiance = bt709ToAcesCg(weather.color
+                        + weatherGodRayShafts(ro, rd, 0.0, segmentT, pathSky, pathCelestialLight,
+                                allowShafts));
+                if (miss) {
+                    float3 sky = payloadSky();
+                    L += throughput * (weatherRadiance + weather.transmittance * sky);
+                    break;
+                }
+                L += throughput * weatherRadiance;
+                throughput *= weather.transmittance;
             }
-            L += throughput * weatherRadiance;
-            throughput *= weather.transmittance;
         }
         if (miss) {
             // world.rmiss writes clear-sky radiance (gradient + sun/moon disc + stars) into the payload's
@@ -910,7 +911,7 @@ void main() {
         waterSkyRadiance += bt709ToAcesCg(
                 float3(pathSky.starLuminance * 0.25 + pathSky.airglowLuminance));
     } else {
-        float3 ambientUp = weatherSkyAmbient(float3(0.0, 1.0, 0.0), pathSky);
+        float3 ambientUp = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), pathSky);
         if (pathSky.skyMode == SKY_MODE_END) {
             ambientUp += float3(END_STAR_LUMINANCE_CDM2 * 0.10);
         }
@@ -950,14 +951,27 @@ void main() {
             if (prefixDistance > 0.0) {
                 bool submerged = (worldPush.flags & 1u) != 0u;
                 if (!submerged && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
-                    WeatherMediaSample prefix = weatherCompositeSegment(
-                            camOrigin, camDir, prefixDistance, worldPush, pathSky,
-                            pathCelestialLight, segment.rayConeSpread, true);
-                    prefixRadiance = bt709ToAcesCg(prefix.color
-                            + weatherGodRayShafts(camOrigin, camDir, 0.0, prefixDistance, pathSky,
-                                    pathCelestialLight, true));
-                    prefixTransmittance = prefix.transmittance;
-                    pixelPrefixTransmittance = prefixTransmittance;
+                    if (weatherFogHalfResActive(worldPush) && weatherAnyFogEnabled(worldPush)) {
+                        WeatherMediaAces fog = sampleHalfResFogMedia(dispatchIndex, prefixDistance);
+                        WeatherMediaSample clouds = weatherCompositeSegmentCloudOnly(camOrigin, camDir,
+                                prefixDistance, worldPush, pathSky, pathCelestialLight,
+                                segment.rayConeSpread, skyViewLut, pc.dynamicLightAddr);
+                        WeatherMediaAces merged = weatherMergeFogCloudsAces(fog.color, fog.transmittance,
+                                clouds, camOrigin, worldPush);
+                        prefixRadiance = merged.color;
+                        prefixTransmittance = merged.transmittance;
+                        pixelPrefixTransmittance = prefixTransmittance;
+                    } else {
+                        WeatherMediaSample prefix = weatherCompositeSegment(
+                                camOrigin, camDir, prefixDistance, worldPush, pathSky,
+                                pathCelestialLight, segment.rayConeSpread, true,
+                                skyViewLut, pc.dynamicLightAddr);
+                        prefixRadiance = bt709ToAcesCg(prefix.color
+                                + weatherGodRayShafts(camOrigin, camDir, 0.0, prefixDistance, pathSky,
+                                        pathCelestialLight, true));
+                        prefixTransmittance = prefix.transmittance;
+                        pixelPrefixTransmittance = prefixTransmittance;
+                    }
                 }
                 if (submerged) {
                     float3 waterExt = waterExtinction(worldPush.waterParams.xyz);

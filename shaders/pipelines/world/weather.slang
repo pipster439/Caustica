@@ -10,7 +10,6 @@ module weather;
 
 import world_common;
 import sky;
-import bindings;
 
 public static const uint WEATHER_FLAG_CLOUDS = 1u << 8u;
 public static const uint WEATHER_FLAG_FOG = 1u << 9u;
@@ -91,6 +90,13 @@ public struct WeatherFogSample {
 
 public struct WeatherMediaSample {
     public float3 color;          // BT.709 in-scattered radiance over the sampled segment
+    public float transmittance;   // fraction of the background that survives the segment
+};
+
+// ACEScg transport-space media sample used when precomputed fog/god-ray media is merged with
+// cloud-only media for the half-resolution camera fog path.
+public struct WeatherMediaAces {
+    public float3 color;          // ACEScg absolute in-scattered radiance
     public float transmittance;   // fraction of the background that survives the segment
 };
 
@@ -435,7 +441,7 @@ public void weatherFogSigmas(float3 p, WorldPush push, float densityBase, float 
 }
 
 /** Sky-view atmosphere without the visible celestial sprites. Used as the cloud/fog/water ambient source. */
-public float3 weatherSkyAmbient(float3 dir, SkyState state) {
+public float3 weatherSkyAmbient(Sampler2D skyViewLut, float3 dir, SkyState state) {
     if (state.skyMode != SKY_MODE_EARTH) {
         return max(dimensionSkyRadiance(dir, state), float3(0.0));
     }
@@ -886,10 +892,10 @@ public float weatherCelestialTransmittance(float3 p, float3 lightDir, WorldPush 
     return saturate(cloudTransmittance * stormTransmittance);
 }
 
-float3 weatherCloudAmbient(WorldPush push, SkyState state, float3 dir) {
-    float3 zenith = weatherSkyAmbient(float3(0.0, 1.0, 0.0), state);
-    float3 view = weatherSkyAmbient(dir, state);
-    float3 ground = weatherSkyAmbient(float3(0.0, -1.0, 0.0), state);
+float3 weatherCloudAmbient(WorldPush push, SkyState state, float3 dir, Sampler2D skyViewLut) {
+    float3 zenith = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), state);
+    float3 view = weatherSkyAmbient(skyViewLut, dir, state);
+    float3 ground = weatherSkyAmbient(skyViewLut, float3(0.0, -1.0, 0.0), state);
     float3 ambient = zenith * 0.58 + view * 0.27 + ground * 0.15;
     float storm = weatherStormAmount(push);
     ambient *= weatherStormSkyScale(push);
@@ -999,7 +1005,15 @@ int weatherDeckSteps(WorldPush push, bool high, float rayConeSpread, float span)
  */
 public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push, SkyState state,
                                            CelestialLight light, float rayConeSpread, float tMax,
-                                           bool high) {
+                                           bool high, Sampler2D skyViewLut, uint64_t dynamicLightAddr) {
+    return weatherMarchDeckInternal(ro, rd, push, state, light, rayConeSpread, tMax, high, true,
+            skyViewLut, dynamicLightAddr);
+}
+
+WeatherCloudSample weatherMarchDeckInternal(float3 ro, float3 rd, WorldPush push, SkyState state,
+                                            CelestialLight light, float rayConeSpread, float tMax,
+                                            bool high, bool includeFog, Sampler2D skyViewLut,
+                                            uint64_t dynamicLightAddr) {
     WeatherCloudSample result;
     result.color = float3(0.0);
     result.transmittance = 1.0;
@@ -1030,8 +1044,8 @@ public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push,
 
     uint2 pixel = DispatchRaysIndex().xy;
     float jitter = weatherBlueNoiseJitter(pixel, push.frameIndex, high ? 0x51u : 0x13u);
-    float3 ambient = weatherCloudAmbient(push, state, rd);
-    bool fogOn = weatherAnyFogEnabled(push);
+    float3 ambient = weatherCloudAmbient(push, state, rd, skyViewLut);
+    bool fogOn = includeFog && weatherAnyFogEnabled(push);
     float fogLimit = max(push.weatherFog.w, 0.0);
     float fogDensityBase = max(push.weatherFog.x, 0.0);
     float fogFalloff = max(push.weatherFog.z, 0.0);
@@ -1039,9 +1053,10 @@ public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push,
     float fogDensityScale = weatherFogTimeScale(push, state);
     bool surfaceOn = weatherFogEnabled(push);
     bool caveOn = push.weatherFogExtra.z > 0.0;
-    float3 fogSource = surfaceOn ? weatherFogSource(push, state, light, rd) : float3(0.0);
+    float3 fogSource = (fogOn && surfaceOn)
+            ? weatherFogSource(push, state, light, rd, skyViewLut) : float3(0.0);
     float3 caveSource = (fogOn && caveOn)
-            ? weatherCaveDustSource(push, state, rd, ro + rd * ((t0 + t1) * 0.5))
+            ? weatherCaveDustSource(push, state, rd, ro + rd * ((t0 + t1) * 0.5), dynamicLightAddr)
             : float3(0.0);
     float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
     float transmittance = 1.0;
@@ -1093,12 +1108,14 @@ public WeatherCloudSample weatherMarchDeck(float3 ro, float3 rd, WorldPush push,
 
 /** Low-deck convenience wrapper retained for callers that only need the main cumulus layer. */
 public WeatherCloudSample weatherMarchClouds(float3 ro, float3 rd, WorldPush push, SkyState state,
-                                             CelestialLight light, float rayConeSpread) {
-    return weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, 10000.0, false);
+                                             CelestialLight light, float rayConeSpread,
+                                             Sampler2D skyViewLut, uint64_t dynamicLightAddr) {
+    return weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, 10000.0, false,
+            skyViewLut, dynamicLightAddr);
 }
 
-float3 weatherFogAmbientSource(WorldPush push, SkyState state, float3 rd) {
-    float3 ambient = weatherSkyAmbient(rd, state);
+float3 weatherFogAmbientSource(WorldPush push, SkyState state, float3 rd, Sampler2D skyViewLut) {
+    float3 ambient = weatherSkyAmbient(skyViewLut, rd, state);
     if (state.skyMode != SKY_MODE_EARTH) {
         // Dimension skies have no terrestrial storm, snow, or twilight cycle; keep the same clear-sky
         // ambient balance as Earth's weatherless fog source.
@@ -1124,8 +1141,8 @@ float3 weatherFogAmbientSource(WorldPush push, SkyState state, float3 rd) {
     return min(max(color, float3(0.0)), float3(HALF_MAX));
 }
 
-float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, float3 rd) {
-    float3 color = weatherFogAmbientSource(push, state, rd);
+float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, float3 rd, Sampler2D skyViewLut) {
+    float3 color = weatherFogAmbientSource(push, state, rd, skyViewLut);
     float phase = weatherPhase(dot(rd, light.dir), 0.45);
     float3 sun = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
             * weatherStormSunScale(push);
@@ -1143,12 +1160,12 @@ float3 weatherFogSource(WorldPush push, SkyState state, CelestialLight light, fl
  * local emitter and picks up nearby dynamic lights (held torches/glowstone), so dust reads around
  * the player's light instead of glowing from the unobstructed sky LUT.
  */
-float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 midPoint) {
+float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 midPoint, uint64_t dynamicLightAddr) {
     float storm = weatherStormAmount(push);
     float3 local = float3(0.0);
     uint count = min(push.dynamicLightState.x, push.dynamicLightState.y);
-    if (pc.dynamicLightAddr != 0 && (push.flags & WORLD_FLAG_DYNAMIC_LIGHTS) != 0u && count > 0u) {
-        ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(pc.dynamicLightAddr);
+    if (dynamicLightAddr != 0 && (push.flags & WORLD_FLAG_DYNAMIC_LIGHTS) != 0u && count > 0u) {
+        ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(dynamicLightAddr);
         uint maxLights = min(count, 16u);
         for (uint i = 0u; i < maxLights; ++i) {
             DynamicLight l = lights[i];
@@ -1199,7 +1216,16 @@ public float weatherShaftTransmittance(WorldPush push) {
  * terrain, leaf cutouts, cave mouths, and tinted glass shape visible light shafts.
  */
 public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
-                                        SkyState state, CelestialLight light, bool allowGodRays) {
+                                        SkyState state, CelestialLight light, bool allowGodRays,
+                                        Sampler2D skyViewLut, uint64_t dynamicLightAddr) {
+    return weatherMarchFogWithQuality(ro, rd, tMin, tMax, push, state, light, allowGodRays,
+            skyViewLut, dynamicLightAddr, -1);
+}
+
+public WeatherFogSample weatherMarchFogWithQuality(float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
+                                                   SkyState state, CelestialLight light, bool allowGodRays,
+                                                   Sampler2D skyViewLut, uint64_t dynamicLightAddr,
+                                                   int qualityOverride) {
     WeatherFogSample result;
     result.color = float3(0.0);
     result.transmittance = 1.0;
@@ -1214,7 +1240,8 @@ public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float 
         return result;
     }
 
-    int quality = clamp(int(push.weatherFogExtra.x), 0, 2);
+    int quality = qualityOverride >= 0 ? clamp(qualityOverride, 0, 2)
+            : clamp(int(push.weatherFogExtra.x), 0, 2);
     int steps = 4 + quality * 4;
     float dt = (end - start) / float(steps);
     float baseY = weatherFogBaseY(push);
@@ -1237,13 +1264,13 @@ public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float 
             float phase = weatherPhase(dot(rd, light.dir), 0.45);
             float3 sunFill = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
                     * weatherStormSunScale(push) * 0.075;
-            fogSource = min(weatherFogAmbientSource(push, state, rd) + sunFill, float3(HALF_MAX));
+            fogSource = min(weatherFogAmbientSource(push, state, rd, skyViewLut) + sunFill, float3(HALF_MAX));
         } else {
-            fogSource = weatherFogSource(push, state, light, rd);
+            fogSource = weatherFogSource(push, state, light, rd, skyViewLut);
         }
     }
     float3 caveSource = caveOn
-            ? weatherCaveDustSource(push, state, rd, ro + rd * ((start + end) * 0.5))
+            ? weatherCaveDustSource(push, state, rd, ro + rd * ((start + end) * 0.5), dynamicLightAddr)
             : float3(0.0);
 
     float transmittance = 1.0;
@@ -1305,11 +1332,13 @@ public WeatherFogSample weatherMarchFog(float3 ro, float3 rd, float tMin, float 
 
 WeatherMediaSample weatherApplyFog(WeatherMediaSample media, float3 ro, float3 rd,
                                    float t0, float t1, WorldPush push, SkyState state,
-                                   CelestialLight light, bool allowGodRays) {
+                                   CelestialLight light, bool allowGodRays,
+                                   Sampler2D skyViewLut, uint64_t dynamicLightAddr) {
     if (t1 <= t0) {
         return media;
     }
-    WeatherFogSample fog = weatherMarchFog(ro, rd, t0, t1, push, state, light, allowGodRays);
+    WeatherFogSample fog = weatherMarchFog(ro, rd, t0, t1, push, state, light, allowGodRays,
+            skyViewLut, dynamicLightAddr);
     media.color = fog.color + fog.transmittance * media.color;
     media.transmittance *= fog.transmittance;
     return media;
@@ -1329,42 +1358,47 @@ WeatherMediaSample weatherApplyDeck(WeatherMediaSample media, WeatherCloudSample
  */
 WeatherMediaSample weatherCompositeMedia(WeatherMediaSample media, float3 ro, float3 rd, float tMax,
                                          WorldPush push, SkyState state, CelestialLight light,
-                                         float rayConeSpread, bool allowGodRays) {
+                                         float rayConeSpread, bool allowGodRays,
+                                         Sampler2D skyViewLut, uint64_t dynamicLightAddr) {
     tMax = max(tMax, 0.0);
     float fogLimit = min(max(push.weatherFog.w, 0.0), tMax);
-    WeatherCloudSample low = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, false);
-    WeatherCloudSample high = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, true);
+    WeatherCloudSample low = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, false,
+            skyViewLut, dynamicLightAddr);
+    WeatherCloudSample high = weatherMarchDeck(ro, rd, push, state, light, rayConeSpread, tMax, true,
+            skyViewLut, dynamicLightAddr);
 
     if (!low.intersects && !high.intersects) {
-        return weatherApplyFog(media, ro, rd, 0.0, fogLimit, push, state, light, allowGodRays);
+        return weatherApplyFog(media, ro, rd, 0.0, fogLimit, push, state, light, allowGodRays,
+                skyViewLut, dynamicLightAddr);
     }
 
     if (low.intersects && high.intersects) {
         if (low.entryDistance <= high.entryDistance) {
             media = weatherApplyFog(media, ro, rd, high.exitDistance, fogLimit, push, state, light,
-                    allowGodRays);
+                    allowGodRays, skyViewLut, dynamicLightAddr);
             media = weatherApplyDeck(media, high);
             media = weatherApplyFog(media, ro, rd, low.exitDistance, high.entryDistance,
-                    push, state, light, allowGodRays);
+                    push, state, light, allowGodRays, skyViewLut, dynamicLightAddr);
             media = weatherApplyDeck(media, low);
             return weatherApplyFog(media, ro, rd, 0.0, low.entryDistance, push, state, light,
-                    allowGodRays);
+                    allowGodRays, skyViewLut, dynamicLightAddr);
         }
         media = weatherApplyFog(media, ro, rd, low.exitDistance, fogLimit, push, state, light,
-                allowGodRays);
+                allowGodRays, skyViewLut, dynamicLightAddr);
         media = weatherApplyDeck(media, low);
         media = weatherApplyFog(media, ro, rd, high.exitDistance, low.entryDistance,
-                push, state, light, allowGodRays);
+                push, state, light, allowGodRays, skyViewLut, dynamicLightAddr);
         media = weatherApplyDeck(media, high);
         return weatherApplyFog(media, ro, rd, 0.0, high.entryDistance, push, state, light,
-                allowGodRays);
+                allowGodRays, skyViewLut, dynamicLightAddr);
     }
 
     WeatherCloudSample deck = low.intersects ? low : high;
     media = weatherApplyFog(media, ro, rd, deck.exitDistance, fogLimit, push, state, light,
-            allowGodRays);
+            allowGodRays, skyViewLut, dynamicLightAddr);
     media = weatherApplyDeck(media, deck);
-    return weatherApplyFog(media, ro, rd, 0.0, deck.entryDistance, push, state, light, allowGodRays);
+    return weatherApplyFog(media, ro, rd, 0.0, deck.entryDistance, push, state, light, allowGodRays,
+            skyViewLut, dynamicLightAddr);
 }
 
 /**
@@ -1373,11 +1407,78 @@ WeatherMediaSample weatherCompositeMedia(WeatherMediaSample media, float3 ro, fl
  */
 public WeatherMediaSample weatherCompositeSegment(float3 ro, float3 rd, float tMax, WorldPush push,
                                                   SkyState state, CelestialLight light,
-                                                  float rayConeSpread, bool allowGodRays) {
+                                                  float rayConeSpread, bool allowGodRays,
+                                                  Sampler2D skyViewLut, uint64_t dynamicLightAddr) {
     WeatherMediaSample media;
     media.color = float3(0.0);
     media.transmittance = 1.0;
-    return weatherCompositeMedia(media, ro, rd, tMax, push, state, light, rayConeSpread, allowGodRays);
+    return weatherCompositeMedia(media, ro, rd, tMax, push, state, light, rayConeSpread, allowGodRays,
+            skyViewLut, dynamicLightAddr);
+}
+
+/**
+ * Composite only the volumetric cloud decks over a finite segment, leaving fog and cave dust to the
+ * caller's precomputed half-resolution fog media. Decks are clipped to {@code tMax} and composited
+ * far-to-near exactly like {@link #weatherCompositeMedia}.
+ */
+WeatherMediaSample weatherCompositeMediaCloudOnly(WeatherMediaSample media, float3 ro, float3 rd, float tMax,
+                                                  WorldPush push, SkyState state, CelestialLight light,
+                                                  float rayConeSpread, Sampler2D skyViewLut,
+                                                  uint64_t dynamicLightAddr) {
+    tMax = max(tMax, 0.0);
+    WeatherCloudSample low = weatherMarchDeckInternal(ro, rd, push, state, light, rayConeSpread, tMax, false, false,
+            skyViewLut, dynamicLightAddr);
+    WeatherCloudSample high = weatherMarchDeckInternal(ro, rd, push, state, light, rayConeSpread, tMax, true, false,
+            skyViewLut, dynamicLightAddr);
+    if (!low.intersects && !high.intersects) {
+        return media;
+    }
+    if (low.intersects && high.intersects) {
+        if (low.entryDistance <= high.entryDistance) {
+            media = weatherApplyDeck(media, high);
+            return weatherApplyDeck(media, low);
+        }
+        media = weatherApplyDeck(media, low);
+        return weatherApplyDeck(media, high);
+    }
+    return weatherApplyDeck(media, low.intersects ? low : high);
+}
+
+public WeatherMediaSample weatherCompositeSegmentCloudOnly(float3 ro, float3 rd, float tMax, WorldPush push,
+                                                           SkyState state, CelestialLight light,
+                                                           float rayConeSpread, Sampler2D skyViewLut,
+                                                           uint64_t dynamicLightAddr) {
+    WeatherMediaSample media;
+    media.color = float3(0.0);
+    media.transmittance = 1.0;
+    return weatherCompositeMediaCloudOnly(media, ro, rd, tMax, push, state, light, rayConeSpread,
+            skyViewLut, dynamicLightAddr);
+}
+
+/**
+ * Merge precomputed fog/god-ray media (ACEScg absolute radiance) with cloud-only media (BT.709).
+ * When the camera is below the cloud decks, near fog sits in front of the clouds; when the camera
+ * is above them, the cloud deck attenuates the fog behind it.
+ */
+public WeatherMediaAces weatherMergeFogCloudsAces(float3 fogColorAces, float fogTransmittance,
+                                                  WeatherMediaSample clouds, float3 ro, WorldPush push) {
+    float3 cloudAces = bt709ToAcesCg(clouds.color);
+    float deckBaseY = 1.0e9;
+    if (weatherLowCloudsEnabled(push)) {
+        deckBaseY = min(deckBaseY, weatherLowCloudBaseY(push));
+    }
+    if (weatherHighCloudsEnabled(push)) {
+        deckBaseY = min(deckBaseY, weatherHighCloudBaseY(push));
+    }
+    WeatherMediaAces result;
+    bool fogInFront = deckBaseY > 1.0e8 || ro.y <= deckBaseY;
+    if (fogInFront) {
+        result.color = fogColorAces + fogTransmittance * cloudAces;
+    } else {
+        result.color = cloudAces + clouds.transmittance * fogColorAces;
+    }
+    result.transmittance = saturate(fogTransmittance * clouds.transmittance);
+    return result;
 }
 
 /**
@@ -1388,11 +1489,11 @@ public WeatherMediaSample weatherCompositeSegment(float3 ro, float3 rd, float tM
  */
 public float3 weatherCompositeSky(float3 background, float3 ro, float3 rd, WorldPush push,
                                   SkyState state, CelestialLight light, float rayConeSpread,
-                                  bool allowGodRays) {
+                                  bool allowGodRays, Sampler2D skyViewLut, uint64_t dynamicLightAddr) {
     WeatherMediaSample media;
     media.color = background;
     media.transmittance = 1.0;
     media = weatherCompositeMedia(media, ro, rd, 10000.0, push, state, light, rayConeSpread,
-            allowGodRays);
+            allowGodRays, skyViewLut, dynamicLightAddr);
     return media.color;
 }

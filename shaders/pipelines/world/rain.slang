@@ -55,7 +55,7 @@ public RainState rainStateFromPush(ConstPtr<WorldPush> push) {
     state.roofHeightmapAddr = push[0].roofHeightmapAddr;
     state.wetnessDetail = max(push[0].weatherWetness.x, 0.0);
     state.snowResidual = clamp(push[0].weatherWetness.y, 0.0, 1.0);
-    state.rainExtra = float4(push[0].weatherAdvection.z, push[0].weatherAdvection.w,
+    state.rainExtra = float4(push[0].sunUv.x, push[0].sunUv.y,
             push[0].weatherWetness.z, push[0].weatherWetness.w);
     return state;
 }

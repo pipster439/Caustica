@@ -3,7 +3,6 @@
 
 import world_common;
 import sky;
-import bindings;
 
 // Per-frame push data loaded once from the BDA buffer at the top of main() (same pattern as the GLSL
 // `worldPush` global). Layout constants generated from this module's SPIR-V — see world_common.WorldPush.

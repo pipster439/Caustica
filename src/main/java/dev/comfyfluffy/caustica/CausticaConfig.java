@@ -82,6 +82,7 @@ public final class CausticaConfig {
             Rt.Weather.CAUSTICS_ENABLED, Rt.Weather.CAUSTIC_QUALITY,
             Rt.Weather.FOG_QUALITY, Rt.Weather.FOG_ANALYTIC_TAIL, Rt.Weather.FOG_OCCLUSION,
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
+            Rt.Weather.FOG_HALF_RES_ENABLED, Rt.Weather.FOG_HALF_RES_QUALITY,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
             Rt.Weather.UNDERWATER_GODRAYS_ENABLED, Rt.Weather.SUPPRESS_VANILLA_PARTICLES,
             Rt.Weather.RAIN_STREAKS_ENABLED, Rt.Weather.RAIN_STREAK_DISTANCE, Rt.Weather.RAIN_STREAK_QUALITY,
@@ -1121,6 +1122,13 @@ public final class CausticaConfig {
             /** Let entities block the upward rain sky-visibility probe; disabled keeps wetness, puddles, and ripples continuous beneath mobs and the player. */
             public static final BooleanSetting RAIN_ENTITY_SHELTER =
                     bool("caustica.rt.weather.rainEntityShelter", "weather.rain-entity-shelter", false);
+            /** Half-resolution camera-segment fog and god-ray buffer with depth-aware bilateral upsampling. */
+            public static final BooleanSetting FOG_HALF_RES_ENABLED =
+                    bool("caustica.rt.weather.fogHalfResEnabled", "fog.half-res.enabled", true);
+            /** 0 = Low (reduced sample tier, 2x2 bilateral), 1 = Medium (configured samples, 2x2), 2 = High (+ 3x3 bilateral). */
+            public static final IntSetting FOG_HALF_RES_QUALITY =
+                    intChoice("caustica.rt.weather.fogHalfResQuality", "fog.half-res.quality", 1,
+                            List.of(0, 1, 2));
 
             private Weather() {
             }

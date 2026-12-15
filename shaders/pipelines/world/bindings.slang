@@ -20,6 +20,10 @@ import world_common;
 [[vk::binding(9, 0)]] public Sampler2D celestialsAtlas;
 [[vk::binding(10, 0)]] public Sampler2D skyViewLut;
 [[vk::binding(11, 0)]] public Sampler2D transmittanceLut;
+// Half-resolution camera fog/god-ray media (rgb pre-exposed ACEScg radiance, a fog transmittance)
+// and its linear scene distance, produced by the fog_half_res compute pass before the indirect trace.
+[[vk::binding(12, 0)]] [format("rgba16f")] public RWTexture2D<float4> fogHalfRes;
+[[vk::binding(13, 0)]] [format("r32f")] public RWTexture2D<float> fogHalfResDepth;
 
 [[vk::binding(0, 1)]] public Sampler2D entityAlbedoTex[];
 [[vk::binding(1, 1)]] public Sampler2D materialSurface0Tex[];

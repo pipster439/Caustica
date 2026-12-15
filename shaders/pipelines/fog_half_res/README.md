@@ -1,0 +1,23 @@
+# Half-Resolution Fog & God-Ray Compute Pass
+
+## Overview
+Compute pass that evaluates the camera-segment volumetric fog, cave dust, roof shelter, lightning, and shadow-traced god rays at half render resolution. The indirect raygen samples the resulting media and linear-distance images per render pixel with depth-aware bilateral upsampling, replacing the full-resolution per-pixel camera-segment fog and shadow-shaft march while leaving secondary bounces and underwater segments on the existing path.
+
+## Interface
+- **Bindings** (`bindings.slang`):
+  - `[[vk::push_constant]] public WorldPushConstants pc` (same layout as the world ray-tracing pipeline; `worldPushAddr` supplies `WorldPush`, and `tableAddr`/`materialTableAddr`/`terrainLodAddr` supply the terrain shadow any-hit tables).
+  - Set 0 bindings 0..6: `topLevelAS` (acceleration structure), `fogHalfRes` (`rgba16f` storage image), `fogHalfResDepth` (`r32f` storage image), `gDepth` (`r32f` storage image), `blockAlbedoAtlas` (`Sampler2D`), `skyViewLut` (`Sampler2D`), `transmittanceLut` (`Sampler2D`).
+- **Entry point** (`main.comp.slang`): `[shader("compute")] [numthreads(8, 8, 1)] main`; `fogShadowVisibility` traces inline `RayQuery<RAY_FLAG_NONE>` shadow rays with `CULL_SECONDARY = 0x05u`; `FogRayQueryShadowTracer` implements `godrays.IWeatherShadowTracer`; `representativeSceneDistance` reads the 2x2 full-resolution depth block under each half-resolution texel and keeps the nearest valid linear distance (or `10000.0` for sky).
+- **Outputs**: `fogHalfRes` stores pre-exposed ACEScg fog+shaft radiance in RGB and fog transmittance in A; `fogHalfResDepth` stores the representative linear scene distance used by the bilateral upsample.
+- **Dispatch**: recorded by `RtComposite` after the primary trace (which writes `gDepth`) and before the indirect trace when `fog.half-res.enabled` is true, the camera is not submerged, and effective fog or cave dust is active. The indirect pass skips camera-segment fog and shafts when `WORLD_FLAG_FOG_HALF_RES` (`weatherAdvection.z`) is set and instead merges the upsampled fog media with cloud-only deck media.
+
+## Invariants
+- Sample placement, phase, lightning flash, extinction, shelter, and cave dust math are shared with the full-resolution path through `world/weather.slang` and `world/godrays.slang`; only the shadow-ray transport differs (inline RayQuery vs world SBT `TraceRay`).
+- Shadow rays mirror the terrain any-hit contract: water records the nearest crossing and passes through, translucent surfaces accumulate Beer-Lambert tint, cutout terrain alpha-tests `blockAlbedoAtlas` at 0.5, and entity any-hit geometry acts as an opaque blocker.
+- `fog.half-res.quality` (`weatherAdvection.z` packed as `1 + quality`) selects the half-res sample tier and bilateral kernel: Low reduces the fog/god-ray sample tier by one and uses 2x2 depth-weighted taps, Medium keeps configured sample tiers with 2x2 taps, High uses 3x3 tent taps.
+- Underwater camera segments remain on the full-resolution path because water in-scatter and wave-refracted shafts are coupled to the per-segment medium stack.
+
+## Verification
+- Run: `./gradlew test`
+- Shader compilation: `./gradlew compileShaders`
+- Visual A/B: `-Dcaustica.visualTest=fog-half-res` (or `perf-fog-clouds`).

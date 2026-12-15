@@ -72,6 +72,7 @@ import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
 import dev.comfyfluffy.caustica.rt.pipeline.RtHdrCompositePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRainPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRisPoolPipeline;
+import dev.comfyfluffy.caustica.rt.pipeline.RtFogHalfResPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtSdrPresentPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
@@ -297,6 +298,9 @@ public final class RtComposite {
     private RtImage rrOutput;
     private RtRainPipeline rainPipeline;
     private RtRisPoolPipeline risPoolPipeline;
+    private RtFogHalfResPipeline fogHalfResPipeline;
+    private long boundFogHalfResColorView;
+    private long boundFogHalfResDepthView;
     // The rain output is single-buffered. The rain dispatch and every downstream read are recorded
     // into the same frame command buffer, and encoder.execute() defers that buffer into the
     // graphics-queue submission. The next frame is submitted later on the same queue, after this
@@ -711,6 +715,9 @@ public final class RtComposite {
             if (risPoolPipeline == null) {
                 risPoolPipeline = RtRisPoolPipeline.create(ctx);
             }
+            if (fogHalfResPipeline == null) {
+                fogHalfResPipeline = RtFogHalfResPipeline.create(ctx);
+            }
             if (depthCopyPipeline == null) {
                 depthCopyPipeline = RtDepthCopyPipeline.create(ctx);
             }
@@ -766,6 +773,11 @@ public final class RtComposite {
             reservoirs.ensure(ctx, renderW, renderH, restirRequested());
             risPool.ensure(ctx, renderW, renderH, risPoolRequested());
             risPoolPipeline.setDepthImage(gDepth.view);
+            fogHalfResPipeline.ensureResources(ctx, renderW, renderH);
+            fogHalfResPipeline.setImages(gDepth.view, blockAlbedoAtlasView(), atlasSampler(ctx),
+                    skyLut != null ? skyLut.skyViewView() : 0L,
+                    skyLut != null ? skyLut.transmittanceView() : 0L,
+                    skyLut != null ? skyLut.sampler() : 0L);
             rainPipeline.ensureResources(ctx, width, height);
             // Both calls above invalidate the rain bindings when they replace a sampled image;
             // otherwise setImages is a no-op and leaves the descriptor set untouched.
@@ -923,6 +935,7 @@ public final class RtComposite {
                         skyLut.sampler());
             }
         }
+        bindFogHalfResToWorld(ctx);
         // Atlas UVs and material IDs are one resource epoch. Drop old terrain as a unit rather than
         // incrementally displaying old UVs/IDs against the new atlas/table.
         RtTerrain.requestFullClear();
@@ -974,6 +987,11 @@ public final class RtComposite {
                 worldPipeline = null;
                 bindlessTextureCapacity = 0;
             }
+            boundFogHalfResColorView = 0L;
+            boundFogHalfResDepthView = 0L;
+            if (fogHalfResPipeline != null) {
+                fogHalfResPipeline.invalidateImageBindings();
+            }
             RtMaterialRegistry.INSTANCE.destroy();
         }
     }
@@ -989,6 +1007,25 @@ public final class RtComposite {
         worldPipeline.setExtraStorageImage(3, gMotion.view);
         worldPipeline.setExtraStorageImage(4, gSpecAlbedo.view);
         worldPipeline.setExtraStorageImage(5, gSpecMotion.view);
+    }
+
+    /** Bind the half-resolution fog/god-ray media and depth images into the world pipeline. */
+    private void bindFogHalfResToWorld(RtContext ctx) {
+        if (worldPipeline == null || fogHalfResPipeline == null || ctx == null) {
+            return;
+        }
+        RtImage color = fogHalfResPipeline.colorImage();
+        RtImage depth = fogHalfResPipeline.depthImage();
+        if (color == null || depth == null) {
+            return;
+        }
+        if (boundFogHalfResColorView == color.view && boundFogHalfResDepthView == depth.view) {
+            return;
+        }
+        ctx.waitIdle();
+        worldPipeline.setFogHalfResImages(color.view, depth.view);
+        boundFogHalfResColorView = color.view;
+        boundFogHalfResDepthView = depth.view;
     }
 
     private void destroyGuideImages() {
@@ -1110,6 +1147,9 @@ public final class RtComposite {
         if (risPoolPipeline != null) {
             risPoolPipeline.setDepthImage(gDepth.view);
         }
+        if (fogHalfResPipeline != null) {
+            fogHalfResPipeline.ensureResources(ctx, renderW, renderH);
+        }
         exposure.ensureResources(ctx);
 
         mvHasPrev = false; // recreated images -> first MV frame is zero
@@ -1119,6 +1159,7 @@ public final class RtComposite {
         if (worldPipeline != null) {
             worldPipeline.setStorageImage(output.view);
             bindGuideImages();
+            bindFogHalfResToWorld(ctx);
         }
         RtToneLut boundLookLut = lookLut;
         displayPipeline.setImages(displayImage.view, rrOutput.view, exposure.image().view, hdrDisplayImage.view,
@@ -1359,6 +1400,19 @@ public final class RtComposite {
             if (CausticaConfig.Rt.Materials.WATER_PBR.value()) {
                 flags |= 1 << 22;
             }
+            float preHalfResFogDensity = SkyEnvironment.effectiveFogDensity(skyMode, weather.fogDensity());
+            float preHalfResCaveDust = SkyEnvironment.effectiveCaveDustDensity(skyMode,
+                    CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value());
+            boolean fogHalfResActive = CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.value()
+                    && (flags & 0b01) == 0
+                    && (preHalfResFogDensity > 0f || preHalfResCaveDust > 0f)
+                    && fogHalfResPipeline != null && fogHalfResPipeline.ready();
+            if (fogHalfResActive) {
+                flags |= 1 << 25;
+            }
+            float fogHalfResPack = fogHalfResActive
+                    ? 1f + CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.value() : 0f;
 
             // Auto-exposure gets a scene-aware bias only after the camera medium and solar elevation are
             // known. Manual exposure ignores it, and the bias is applied inside the resolve's absolute
@@ -1502,7 +1556,7 @@ public final class RtComposite {
                     sky.look2(),
                     sky.look3(),
                     sky.skyPrev(),
-                    sky.sunUv(),
+                    new Float4(rainStreakControl, rainStreakDistance, 0f, 0f),
                     sky.moonUv(),
                     new Float4(effectiveCloudCoverage, effectiveCloudDensity,
                             weather.cloudBaseRelative(), weather.cloudThickness()),
@@ -1558,8 +1612,7 @@ public final class RtComposite {
                             CausticaConfig.Rt.Weather.GODRAY_STRENGTH.value(),
                             CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.value()
                                     ? 1f + CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.value() : 0f),
-                    new Float4(weather.windOffsetX(), weather.windOffsetZ(),
-                            rainStreakControl, rainStreakDistance),
+                    new Float4(weather.windOffsetX(), weather.windOffsetZ(), fogHalfResPack, 0f),
                     new Float4(effectiveLightning, weather.lightningDirX(), weather.lightningDirZ(),
                             CausticaConfig.Rt.Weather.LIGHTNING_QUALITY.value()),
                     new Float4(wetnessDetail, weather.snowResidual(), rainRippleControl,
@@ -1637,6 +1690,15 @@ public final class RtComposite {
                 active.trace(cmd, renderW, renderH, pushConstants, 0);
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // continuation/guide writes visible to pass B
+            if (fogHalfResActive) {
+                try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "fog half-res");
+                     RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.fogHalfRes")) {
+                    fogHalfResPipeline.setTlas(frameTlas.accel.handle, graphicsUse, graphicsUseWaiter);
+                    int halfW = Math.max(1, (renderW + 1) / 2);
+                    int halfH = Math.max(1, (renderH + 1) / 2);
+                    fogHalfResPipeline.dispatch(cmd, pushConstants, halfW, halfH);
+                }
+            }
             if (risPoolOn) {
                 try (RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.risPool")) {
                     risPoolPipeline.dispatch(cmd,
@@ -2046,6 +2108,12 @@ public final class RtComposite {
             risPoolPipeline.destroy();
             risPoolPipeline = null;
         }
+        if (fogHalfResPipeline != null) {
+            fogHalfResPipeline.destroy();
+            fogHalfResPipeline = null;
+        }
+        boundFogHalfResColorView = 0L;
+        boundFogHalfResDepthView = 0L;
         if (depthCopyPipeline != null) {
             depthCopyPipeline.destroy();
             depthCopyPipeline = null;

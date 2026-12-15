@@ -12,6 +12,7 @@ GPU pipeline shader packages under `shaders/pipelines/`. Each subdirectory conta
 - [entity_glow](./entity_glow/README.md): Minimal camera-relative vertex/fragment overlay pipeline projecting geometry through `OverlayPush` and outputting `pc.color`.
 - [exposure_hist](./exposure_hist/README.md): Strided log2-luminance histogram compute pass building three 256-bin populations (surface, sky, emissive) in `histBins` via `groupshared` accumulation.
 - [exposure_resolve](./exposure_resolve/README.md): Single-invocation auto-exposure controller computing population-capped, percentile-trimmed mean luminance, curve compensation, EV-space smoothing, persistent `ExposureState`, and residual exposure multiplier.
+- [fog_half_res](./fog_half_res/README.md): Half-resolution camera-segment fog/god-ray compute pass using inline RayQuery shadows and writing pre-exposed media plus linear scene distance for depth-aware bilateral upsampling in `world/indirect.rgen.slang`.
 - [hdr_composite](./hdr_composite/README.md): Compute pass compositing premultiplied sRGB UI over PQ/BT.2020 world pixels in linear nits (`PresentPush.uiNits`) and re-encoding PQ in place.
 - [name_tag](./name_tag/README.md): Camera-relative vertex/fragment pipeline transforming text geometry with `NameTagPush` and modulating color alpha with `fontAtlas` alpha.
 - [overlay_composite](./overlay_composite/README.md): Fullscreen-triangle vertex plus passthrough and Sobel-edge `glow` fragment shaders compositing `sourceImage`.
@@ -28,7 +29,7 @@ GPU pipeline shader packages under `shaders/pipelines/`. Each subdirectory conta
 - Raster overlay pipelines (`block_outline`, `entity_glow`, `name_tag`) share `OverlayPush`/`NameTagPush` from [common/overlay_common.slang](../common/overlay_common.slang) and apply camera-relative translation (`position - camOffset`) before `curViewProj`.
 
 ## Side Effects
-- Compute and fragment stages write bound output textures (`outputImage`, `dstImage`, `rainOutput`, `gNormal`, `gAlbedo`, `gDepth`, `gMotion`, `gSpecAlbedo`, `gSpecMotion`, `transmittanceImage`, `multiScatterImage`, `skyViewImage`, `hdrImage`) and structured buffers (`histBins`, `stateBuf`, `pathQueueAddr`); `depth_copy` writes `SV_Depth`.
+- Compute and fragment stages write bound output textures (`outputImage`, `dstImage`, `rainOutput`, `fogHalfRes`, `fogHalfResDepth`, `gNormal`, `gAlbedo`, `gDepth`, `gMotion`, `gSpecAlbedo`, `gSpecMotion`, `transmittanceImage`, `multiScatterImage`, `skyViewImage`, `hdrImage`) and structured buffers (`histBins`, `stateBuf`, `pathQueueAddr`); `depth_copy` writes `SV_Depth`.
 - Read-only inputs include render targets, guide buffers, 3D LUTs, atmosphere LUTs, texture atlases, TLAS, and device pointers pushed via push constants.
 
 ## Verification

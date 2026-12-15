@@ -241,6 +241,10 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 32, 2048, 1.0f, "%.0f", "caustica.options.unit.blocks"));
         list.addBig(boolOption("caustica.options.fog.analyticTail",
                 CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL));
+        list.addBig(boolOption("caustica.options.fog.halfResEnabled",
+                CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED));
+        list.addBig(qualityOption("caustica.options.fog.halfResQuality",
+                CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY));
         list.addBig(boolOption("caustica.options.fog.caveDust",
                 CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED));
         list.addBig(floatOption("caustica.options.fog.caveDustDensity",

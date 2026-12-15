@@ -91,7 +91,9 @@ public struct WorldPush {
     // xyz = previous frame's sun/moon/star angles (rad), w = previous cloud animation seconds. Rendering uses the current
     // angles above; the guide pass uses this history to reproject the moving celestial sphere and clouds.
     public float4   skyPrev;
-    public float4   sunUv;            // reserved atlas rect; procedural discs do not sample it
+    // x rain streak control (0 disabled, else 1 + quality 0..2; see rainStreakQuality), y rain
+    // streak fade distance in blocks (16..48), z/w reserved.
+    public float4   sunUv;
     public float4   moonUv;           // reserved atlas rect; procedural discs do not sample it
     // Volumetric weather. The CPU anchors the cloud domain to the camera's world XZ modulo 4096 so
     // terrain rebasing cannot move the cloud field; all layer heights are relative to the camera so a
@@ -137,8 +139,8 @@ public struct WorldPush {
     // see weatherCausticQuality).
     public float4   weatherGodRays;
     // xy wrapped horizontal wind advection offset in blocks (folded modulo the 4096-block periodic
-    // cloud domain in double precision on the CPU); z rain streak control (0 disabled, otherwise
-    // 1 + quality 0..2; see rainStreakQuality); w rain streak distance in blocks (16..48).
+    // cloud domain in double precision on the CPU); z = fog half-res control (0 disables, else
+    // 1 + quality 0..2; see weatherFogHalfResQuality); w = cloud transmittance map control.
     public float4   weatherAdvection;
     // x lightning flash intensity 0..2, yz horizontal unit direction toward the strike, w quality 0..2.
     public float4   weatherLightning;
@@ -190,6 +192,7 @@ public static const uint WORLD_FLAG_DIELECTRIC_GGX = 1u << 21u;
 public static const uint WORLD_FLAG_WATER_MATERIAL = 1u << 22u;
 public static const uint WORLD_FLAG_CUTOUT_LOD = 1u << 23u;
 public static const uint WORLD_FLAG_AO_SEPARATION = 1u << 24u;
+public static const uint WORLD_FLAG_FOG_HALF_RES = 1u << 25u;
 public static const uint WORLD_FLAG_SNOW = 1u << 10u;
 
 // Underwater light shafts, wave refraction blur, and depth-tinted water fill are enabled by the
@@ -213,6 +216,21 @@ public float weatherSnowAmount(WorldPush push) {
 public int weatherCausticQuality(WorldPush push) {
     int packed = int(push.weatherGodRays.w + 0.5);
     return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
+}
+
+// weatherAdvection.z: fog half-res control. 0 disables the half-resolution camera fog/god-ray
+// buffer; otherwise floor(z + 0.5) - 1 is the quality tier 0..2 (Low/Medium/High). Returns -1
+// when disabled.
+public int weatherFogHalfResQuality(WorldPush push) {
+    if ((push.flags & WORLD_FLAG_FOG_HALF_RES) == 0u) {
+        return -1;
+    }
+    int packed = int(push.weatherAdvection.z + 0.5);
+    return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
+}
+
+public bool weatherFogHalfResActive(WorldPush push) {
+    return weatherFogHalfResQuality(push) >= 0;
 }
 
 // materialParams.x: parallax control. 0 disables height-based parallax; otherwise

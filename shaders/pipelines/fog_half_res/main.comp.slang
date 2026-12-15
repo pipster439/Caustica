@@ -1,0 +1,178 @@
+// Half-resolution camera-segment fog and god-ray pass.
+//
+// Reconstructs the primary camera ray for each half-resolution texel, reads the primary depth
+// guide to find the camera-to-scene distance, and evaluates the same height fog, cave dust, roof
+// shelter, lightning, and shadow-traced shaft model as the full-resolution raygen path. Shadow
+// rays use inline RayQuery with the terrain cutout/translucent/water contract of the world any-hit
+// shader so foliage, tinted glass, and water behave identically. Output stores pre-exposed ACEScg
+// fog+shaft radiance with fog transmittance in alpha, plus the representative linear scene distance
+// used by the full-resolution depth-aware bilateral upsample.
+import world_common;
+import world_core;
+import bindings;
+import math;
+import sky;
+import weather;
+import godrays;
+
+static const uint FOG_CULL_SECONDARY = 0x05u;
+static const float FOG_ALPHA_CUTOFF = 0.5;
+static const float FOG_TRANSLUCENT_NEUTRAL_EXTINCTION = 0.15;
+
+struct FogShadowVisibility {
+    float3 transmittance;
+    float waterHitT;
+};
+
+// Shadow visibility matching the world pipeline's shadow ray any-hit contract for terrain and LOD
+// buckets. Entity any-hit geometry is treated as an opaque blocker because entity textures are not
+// bound to this pass; solid geometry is flagged opaque and committed by RayQuery itself.
+FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax) {
+    FogShadowVisibility result;
+    result.transmittance = float3(1.0);
+    result.waterHitT = -1.0;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.TMin = RAY_TMIN;
+    ray.Direction = dir;
+    ray.TMax = tmax;
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(topLevelAS, RAY_FLAG_NONE, FOG_CULL_SECONDARY, ray);
+    while (query.Proceed()) {
+        if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) {
+            continue;
+        }
+        uint pid = query.CandidatePrimitiveIndex();
+        float2 attribs = query.CandidateTriangleBarycentrics();
+        float3 bary = float3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
+        uint instanceID = query.CandidateInstanceID();
+        if ((instanceID & (ENTITY_BIT | PARTICLE_BIT)) != 0u) {
+            result.transmittance = float3(0.0);
+            return result;
+        }
+        if ((instanceID & LOD_BIT) != 0u) {
+            if (pc.terrainLodAddr == 0) {
+                continue;
+            }
+            uint lodBucket = query.CandidateGeometryIndex();
+            if (lodBucket == BUCKET_WATER) {
+                float tHit = query.CandidateTriangleRayT();
+                result.waterHitT = result.waterHitT < 0.0 ? tHit : min(result.waterHitT, tHit);
+            }
+            continue;
+        }
+        Section sec = ConstPtr<Section>(pc.tableAddr)[instanceID];
+        uint bucket = query.CandidateGeometryIndex();
+        uint tri = pid + sec.triBase[bucket];
+        if (bucket == BUCKET_WATER) {
+            float tHit = query.CandidateTriangleRayT();
+            result.waterHitT = result.waterHitT < 0.0 ? tHit : min(result.waterHitT, tHit);
+            continue;
+        }
+        if (bucket == BUCKET_TRANSLUCENT) {
+            TerrainPrim pr = ConstPtr<TerrainPrim>(sec.primAddr)[tri];
+            MaterialHeader materialHeader = ConstPtr<MaterialHeader>(pc.materialTableAddr)[pr.materialId];
+            float3 avgColor = max(bt709ToAcesCg(
+                    materialHeader.average.rgb * srgbToLinear(pr.tint.rgb)), float3(1.0e-3));
+            float3 colorExtinction = max(-log(avgColor), float3(0.0, 0.0, 0.0));
+            result.transmittance *= exp(-colorExtinction * materialHeader.average.a
+                    - FOG_TRANSLUCENT_NEUTRAL_EXTINCTION);
+            continue;
+        }
+        ConstPtr<float2> uvs = ConstPtr<float2>(sec.uvAddr);
+        float2 uv = bary.x * uvs[3u * tri + 0u] + bary.y * uvs[3u * tri + 1u]
+                + bary.z * uvs[3u * tri + 2u];
+        if (blockAlbedoAtlas.SampleLevel(uv, 0.0).a < FOG_ALPHA_CUTOFF) {
+            continue;
+        }
+        result.transmittance = float3(0.0);
+        return result;
+    }
+    if (query.CommittedStatus() != COMMITTED_NOTHING) {
+        result.transmittance = float3(0.0);
+    }
+    return result;
+}
+
+public struct FogRayQueryShadowTracer : IWeatherShadowTracer {
+    public VisibilityResult traceWeatherShadow(float3 origin, float3 dir, float tmax) {
+        FogShadowVisibility vis = fogShadowVisibility(origin, dir, tmax);
+        VisibilityResult result;
+        result.transmittance = vis.transmittance;
+        result.waterHitT = vis.waterHitT;
+        return result;
+    }
+};
+
+float representativeSceneDistance(uint2 halfPix, uint2 renderDims, float3 camOrigin, float3 camDir) {
+    int2 renderMax = int2(int(renderDims.x) - 1, int(renderDims.y) - 1);
+    int2 fullBase = int2(halfPix * 2u);
+    float nearest = 10000.0;
+    bool anyValid = false;
+    for (int dy = 0; dy < 2; dy++) {
+        for (int dx = 0; dx < 2; dx++) {
+            int2 fpix = min(fullBase + int2(dx, dy), renderMax);
+            float depth = gDepth[fpix];
+            if (!(depth > 1.0e-6)) {
+                continue;
+            }
+            float2 fuv = (float2(fpix) + 0.5) / float2(renderDims);
+            float2 fndc = (fuv + worldPush.jitter / float2(renderDims)) * 2.0 - 1.0;
+            float4 h = mul(worldPush.invViewProj, float4(fndc, depth, 1.0));
+            if (abs(h.w) <= 1.0e-8) {
+                continue;
+            }
+            float3 hitPos = h.xyz / h.w + worldPush.camOffset;
+            float dist = max(dot(hitPos - camOrigin, camDir), 0.0);
+            if (isfinite(dist)) {
+                nearest = anyValid ? min(nearest, dist) : dist;
+                anyValid = true;
+            }
+        }
+    }
+    return anyValid ? nearest : 10000.0;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
+    worldPush = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    uint renderW, renderH, halfW, halfH;
+    gDepth.GetDimensions(renderW, renderH);
+    fogHalfRes.GetDimensions(halfW, halfH);
+    uint2 halfPix = groupId.xy * uint2(8u, 8u) + lane.xy;
+    if (halfPix.x >= halfW || halfPix.y >= halfH) {
+        return;
+    }
+    uint2 renderDims = uint2(renderW, renderH);
+    float2 uv = (float2(halfPix) + 0.5) / float2(halfW, halfH);
+    float2 jndc = (uv + worldPush.jitter / float2(renderDims)) * 2.0 - 1.0;
+    float3 camOrigin = primaryRayOrigin(jndc);
+    float3 camDir = primaryRayDir(jndc);
+    float rayConeSpread = primaryRayConeSpread(jndc, float2(renderDims), camDir);
+    float tScene = representativeSceneDistance(halfPix, renderDims, camOrigin, camDir);
+
+    SkyState pathSky = skyState(worldPush);
+    CelestialLight pathCelestialLight = dominantCelestialLight(pathSky, transmittanceLut);
+
+    int halfQuality = weatherFogHalfResQuality(worldPush);
+    int fogQuality = clamp(int(worldPush.weatherFogExtra.x), 0, 2);
+    int godQuality = clamp(int(worldPush.weatherGodRays.y), 0, 2);
+    int effectiveFogQuality = halfQuality == 0 ? max(0, fogQuality - 1) : fogQuality;
+    int effectiveGodQuality = halfQuality == 0 ? max(0, godQuality - 1) : godQuality;
+    bool allowShafts = rayConeSpread < 0.25;
+
+    float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
+    WeatherFogSample fog = weatherMarchFogWithQuality(camOrigin, camDir, 0.0, fogLimit,
+            worldPush, pathSky, pathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
+            effectiveFogQuality);
+    FogRayQueryShadowTracer tracer;
+    float3 shafts = weatherGodRayShaftsImpl(camOrigin, camDir, 0.0, tScene, pathSky,
+            pathCelestialLight, allowShafts, effectiveGodQuality, tracer);
+    float3 radianceAces = bt709ToAcesCg(fog.color + shafts);
+    float preExposure = max(worldPush.preExposure, 1.0e-6);
+    fogHalfRes[halfPix] = float4(
+            clamp(radianceAces * preExposure, float3(0.0), float3(HALF_MAX)),
+            saturate(fog.transmittance));
+    fogHalfResDepth[halfPix] = tScene;
+}

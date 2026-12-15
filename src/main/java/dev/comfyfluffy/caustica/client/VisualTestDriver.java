@@ -132,6 +132,7 @@ public final class VisualTestDriver {
             case "snow" -> buildSnow(client);
             case "cloud-motion" -> buildCloudMotion(client);
             case "fog-tail" -> buildFogTail(client);
+            case "fog-half-res" -> buildFogHalfRes(client);
             case "porosity" -> buildPorosity(client);
             case "accept" -> {
                 buildAcceptCave(client);
@@ -1037,6 +1038,57 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.FOG_BASE_ALTITUDE.set(0);
             CausticaConfig.Rt.Weather.FOG_FALLOFF.set(0.012f);
             CausticaConfig.Rt.Weather.FOG_MAX_DISTANCE.set(512.0f);
+        });
+    }
+
+    private static void buildFogHalfRes(Minecraft client) {
+        prepareOverworld(client, "2000");
+        command(client, "forceload add -364 -284 -324 -244");
+        command(client, "fill -364 118 -284 -324 142 -244 air");
+        command(client, "fill -364 117 -284 -324 117 -244 grass_block");
+        int[][] trees = {
+                {-350, -268}, {-340, -264}, {-330, -270},
+                {-348, -254}, {-338, -250}, {-328, -256}
+        };
+        for (int[] tree : trees) {
+            int x = tree[0];
+            int z = tree[1];
+            command(client, String.format("fill %d 118 %d %d 123 %d oak_log", x, z, x, z));
+            command(client, String.format("fill %d 122 %d %d 127 %d oak_leaves",
+                    x - 3, z - 3, x + 3, z + 3));
+        }
+        command(client, "tp @s -336.5 118.0 -260.5 -95 -22");
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> {
+            freezeExposure(client);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.012f);
+            setFrozenManualEv(-13.4f);
+        });
+        step(client, 120, () -> {
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(false));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-on");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(0));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-low");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(2));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-high");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0012f);
         });
     }
 
@@ -2049,7 +2101,7 @@ public final class VisualTestDriver {
                 client.getWindow().getWidth(), client.getWindow().getHeight(),
                 exposure.ready() ? exposure.debugSummaryLine() : "not-ready", lod);
         CausticaMod.LOGGER.info(
-                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} snowEnabled={} precipQuality={} causticsEnabled={} causticQuality={} fogEnabled={} fogDensity={} fogQuality={} fogTail={} fogOcclusion={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} sunSize={} sunQuality={} sunCorona={}",
+                "visual test {}: rainMode={} realisticRain={} rainWetness={} manualRain={} snowEnabled={} precipQuality={} causticsEnabled={} causticQuality={} fogEnabled={} fogDensity={} fogQuality={} fogTail={} fogOcclusion={} fogHalfResEnabled={} fogHalfResQuality={} caveDust={} caveDustDensity={} godRays={} godRayQuality={} godRayStrength={} cloudsEnabled={} cloudQuality={} cloudType={} cloudShadowStrength={} sunSize={} sunQuality={} sunCorona={}",
                 label,
                 CausticaConfig.Rt.Weather.MODE.get(),
                 CausticaConfig.Rt.Weather.REALISTIC_RAIN.get(),
@@ -2064,6 +2116,8 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.FOG_QUALITY.get(),
                 CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL.get() ? "on" : "off",
                 CausticaConfig.Rt.Weather.FOG_OCCLUSION.get(),
+                CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.get(),
+                CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.get(),
                 CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.get(),
                 CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.get(),
                 CausticaConfig.Rt.Weather.GODRAYS_ENABLED.get(),
