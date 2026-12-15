@@ -88,6 +88,7 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
         displayer.addLine("Caustica LOD: "
                 + (CausticaConfig.Rt.Terrain.LOD_ENABLED.get() ? "on" : "off")
                 + " q=" + CausticaConfig.Rt.Terrain.LOD_QUALITY.get()
+                + " dynamicLights=" + (CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.get() ? "on" : "off")
                 + " " + (terrain == null ? "not-ready" : terrain.lodStats().toString()));
         int[] dlssRrRender = RtDlssRr.INSTANCE.activeRenderSize();
         String dlssRrRenderText = dlssRrRender == null ? "none" : dlssRrRender[0] + "x" + dlssRrRender[1];
@@ -109,6 +110,17 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 settingValue("world.waving-foliage.strength"),
                 settingValue("world.ambient-particles.enabled"),
                 settingValue("materials.connected-textures.enabled")));
+        displayer.addLine(String.format(java.util.Locale.ROOT,
+                "Caustica Lights: ris=%d restirDI=%s[q=%d pool=%s] restirGI=%s[q=%d fullRes=%s] dynamic=%s[q=%d]",
+                CausticaConfig.Rt.Lights.RIS_CANDIDATES.get(),
+                CausticaConfig.Rt.Lights.RESTIR_ENABLED.get() ? "on" : "off",
+                CausticaConfig.Rt.Lights.RESTIR_QUALITY.get(),
+                CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.get() ? "on" : "off",
+                CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.get() ? "on" : "off",
+                CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.get(),
+                CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.get() ? "on" : "off",
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.get() ? "on" : "off",
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.get()));
     }
 
     private static String settingValue(String tomlPath, String... keys) {
