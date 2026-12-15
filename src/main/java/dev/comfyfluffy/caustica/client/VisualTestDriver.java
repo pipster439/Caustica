@@ -137,6 +137,7 @@ public final class VisualTestDriver {
             case "fog-half-res" -> buildFogHalfRes(client);
             case "perf-fog-clouds" -> buildPerfFogClouds(client);
             case "perf-daily" -> buildPerfDaily(client);
+            case "restir-stress" -> buildRestirStress(client);
             case "porosity" -> buildPorosity(client);
             case "accept" -> {
                 buildAcceptCave(client);
@@ -1468,6 +1469,164 @@ public final class VisualTestDriver {
         step(client, 0, () -> CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true));
     }
 
+    private static void buildRestirStress(Minecraft client) {
+        prepareOverworld(client, "18000");
+        command(client, "gamemode creative");
+        command(client, "gamerule advance_time false");
+        command(client, "gamerule doFireTick false");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "kill @e[type=minecraft:blaze]");
+        command(client, "kill @e[type=minecraft:magma_cube]");
+        command(client, "forceload add 1000 1000 1052 1010");
+        // Enclosed corridor: shell 53 x 11 x 11 = 6413 blocks, interior 49 x 7 x 7 = 2401 blocks.
+        command(client, "fill 1000 118 1000 1052 128 1010 minecraft:stone");
+        command(client, "fill 1002 120 1002 1050 126 1008 minecraft:air");
+        command(client, "fill 1002 120 1002 1050 120 1008 minecraft:smooth_quartz");
+        // Low pillars and colored glass panels break up spatial reuse and exercise GI color bounce.
+        command(client, "fill 1012 121 1005 1012 123 1005 minecraft:stone");
+        command(client, "fill 1026 121 1005 1026 123 1005 minecraft:stone");
+        command(client, "fill 1040 121 1005 1040 123 1005 minecraft:stone");
+        command(client, "fill 1016 121 1002 1018 123 1002 minecraft:red_stained_glass");
+        command(client, "fill 1024 121 1008 1026 123 1008 minecraft:blue_stained_glass");
+        command(client, "fill 1032 121 1002 1034 123 1002 minecraft:orange_stained_glass");
+        command(client, "fill 1042 121 1008 1044 123 1008 minecraft:lime_stained_glass");
+        // Five sealed 1x1 lava basins replace floor blocks; surrounding smooth quartz keeps them contained.
+        for (int x : new int[] {1008, 1018, 1028, 1038, 1048}) {
+            command(client, "setblock " + x + " 120 1004 minecraft:lava");
+        }
+        // Eight ceiling glowstone lights.
+        for (int x = 1004; x <= 1048; x += 6) {
+            command(client, "setblock " + x + " 126 1004 minecraft:glowstone");
+        }
+        // Six shroomlight / sea-lantern wall sconces.
+        command(client, "setblock 1010 124 1002 minecraft:shroomlight");
+        command(client, "setblock 1022 124 1008 minecraft:shroomlight");
+        command(client, "setblock 1034 124 1002 minecraft:shroomlight");
+        command(client, "setblock 1046 124 1008 minecraft:shroomlight");
+        command(client, "setblock 1014 124 1008 minecraft:sea_lantern");
+        command(client, "setblock 1030 124 1002 minecraft:sea_lantern");
+        // Sixteen floor torches along both walls.
+        for (int x = 1004; x <= 1046; x += 6) {
+            command(client, "setblock " + x + " 121 1003 minecraft:torch");
+            command(client, "setblock " + x + " 121 1007 minecraft:torch");
+        }
+        // Moving emissive entities plus the player's held torch provide moving dynamic lights.
+        command(client, "summon minecraft:blaze 1012 122 1006");
+        command(client, "summon minecraft:blaze 1020 123 1004");
+        command(client, "summon minecraft:blaze 1030 122 1007");
+        command(client, "summon minecraft:blaze 1042 123 1005");
+        command(client, "summon minecraft:magma_cube 1016 121 1006");
+        command(client, "summon minecraft:magma_cube 1026 121 1003");
+        command(client, "summon minecraft:magma_cube 1038 121 1006");
+        command(client, "tp @s 1003.5 121.0 1005.5 -90 2");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:torch");
+        boolean giEnabledSetting = hasRestirGiEnabledSetting();
+        boolean giQualitySetting = hasRestirGiQualitySetting();
+        step(client, 5, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(8);
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD.set(0.9f);
+            CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.set(0.008f);
+            CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_MAX_COUNT.set(64);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS.set(1.0f);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_RANGE_MULTIPLIER.set(1.0f);
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
+            setBooleanSetting(true, GI_ENABLED_TOML, GI_ENABLED_KEYS);
+            setIntSetting(1, GI_QUALITY_TOML, GI_QUALITY_KEYS);
+        });
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+
+        // Static view: converged ReSTIR DI + GI comparison.
+        captureWithDebug(client, "static-baseline");
+        if (giEnabledSetting) {
+            step(client, 0, () -> setBooleanSetting(false, GI_ENABLED_TOML, GI_ENABLED_KEYS));
+            step(client, 60, () -> {
+            });
+            captureWithDebug(client, "static-gi-off");
+            step(client, 0, () -> setBooleanSetting(true, GI_ENABLED_TOML, GI_ENABLED_KEYS));
+        }
+        if (giQualitySetting) {
+            step(client, 0, () -> setIntSetting(0, GI_QUALITY_TOML, GI_QUALITY_KEYS));
+            step(client, 60, () -> {
+            });
+            captureWithDebug(client, "static-gi-low");
+            step(client, 0, () -> setIntSetting(2, GI_QUALITY_TOML, GI_QUALITY_KEYS));
+            step(client, 60, () -> {
+            });
+            captureWithDebug(client, "static-gi-high");
+            step(client, 0, () -> setIntSetting(1, GI_QUALITY_TOML, GI_QUALITY_KEYS));
+        }
+        step(client, 0, () -> CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(0));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "static-restir-low");
+        step(client, 0, () -> CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(2));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "static-restir-high");
+        step(client, 0, () -> CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(1));
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(false);
+            setBooleanSetting(false, GI_ENABLED_TOML, GI_ENABLED_KEYS);
+        });
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "static-restir-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            setBooleanSetting(true, GI_ENABLED_TOML, GI_ENABLED_KEYS);
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(0));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "static-dynamic-uniform");
+        step(client, 0, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(1));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "static-dynamic-weighted");
+        step(client, 0, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2));
+        step(client, 40, () -> {
+        });
+
+        // Rapid rotation: freshly disoccluded surfaces with moving lights and held-light sweep.
+        step(client, 0, () -> restirSpinYawPerTick = 3.0f);
+        captureWithDebug(client, "spin-baseline");
+        if (giEnabledSetting) {
+            step(client, 0, () -> setBooleanSetting(false, GI_ENABLED_TOML, GI_ENABLED_KEYS));
+            captureWithDebug(client, "spin-gi-off");
+            step(client, 0, () -> setBooleanSetting(true, GI_ENABLED_TOML, GI_ENABLED_KEYS));
+        }
+        step(client, 0, () -> {
+            restirSpinYawPerTick = 0.0f;
+            setPlayerRotation(client, -90.0f, 2.0f);
+        });
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "spin-settle");
+    }
+
     private static CausticaConfig.RuntimeSetting<?> findSetting(String tomlPath, String... keys) {
         for (CausticaConfig.RuntimeSetting<?> setting : CausticaConfig.settings()) {
             if (tomlPath.equals(setting.tomlPath())) {
@@ -1480,6 +1639,16 @@ public final class VisualTestDriver {
             }
         }
         return null;
+    }
+
+    private static boolean hasRestirGiEnabledSetting() {
+        CausticaConfig.Rt.Lights.RIS_CANDIDATES.get();
+        return findSetting(GI_ENABLED_TOML, GI_ENABLED_KEYS) != null;
+    }
+
+    private static boolean hasRestirGiQualitySetting() {
+        CausticaConfig.Rt.Lights.RIS_CANDIDATES.get();
+        return findSetting(GI_QUALITY_TOML, GI_QUALITY_KEYS) != null;
     }
 
     private static boolean setBooleanSetting(boolean value, String tomlPath, String... keys) {
