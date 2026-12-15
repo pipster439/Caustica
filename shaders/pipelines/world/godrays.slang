@@ -9,6 +9,7 @@ import world_core;
 import sky;
 import math;
 import weather;
+import ambient_effects;
 
 public static const float GODRAY_SHADOW_DISTANCE = 256.0;
 
@@ -62,7 +63,7 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
         float caveSigma;
         weatherFogSigmas(p, worldPush, densityBase, baseY, falloff, densityScale,
                 surfaceSigma, caveSigma);
-        float sigma = surfaceSigma + caveSigma;
+        float sigma = surfaceSigma + caveSigma + ambientMistSigma(p, worldPush);
         float dt = span / float(samples);
         if (sigma > 1.0e-7) {
             float2 rnd = float2(

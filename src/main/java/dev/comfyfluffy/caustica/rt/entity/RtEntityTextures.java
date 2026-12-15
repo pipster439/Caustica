@@ -77,6 +77,15 @@ public final class RtEntityTextures {
     // 1x1 solid-white DynamicTexture for untextured geometry (leash/line ribbons); see whiteSlot().
     private static final Identifier WHITE_LOCATION = Identifier.fromNamespaceAndPath("caustica", "rt_white");
     private boolean whiteRegistered;
+    // Procedural cutout sprites for ambient particles (leaf, firefly glow, mist puff, drip). White
+    // RGB with an alpha shape so per-particle tint supplies the species/glow colour.
+    private static final Identifier[] AMBIENT_LOCATIONS = {
+            Identifier.fromNamespaceAndPath("caustica", "rt_ambient_leaf"),
+            Identifier.fromNamespaceAndPath("caustica", "rt_ambient_firefly"),
+            Identifier.fromNamespaceAndPath("caustica", "rt_ambient_mist"),
+            Identifier.fromNamespaceAndPath("caustica", "rt_ambient_drip")
+    };
+    private final boolean[] ambientRegistered = new boolean[AMBIENT_LOCATIONS.length];
 
     // Cached RenderSetup.TextureBinding#location() (the class is package-private, the method public).
     private Method locationMethod;
@@ -150,6 +159,76 @@ public final class RtEntityTextures {
                     .register(WHITE_LOCATION, new DynamicTexture(() -> "caustica RT white", image));
         }
         return slotForAtlas(WHITE_LOCATION);
+    }
+
+    /**
+     * Bindless slot of a procedural ambient-particle cutout sprite. Kind indexes
+     * {@code AmbientParticles.KIND_LEAF..KIND_DRIP}; each texture is generated once as white RGB
+     * with an alpha mask, registered as a {@link DynamicTexture}, and cached by the atlas path.
+     */
+    public int ambientSpriteSlot(int kind) {
+        if (kind < 0 || kind >= AMBIENT_LOCATIONS.length) {
+            return 0;
+        }
+        if (!ambientRegistered[kind]) {
+            ambientRegistered[kind] = true;
+            try {
+                Minecraft.getInstance().getTextureManager().register(AMBIENT_LOCATIONS[kind],
+                        new DynamicTexture(() -> "caustica RT ambient sprite " + kind,
+                                buildAmbientSprite(kind)));
+            } catch (Throwable t) {
+                warnMaterialOnce("RT ambient sprite texture registration failed for kind " + kind, t);
+            }
+        }
+        return slotForAtlas(AMBIENT_LOCATIONS[kind]);
+    }
+
+    private static NativeImage buildAmbientSprite(int kind) {
+        if (kind == 2) {
+            final int size = 24;
+            NativeImage image = new NativeImage(size, size, false);
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    double dx = (x + 0.5) / size * 2.0 - 1.0;
+                    double dy = (y + 0.5) / size * 2.0 - 1.0;
+                    double r = Math.sqrt(dx * dx + dy * dy);
+                    double lobe = 0.78 + 0.22 * Math.sin((x + 3) * 0.9 + (y * 1.7)) * Math.cos(y * 0.8 - x * 0.4);
+                    double v = Math.max(0.0, 1.0 - r) * 1.35 * lobe;
+                    int a = (int) Math.round(255.0 * Math.min(1.0, v));
+                    image.setPixelABGR(x, y, (a << 24) | 0x00FFFFFF);
+                }
+            }
+            return image;
+        }
+        final int size = 16;
+        NativeImage image = new NativeImage(size, size, false);
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                double dx = (x + 0.5) / size * 2.0 - 1.0;
+                double dy = (y + 0.5) / size * 2.0 - 1.0;
+                double alpha;
+                if (kind == 0) {
+                    // Diagonal pointed leaf silhouette.
+                    double a = (dx + dy) * 0.70710678;
+                    double b = (dx - dy) * 0.70710678;
+                    double shape = (a / 0.86) * (a / 0.86) + (b / 0.34) * (b / 0.34);
+                    alpha = shape <= 1.0 ? 1.0 : 0.0;
+                } else if (kind == 1) {
+                    // Soft radial glow with a brighter core.
+                    double r = Math.sqrt(dx * dx + dy * dy);
+                    alpha = Math.pow(Math.max(0.0, 1.0 - r), 1.4);
+                } else {
+                    // Teardrop drip: round bottom, tapered top.
+                    double taper = dy < 0.0 ? 0.45 + 0.55 * (1.0 + dy) : 1.0;
+                    double shape = (dx / (0.42 * taper)) * (dx / (0.42 * taper))
+                            + (dy / 0.58) * (dy / 0.58);
+                    alpha = shape <= 1.0 ? 1.0 : 0.0;
+                }
+                int a = (int) Math.round(255.0 * Math.max(0.0, Math.min(1.0, alpha)));
+                image.setPixelABGR(x, y, (a << 24) | 0x00FFFFFF);
+            }
+        }
+        return image;
     }
 
     /**

@@ -653,6 +653,80 @@ final class CausticaConfigTest {
     }
 
     @Test
+    void ambientParticlesSettingsExposeDefaultsAndClamps() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting enabled = CausticaConfig.Rt.World.AmbientParticles.ENABLED;
+        CausticaConfig.BooleanSetting leaves = CausticaConfig.Rt.World.AmbientParticles.LEAVES;
+        CausticaConfig.BooleanSetting fireflies = CausticaConfig.Rt.World.AmbientParticles.FIREFLIES;
+        CausticaConfig.BooleanSetting waterfalls = CausticaConfig.Rt.World.AmbientParticles.WATERFALLS;
+        CausticaConfig.BooleanSetting caveDrips = CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS;
+        CausticaConfig.FloatSetting density = CausticaConfig.Rt.World.AmbientParticles.DENSITY;
+        CausticaConfig.IntSetting radius = CausticaConfig.Rt.World.AmbientParticles.RADIUS;
+        CausticaConfig.IntSetting quality = CausticaConfig.Rt.World.AmbientParticles.QUALITY;
+        assertEquals(true, enabled.defaultValue());
+        assertEquals(true, leaves.defaultValue());
+        assertEquals(true, fireflies.defaultValue());
+        assertEquals(true, waterfalls.defaultValue());
+        assertEquals(true, caveDrips.defaultValue());
+        assertEquals(1.0f, density.defaultValue(), 1.0e-6f);
+        assertEquals(32, radius.defaultValue());
+        assertEquals(1, quality.defaultValue());
+        for (String key : new String[]{
+                "world.ambient-particles.enabled",
+                "world.ambient-particles.leaves",
+                "world.ambient-particles.fireflies",
+                "world.ambient-particles.waterfalls",
+                "world.ambient-particles.cave-drips",
+                "world.ambient-particles.density",
+                "world.ambient-particles.radius",
+                "world.ambient-particles.quality"}) {
+            assertTrue(CausticaConfig.settings().stream()
+                    .anyMatch(setting -> setting.tomlPath().equals(key)), key);
+        }
+        boolean prevEnabled = enabled.value();
+        boolean prevLeaves = leaves.value();
+        boolean prevFireflies = fireflies.value();
+        boolean prevWaterfalls = waterfalls.value();
+        boolean prevDrips = caveDrips.value();
+        float prevDensity = density.value();
+        int prevRadius = radius.value();
+        int prevQuality = quality.value();
+        try {
+            density.set(-1.0f);
+            assertEquals(0.0f, density.value(), 1.0e-6f);
+            density.set(9.0f);
+            assertEquals(2.0f, density.value(), 1.0e-6f);
+            radius.set(1);
+            assertEquals(16, radius.value());
+            radius.set(128);
+            assertEquals(64, radius.value());
+            quality.set(2);
+            assertEquals(2, quality.value());
+            quality.set(7);
+            assertEquals(1, quality.value());
+            enabled.set(false);
+            leaves.set(false);
+            fireflies.set(false);
+            waterfalls.set(false);
+            caveDrips.set(false);
+            assertEquals(false, enabled.value());
+            assertEquals(false, leaves.value());
+            assertEquals(false, fireflies.value());
+            assertEquals(false, waterfalls.value());
+            assertEquals(false, caveDrips.value());
+        } finally {
+            enabled.set(prevEnabled);
+            leaves.set(prevLeaves);
+            fireflies.set(prevFireflies);
+            waterfalls.set(prevWaterfalls);
+            caveDrips.set(prevDrips);
+            density.set(prevDensity);
+            radius.set(prevRadius);
+            quality.set(prevQuality);
+        }
+    }
+
+    @Test
     void causticsSnowAndPrecipitationSettingsHaveExpectedDefaultsAndChoices() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting caustics = CausticaConfig.Rt.Weather.CAUSTICS_ENABLED;

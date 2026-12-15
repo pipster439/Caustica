@@ -448,8 +448,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     uint rayCone = payload.rayCone;
 
     // Particle billboard: same geom-table/UV/bindless-atlas path as entities. Albedo is atlas texel *
-    // per-particle colour; raygen treats material 2 as a primary-visible diffuse receiver with no
-    // emission or specular response. Reached only by the primary ray (instance mask 0x02). Cutout: rahit.
+    // per-particle colour; raygen treats material 2 as a primary-visible diffuse receiver with
+    // optional emission (per-prim normal.w carries HDR emitter luminance for fireflies) and no
+    // specular response. Reached only by the primary ray (instance mask 0x02). Cutout: rahit.
     if ((InstanceID() & PARTICLE_BIT) != 0u) {
         uint idx = InstanceID() & IDX_MASK;
         EntityGeom g = ConstPtr<EntityGeom>(pc.entityTableAddr)[idx];
@@ -489,8 +490,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             payload.motionPrev = half3(g.rigidDisp.xyz);
         }
         payload.f0 = half3(0.0h, 0.0h, 0.0h);
-        payloadSetPacked(payload, MATERIAL_PARTICLE, 1.0, 0.0, 0.0, 0.0,
-                1.0, 0.0, EMISSION_SOURCE_NONE);
+        float particleEmission = max(pr.normal.w, 0.0);
+        payloadSetPacked(payload, MATERIAL_PARTICLE, 1.0, 0.0, particleEmission, 0.0,
+                1.0, 0.0, particleEmission > 0.0 ? EMISSION_SOURCE_UNIFORM : EMISSION_SOURCE_NONE);
         rainStoreSurfaceMeta(payload, -1.0, pn.y);
         return;
     }

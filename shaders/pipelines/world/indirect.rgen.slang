@@ -637,9 +637,14 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
 
         // Particles (material == 2): camera-facing receiver billboard. The instance mask keeps particles
         // off secondary rays, so this only fires at bounce 0; they receive direct light and one diffuse
-        // path continuation into the scene, but never appear in shadows/reflections/GI or emit radiance.
+        // path continuation into the scene, and emissive fireflies add their HDR emitter luminance
+        // directly while the dynamic light pool carries the scene illumination they cast.
         if (material == MATERIAL_PARTICLE) {
             float3 albedo = payloadAlbedo();
+            float particleEmission = payloadEmission();
+            if (particleEmission > 0.0) {
+                L += throughput * albedo * particleEmission;
+            }
 
             float3 lightDir = celestialLight.dir;
             float lightHalfAngle = celestialLight.halfAngle;

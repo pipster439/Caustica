@@ -162,6 +162,17 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 + " wind=" + CausticaConfig.Rt.Weather.WIND_SPEED.get()
                 + " storm=" + CausticaConfig.Rt.Weather.MANUAL_THUNDER.get()
                 + " " + (terrain == null ? "not-ready" : terrain.foliageDebugSummary()));
+        displayer.addLine("Caustica Ambient: "
+                + (CausticaConfig.Rt.World.AmbientParticles.ENABLED.get() ? "on" : "off")
+                + " leaves=" + (CausticaConfig.Rt.World.AmbientParticles.LEAVES.get() ? "on" : "off")
+                + " fireflies=" + (CausticaConfig.Rt.World.AmbientParticles.FIREFLIES.get() ? "on" : "off")
+                + " waterfalls=" + (CausticaConfig.Rt.World.AmbientParticles.WATERFALLS.get() ? "on" : "off")
+                + " drips=" + (CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS.get() ? "on" : "off")
+                + " density=" + CausticaConfig.Rt.World.AmbientParticles.DENSITY.get()
+                + " r=" + CausticaConfig.Rt.World.AmbientParticles.RADIUS.get()
+                + " q=" + CausticaConfig.Rt.World.AmbientParticles.QUALITY.get()
+                + " " + dev.comfyfluffy.caustica.rt.ambient.AmbientParticleSystem.INSTANCE.debugSummary()
+                + " " + composite.dynamicLightDebugSummary());
     }
 
     @Override

@@ -12,6 +12,7 @@ public final class DynamicLightSourceId {
     public static final int KIND_BURNING = 3;
     public static final int KIND_MOB = 4;
     public static final int KIND_PROJECTILE = 5;
+    public static final int KIND_FIREFLY = 6;
 
     private static final long GOLDEN = 0x9E3779B97F4A7C15L;
 
@@ -33,6 +34,11 @@ public final class DynamicLightSourceId {
 
     public static long entity(int kind, UUID entity) {
         return of(kind, entity.getMostSignificantBits(), entity.getLeastSignificantBits(), 0);
+    }
+
+    /** Stable id for one ambient firefly slot; the slot index keeps it distinct across emissive particles. */
+    public static long firefly(long stableSeed, int slotIndex) {
+        return of(KIND_FIREFLY, stableSeed, 0L, slotIndex);
     }
 
     static long of(int kind, long most, long least, int variant) {

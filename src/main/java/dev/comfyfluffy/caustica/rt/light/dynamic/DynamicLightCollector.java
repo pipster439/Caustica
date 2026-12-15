@@ -19,6 +19,7 @@ import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.IdentityHashMap;
+import java.util.List;
 
 /**
  * Render-thread collector for point-light emitters that are not part of the static block-light
@@ -42,16 +43,44 @@ public final class DynamicLightCollector {
     private final IdentityHashMap<EntityType<?>, EntityRule> entityRules = new IdentityHashMap<>();
     private final BlockPos.MutableBlockPos fluidPos = new BlockPos.MutableBlockPos();
 
+    /**
+     * External point-light proposal (ambient fireflies) supplied by another per-frame producer.
+     * Positions are world-space; {@code fade} scales intensity for pulse/smooth fade without
+     * changing the finite support radius.
+     */
+    public record AmbientOffer(long sourceId, double x, double y, double z,
+                               DynamicLightProfile profile, float intensityScale, float fade) {
+    }
+
     public DynamicLightAccumulator collect(ClientLevel level,
                                            double camX, double camY, double camZ,
                                            int originX, int originY, int originZ,
                                            int maxCount, float brightness,
                                            float rangeMultiplier, boolean underwaterExtinguish) {
+        return collect(level, camX, camY, camZ, originX, originY, originZ, maxCount, brightness,
+                rangeMultiplier, underwaterExtinguish, List.of());
+    }
+
+    public DynamicLightAccumulator collect(ClientLevel level,
+                                           double camX, double camY, double camZ,
+                                           int originX, int originY, int originZ,
+                                           int maxCount, float brightness,
+                                           float rangeMultiplier, boolean underwaterExtinguish,
+                                           List<AmbientOffer> ambientOffers) {
         RenderSystem.assertOnRenderThread();
         accumulator.begin(maxCount, brightness, rangeMultiplier,
                 camX, camY, camZ, originX, originY, originZ);
         if (level == null || maxCount <= 0) {
             return accumulator;
+        }
+        if (ambientOffers != null) {
+            for (AmbientOffer offer : ambientOffers) {
+                if (offer == null || offer.profile() == null) {
+                    continue;
+                }
+                accumulator.offer(offer.sourceId(), offer.x(), offer.y(), offer.z(),
+                        offer.profile(), offer.intensityScale(), offer.fade(), 0.02f, 0);
+            }
         }
 
         float partialTick = Minecraft.getInstance().getDeltaTracker()

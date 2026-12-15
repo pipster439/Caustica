@@ -161,6 +161,7 @@ public final class VisualTestDriver {
             case "accept-end" -> buildAcceptEnd(client);
             case "rain-fixes" -> buildRainFixes(client);
             case "waving-foliage-ab" -> buildWavingFoliageAb(client);
+            case "ambient-particles-ab" -> buildAmbientParticlesAb(client);
             default -> {
             }
         }
@@ -2941,6 +2942,144 @@ public final class VisualTestDriver {
         captureWithDebug(client, "waving-foliage-on-restored");
     }
 
+    private static void buildAmbientParticlesAb(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "forceload add -16 -16 32 24");
+        command(client, "fill -12 118 -12 30 118 22 stone");
+        command(client, "fill -12 119 -12 30 119 22 grass_block");
+        // Wetland pond and grass/flower hosts for night fireflies.
+        command(client, "fill -3 119 5 3 119 11 water");
+        command(client, "fill -5 120 1 5 120 3 short_grass");
+        command(client, "fill -4 120 4 4 120 4 short_grass");
+        command(client, "setblock -4 120 4 minecraft:poppy");
+        command(client, "setblock -2 120 4 minecraft:dandelion");
+        command(client, "setblock 1 120 4 minecraft:cornflower");
+        command(client, "setblock 3 120 4 minecraft:allium");
+        // Species-coloured canopies close to the camera (oak, birch, cherry).
+        command(client, "fill -6 120 10 -6 121 10 oak_log");
+        command(client, "fill -9 122 7 -3 126 13 oak_leaves");
+        command(client, "fill 6 120 10 6 121 10 birch_log");
+        command(client, "fill 3 122 7 9 126 13 birch_leaves");
+        command(client, "fill 0 120 14 0 121 14 cherry_log");
+        command(client, "fill -3 121 12 3 125 17 cherry_leaves");
+        // Falling-water column over a pool for waterfall mist.
+        command(client, "fill 5 119 6 9 119 10 water");
+        command(client, "fill 7 120 8 7 123 8 water");
+        // Enclosed cave chamber with water floor, stone ceiling, and glowstone lighting for drips.
+        command(client, "fill 17 118 -11 29 128 0 stone");
+        command(client, "fill 19 120 -9 27 126 -2 air");
+        command(client, "fill 19 119 -9 27 119 -2 water");
+        command(client, "setblock 20 125 -3 minecraft:glowstone");
+        command(client, "setblock 26 125 -8 minecraft:glowstone");
+        command(client, "tp @s 0.5 120.0 0.5 0 8");
+        step(client, 160, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.WIND_SPEED.set(10.0f);
+            CausticaConfig.Rt.Weather.WIND_DIRECTION.set(45.0f);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.World.AmbientParticles.ENABLED.set(true);
+            CausticaConfig.Rt.World.AmbientParticles.LEAVES.set(true);
+            CausticaConfig.Rt.World.AmbientParticles.FIREFLIES.set(true);
+            CausticaConfig.Rt.World.AmbientParticles.WATERFALLS.set(true);
+            CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS.set(true);
+            CausticaConfig.Rt.World.AmbientParticles.DENSITY.set(1.0f);
+            CausticaConfig.Rt.World.AmbientParticles.RADIUS.set(32);
+            CausticaConfig.Rt.World.AmbientParticles.QUALITY.set(1);
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 120, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "ambient-leaves-wind-on");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.WIND_SPEED.set(0.0f));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "ambient-leaves-wind-off");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.WIND_SPEED.set(10.0f));
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.LEAVES.set(false));
+        step(client, 10, () -> {
+        });
+        captureWithDebug(client, "ambient-leaves-off");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.LEAVES.set(true));
+        step(client, 90, () -> {
+        });
+        captureWithDebug(client, "ambient-leaves-on-restored");
+        command(client, "tp @s 2.5 120.0 2.5 -35 5");
+        step(client, 120, () -> {
+        });
+        captureWithDebug(client, "ambient-waterfalls-on");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.WATERFALLS.set(false));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "ambient-waterfalls-off");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.WATERFALLS.set(true));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "ambient-waterfalls-on-restored");
+        command(client, "tp @s 0.5 120.0 0.5 0 4");
+        command(client, "time set 18000");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
+        });
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "ambient-fireflies-night-on");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.FIREFLIES.set(false));
+        step(client, 25, () -> {
+        });
+        captureWithDebug(client, "ambient-fireflies-night-off");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.FIREFLIES.set(true));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "ambient-fireflies-night-on-restored");
+        command(client, "time set 6000");
+        step(client, 1, () -> CausticaConfig.Rt.Exposure.MODE.set("auto"));
+        step(client, 120, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "ambient-fireflies-day");
+        command(client, "tp @s 23.5 121.0 -8.5 0 -18");
+        step(client, 1, () -> CausticaConfig.Rt.Exposure.MODE.set("auto"));
+        step(client, 140, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "ambient-drips-on");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS.set(false));
+        step(client, 90, () -> {
+        });
+        captureWithDebug(client, "ambient-drips-off");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS.set(true));
+        step(client, 160, () -> {
+        });
+        captureWithDebug(client, "ambient-drips-on-restored");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.ENABLED.set(false));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "ambient-all-off");
+        step(client, 1, () -> CausticaConfig.Rt.World.AmbientParticles.ENABLED.set(true));
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "ambient-all-on-restored");
+    }
+
     private static void buildRainFixes(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "forceload add -16 -16 16 16");
@@ -3435,6 +3574,19 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.World.WavingFoliage.STRENGTH.get(),
                 CausticaConfig.Rt.World.WavingFoliage.QUALITY.get(),
                 terrain == null ? "not-ready" : terrain.foliageDebugSummary());
+        CausticaMod.LOGGER.info(
+                "visual test {}: ambientParticles={} leaves={} fireflies={} waterfalls={} caveDrips={} density={} radius={} quality={} ambientStats={} {}",
+                label,
+                CausticaConfig.Rt.World.AmbientParticles.ENABLED.get(),
+                CausticaConfig.Rt.World.AmbientParticles.LEAVES.get(),
+                CausticaConfig.Rt.World.AmbientParticles.FIREFLIES.get(),
+                CausticaConfig.Rt.World.AmbientParticles.WATERFALLS.get(),
+                CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS.get(),
+                CausticaConfig.Rt.World.AmbientParticles.DENSITY.get(),
+                CausticaConfig.Rt.World.AmbientParticles.RADIUS.get(),
+                CausticaConfig.Rt.World.AmbientParticles.QUALITY.get(),
+                dev.comfyfluffy.caustica.rt.ambient.AmbientParticleSystem.INSTANCE.debugSummary(),
+                composite.dynamicLightDebugSummary());
     }
 
     private static void finish(Minecraft client) {

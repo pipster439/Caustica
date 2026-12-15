@@ -11,6 +11,7 @@ import org.lwjgl.vulkan.VK10;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -42,6 +43,21 @@ public final class RtDynamicLightBuffer {
                        int terrainOriginX, int terrainOriginY, int terrainOriginZ,
                        RtGpuExecutor.GraphicsUse graphicsUse,
                        RtGpuExecutor.GraphicsUseWaiter graphicsUseWaiter) {
+        update(ctx, level, camX, camY, camZ, terrainOriginX, terrainOriginY, terrainOriginZ,
+                graphicsUse, graphicsUseWaiter, List.of());
+    }
+
+    /**
+     * Collect and publish this frame's lights including external offers (ambient fireflies). Call on
+     * the render thread after the frame's {@link RtGpuExecutor.GraphicsUse} has been reserved and
+     * before world push constants are written.
+     */
+    public void update(RtContext ctx, ClientLevel level,
+                       double camX, double camY, double camZ,
+                       int terrainOriginX, int terrainOriginY, int terrainOriginZ,
+                       RtGpuExecutor.GraphicsUse graphicsUse,
+                       RtGpuExecutor.GraphicsUseWaiter graphicsUseWaiter,
+                       List<DynamicLightCollector.AmbientOffer> ambientOffers) {
         RenderSystem.assertOnRenderThread();
         if (destroyed) {
             throw new IllegalStateException("Dynamic-light buffer was destroyed");
@@ -69,7 +85,8 @@ public final class RtDynamicLightBuffer {
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_MAX_COUNT.value(),
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS.value(),
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_RANGE_MULTIPLIER.value(),
-                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_UNDERWATER_EXTINGUISH.value());
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_UNDERWATER_EXTINGUISH.value(),
+                ambientOffers);
         count = accumulator.count();
         active = count > 0;
         fadeActive = accumulator.fadeActive();

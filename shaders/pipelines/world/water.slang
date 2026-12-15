@@ -17,6 +17,7 @@
 import world_common;
 import world_core;
 import medium;
+import ambient_effects;
 
 public static const float WATER_WAVE_STRENGTH = 0.3;  // slope scale (higher = choppier glints / more broken reflections)
 public static const float WAVE_SPEED = 0.8;           // global time scale; dispersion keeps relative speeds physical
@@ -120,6 +121,9 @@ public void waterWaveSpectrum<let WITH_DT : int>(float2 p, float t, float footpr
 public float2 waterWaveGrad(float2 p, float t, float footprint) {
     float2 grad, gradDt;
     waterWaveSpectrum<0>(p, t, footprint, grad, gradDt);
+    // Drip-excited concentric ripples ride the same gradient field as the wind spectrum so
+    // reflections, refraction blur, and caustics all react to the same wave event.
+    grad += ambientRippleGradientAt(p, t, footprint);
     return grad;
 }
 
@@ -135,6 +139,8 @@ public void waterWaveGradTemporal(float2 p, float currentT, float previousT, flo
     float2 gradDt;
     waterWaveSpectrum<1>(p, currentT, footprint, currentGrad, gradDt);
     previousGrad = currentGrad - (currentT - previousT) * WAVE_SPEED * gradDt;
+    currentGrad += ambientRippleGradientAt(p, currentT, footprint);
+    previousGrad += ambientRippleGradientAt(p, previousT, footprint);
 }
 
 // Perturb a (near-)horizontal water surface normal by the wave field. Flowing side faces (|n.y| small)

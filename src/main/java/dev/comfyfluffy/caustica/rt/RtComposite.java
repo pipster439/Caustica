@@ -20,6 +20,8 @@ import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float3;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float4;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Int4;
 import dev.comfyfluffy.caustica.rt.light.dynamic.RtDynamicLightBuffer;
+import dev.comfyfluffy.caustica.rt.ambient.AmbientParticleSystem;
+import dev.comfyfluffy.caustica.rt.ambient.RtAmbientEffectsBuffer;
 import dev.comfyfluffy.caustica.rt.light.restir.RtGiReservoirBuffer;
 import dev.comfyfluffy.caustica.rt.light.restir.RtReservoirBuffer;
 import dev.comfyfluffy.caustica.rt.light.restir.RtRisPool;
@@ -319,6 +321,8 @@ public final class RtComposite {
     private final RtRainHeightmap rainHeightmap = RtRainHeightmap.INSTANCE;
     private final RtExposure exposure = new RtExposure();
     private final RtDynamicLightBuffer dynamicLights = new RtDynamicLightBuffer();
+    private final RtAmbientEffectsBuffer ambientEffects = new RtAmbientEffectsBuffer();
+    private long ambientLastNanos;
     private final RtReservoirBuffer reservoirs = new RtReservoirBuffer();
     private final RtGiReservoirBuffer giReservoirs = new RtGiReservoirBuffer();
     private final RtRisPool risPool = new RtRisPool();
@@ -406,6 +410,13 @@ public final class RtComposite {
     /** Dynamic point-light block level ({@code 0..15}) at a world-space position. */
     public int dynamicLightLevelAt(double worldX, double worldY, double worldZ) {
         return dynamicLights.lightLevelAt(worldX, worldY, worldZ);
+    }
+
+    /** Dynamic-light pool occupancy and publication state for F3 and visual-test logs. */
+    public String dynamicLightDebugSummary() {
+        return "dynLights=" + dynamicLights.count() + "/" + dynamicLights.capacity()
+                + (dynamicLights.active() ? "" : "(off)")
+                + " gen=" + dynamicLights.generation();
     }
 
     /**
@@ -1467,20 +1478,6 @@ public final class RtComposite {
             if (CausticaConfig.Rt.Materials.WATER_PBR.value()) {
                 flags |= 1 << 22;
             }
-            float preHalfResFogDensity = SkyEnvironment.effectiveFogDensity(skyMode, weather.fogDensity());
-            float preHalfResCaveDust = SkyEnvironment.effectiveCaveDustDensity(skyMode,
-                    CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value(),
-                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value());
-            boolean fogHalfResActive = CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.value()
-                    && (flags & 0b01) == 0
-                    && (preHalfResFogDensity > 0f || preHalfResCaveDust > 0f)
-                    && fogHalfResPipeline != null && fogHalfResPipeline.ready();
-            if (fogHalfResActive) {
-                flags |= 1 << 25;
-            }
-            float fogHalfResPack = fogHalfResActive
-                    ? 1f + CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.value() : 0f;
-
             // Auto-exposure gets a scene-aware bias only after the camera medium and solar elevation are
             // known. Manual exposure ignores it, and the bias is applied inside the resolve's absolute
             // clamp so it can lift dark underwater/night scenes without overriding highlight protection.
@@ -1491,6 +1488,8 @@ public final class RtComposite {
                     * (float) (Math.PI / 180.0);
             float noonTilt = LOOK.sky().sunNoonSouthTiltDegrees() * (float) (Math.PI / 180.0);
             boolean night = Math.cos(noonTilt) * Math.cos(sunAngle) < -0.02f;
+            float nightFactor = Math.clamp(
+                    (float) ((-(Math.cos(noonTilt) * Math.cos(sunAngle)) - 0.02) / 0.16), 0f, 1f);
             var player = Minecraft.getInstance().player;
             boolean nightVision = player != null && player.hasEffect(MobEffects.NIGHT_VISION);
             boolean conduitPower = player != null && player.hasEffect(MobEffects.CONDUIT_POWER);
@@ -1520,21 +1519,6 @@ public final class RtComposite {
                 sceneFlags |= RtExposure.SCENE_FLAG_WATER_BREATHING;
             }
             exposure.beginFrame(graphicsUseWaiter, sceneEvBias, sceneFlags);
-            dynamicLights.update(ctx, level, camX, camY, camZ,
-                    terrain.blockX, terrain.blockY, terrain.blockZ,
-                    graphicsUse, graphicsUseWaiter);
-            if (dynamicLights.active()) {
-                flags |= 1 << 13;
-            }
-            if (dynamicLights.fadeActive()) {
-                flags |= 1 << 15;
-            }
-            if (terrain.lodTableAddress() != 0L) {
-                flags |= 1 << 14;
-            }
-            if (CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.value()) {
-                flags |= 1 << 28;
-            }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint
             // comes from the primitive; this is the fallback for a camera already inside the medium.
@@ -1560,6 +1544,55 @@ public final class RtComposite {
             // ripple pattern stays fixed in the world as the player moves and the rebase origin shifts.
             Float4 waterAnchor = new Float4(terrain.blockX & WATER_ANCHOR_MASK,
                     terrain.blockZ & WATER_ANCHOR_MASK, priorWaterWaveTime, cameraWaterDepth);
+
+            // Ambient micro-ecology simulation: leaves, fireflies, waterfall mist, and cave drips.
+            // Firefly light offers feed the dynamic light pool below; ripple/mist records publish
+            // through the ambient-effects ring before world push constants are written.
+            long ambientNow = System.nanoTime();
+            float ambientDt = ambientLastNanos == 0L ? (1f / 60f)
+                    : (float) ((ambientNow - ambientLastNanos) / 1.0e9);
+            ambientLastNanos = ambientNow;
+            AmbientParticleSystem.INSTANCE.update(level, camX, camY, camZ, weather,
+                    waterWaveTime, priorWaterWaveTime, nightFactor, ambientDt);
+            ambientEffects.update(ctx, AmbientParticleSystem.INSTANCE.rippleOutputs(),
+                    AmbientParticleSystem.INSTANCE.mistOutputs(),
+                    waterWaveTime, priorWaterWaveTime,
+                    terrain.blockX, terrain.blockY, terrain.blockZ,
+                    graphicsUse, graphicsUseWaiter);
+            if (ambientEffects.active()) {
+                flags |= 1 << 29;
+            }
+
+            float preHalfResFogDensity = SkyEnvironment.effectiveFogDensity(skyMode, weather.fogDensity());
+            float preHalfResCaveDust = SkyEnvironment.effectiveCaveDustDensity(skyMode,
+                    CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value());
+            boolean fogHalfResActive = CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.value()
+                    && (flags & 0b01) == 0
+                    && (preHalfResFogDensity > 0f || preHalfResCaveDust > 0f || ambientEffects.hasMist())
+                    && fogHalfResPipeline != null && fogHalfResPipeline.ready();
+            if (fogHalfResActive) {
+                flags |= 1 << 25;
+            }
+            float fogHalfResPack = fogHalfResActive
+                    ? 1f + CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.value() : 0f;
+
+            dynamicLights.update(ctx, level, camX, camY, camZ,
+                    terrain.blockX, terrain.blockY, terrain.blockZ,
+                    graphicsUse, graphicsUseWaiter,
+                    AmbientParticleSystem.INSTANCE.lightOffers());
+            if (dynamicLights.active()) {
+                flags |= 1 << 13;
+            }
+            if (dynamicLights.fadeActive()) {
+                flags |= 1 << 15;
+            }
+            if (terrain.lodTableAddress() != 0L) {
+                flags |= 1 << 14;
+            }
+            if (CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.value()) {
+                flags |= 1 << 28;
+            }
 
             // Rebuild the TLAS this frame from static section instances merged with dynamic entity
             // instances, bind it into the pipeline's descriptor ring, record the build, then barrier so
@@ -1710,7 +1743,8 @@ public final class RtComposite {
                     roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress,
                     new Float4(weather.cumulusWeight(), weather.stratusWeight(),
                             weather.cumulonimbusWeight(),
-                            CausticaConfig.Rt.Weather.CLOUD_BLENDED_STYLE.value() ? 1f : 0f)
+                            CausticaConfig.Rt.Weather.CLOUD_BLENDED_STYLE.value() ? 1f : 0f),
+                    ambientEffects.bufferAddress()
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);
             // Upload any entity textures registered this frame into the bindless set before the trace.
@@ -2196,6 +2230,8 @@ public final class RtComposite {
         }
         destroyGuideImages();
         dynamicLights.destroy();
+        ambientEffects.destroy();
+        AmbientParticleSystem.INSTANCE.reset();
         reservoirs.destroy();
         giReservoirs.destroy();
         risPool.destroy();

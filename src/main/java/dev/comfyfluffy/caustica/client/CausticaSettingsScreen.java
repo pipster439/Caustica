@@ -132,6 +132,23 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 "caustica.options.unit.scale"));
         list.addBig(qualityOption("caustica.options.world.wavingFoliageQuality",
                 CausticaConfig.Rt.World.WavingFoliage.QUALITY));
+        list.addBig(boolOption("caustica.options.world.ambientParticles",
+                CausticaConfig.Rt.World.AmbientParticles.ENABLED));
+        list.addBig(boolOption("caustica.options.world.ambientParticlesLeaves",
+                CausticaConfig.Rt.World.AmbientParticles.LEAVES));
+        list.addBig(boolOption("caustica.options.world.ambientParticlesFireflies",
+                CausticaConfig.Rt.World.AmbientParticles.FIREFLIES));
+        list.addBig(boolOption("caustica.options.world.ambientParticlesWaterfalls",
+                CausticaConfig.Rt.World.AmbientParticles.WATERFALLS));
+        list.addBig(boolOption("caustica.options.world.ambientParticlesCaveDrips",
+                CausticaConfig.Rt.World.AmbientParticles.CAVE_DRIPS));
+        list.addBig(floatOption("caustica.options.world.ambientParticlesDensity",
+                CausticaConfig.Rt.World.AmbientParticles.DENSITY, 0, 200, 100.0f, "%.2f",
+                "caustica.options.unit.scale"));
+        list.addBig(intOption("caustica.options.world.ambientParticlesRadius",
+                CausticaConfig.Rt.World.AmbientParticles.RADIUS, 16, 64, "caustica.options.unit.blocks"));
+        list.addBig(qualityOption("caustica.options.world.ambientParticlesQuality",
+                CausticaConfig.Rt.World.AmbientParticles.QUALITY));
 
         list.addHeader(Component.translatable("caustica.options.lighting.header"));
         list.addBig(boolOption("caustica.options.lighting.dynamicLights",

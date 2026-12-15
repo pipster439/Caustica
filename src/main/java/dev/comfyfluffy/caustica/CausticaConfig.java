@@ -114,6 +114,10 @@ public final class CausticaConfig {
             Rt.Materials.DIELECTRIC_GGX, Rt.Materials.WATER_PBR,
             Rt.World.WavingFoliage.ENABLED, Rt.World.WavingFoliage.RADIUS,
             Rt.World.WavingFoliage.STRENGTH, Rt.World.WavingFoliage.QUALITY,
+            Rt.World.AmbientParticles.ENABLED, Rt.World.AmbientParticles.LEAVES,
+            Rt.World.AmbientParticles.FIREFLIES, Rt.World.AmbientParticles.WATERFALLS,
+            Rt.World.AmbientParticles.CAVE_DRIPS, Rt.World.AmbientParticles.DENSITY,
+            Rt.World.AmbientParticles.RADIUS, Rt.World.AmbientParticles.QUALITY,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
         };
@@ -1199,6 +1203,47 @@ public final class CausticaConfig {
                                 1, List.of(0, 1, 2));
 
                 private WavingFoliage() {
+                }
+            }
+
+            /**
+             * Ambient block-driven micro-ecology: drifting tree leaves, night wetland fireflies that
+             * also feed the dynamic point-light pool, waterfall mist and cave drip ripples.
+             */
+            public static final class AmbientParticles {
+                public static final BooleanSetting ENABLED =
+                        bool("caustica.rt.world.ambientParticles.enabled",
+                                "world.ambient-particles.enabled", true);
+                /** Falling leaves shed by tree canopies, coloured by tree species. */
+                public static final BooleanSetting LEAVES =
+                        bool("caustica.rt.world.ambientParticles.leaves",
+                                "world.ambient-particles.leaves", true);
+                /** Night wetland fireflies rendered as emissive billboards and dynamic point lights. */
+                public static final BooleanSetting FIREFLIES =
+                        bool("caustica.rt.world.ambientParticles.fireflies",
+                                "world.ambient-particles.fireflies", true);
+                /** Waterfall base mist: volumetric scatter sources plus soft rising spray billboards. */
+                public static final BooleanSetting WATERFALLS =
+                        bool("caustica.rt.world.ambientParticles.waterfalls",
+                                "world.ambient-particles.waterfalls", true);
+                /** Cave ceiling drips and the concentric water ripples they excite. */
+                public static final BooleanSetting CAVE_DRIPS =
+                        bool("caustica.rt.world.ambientParticles.caveDrips",
+                                "world.ambient-particles.cave-drips", true);
+                /** Uniform spawn-density multiplier for all ambient particle families. */
+                public static final FloatSetting DENSITY =
+                        clampedFloat("caustica.rt.world.ambientParticles.density",
+                                "world.ambient-particles.density", 1.0f, 0.0f, 2.0f);
+                /** Scan and visibility radius in blocks around the camera. */
+                public static final IntSetting RADIUS =
+                        clampedInt("caustica.rt.world.ambientParticles.radius",
+                                "world.ambient-particles.radius", 32, 16, 64);
+                /** 0 = Low (sparse scan/particles), 1 = Medium, 2 = High (+ denser scan and extra flutter). */
+                public static final IntSetting QUALITY =
+                        intChoice("caustica.rt.world.ambientParticles.quality",
+                                "world.ambient-particles.quality", 1, List.of(0, 1, 2));
+
+                private AmbientParticles() {
                 }
             }
 

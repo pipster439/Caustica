@@ -77,7 +77,7 @@ public struct WorldPush {
     // bit20 dielectric emission, bit21 dielectric GGX, bit22 water material page,
     // bit23 cutout ray-cone LOD, bit24 AO separated from specular/emission, bit25 half-res camera fog/god-rays,
     // bit26 cloud transmittance map active, bit27 fast-high cloud lighting path,
-    // bit28 far-LOD dynamic point-light NEE.
+    // bit28 far-LOD dynamic point-light NEE; bit29 ambient effects buffer published.
     public uint     flags;
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
@@ -168,6 +168,9 @@ public struct WorldPush {
     // x cumulus weight, y stratus weight, z cumulonimbus weight (normalized, sum 1), w continuous
     // style blend enable (1 = blend weights continuously, 0 = discrete style switch).
     public float4   weatherCloudStyle;
+    // Ambient effects ring slot: AmbientEffects header + drip ripple events + waterfall mist
+    // sources (0 = none published).
+    public uint64_t ambientEffectsAddr;
 };
 
 // Dynamic point light emitted by a held/dropped item, burning entity, or emissive mob. Positions are
@@ -206,6 +209,7 @@ public static const uint WORLD_FLAG_FOG_HALF_RES = 1u << 25u;
 public static const uint WORLD_FLAG_CLOUD_MAP = 1u << 26u;
 public static const uint WORLD_FLAG_CLOUD_FAST_HIGH = 1u << 27u;
 public static const uint WORLD_FLAG_LOD_DYNAMIC_LIGHTS = 1u << 28u;
+public static const uint WORLD_FLAG_AMBIENT_EFFECTS = 1u << 29u;
 public static const uint WORLD_FLAG_SNOW = 1u << 10u;
 
 // Underwater light shafts, wave refraction blur, and depth-tinted water fill are enabled by the

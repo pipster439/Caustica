@@ -40,6 +40,7 @@ import dev.comfyfluffy.caustica.rt.RtGpuExecutor.GraphicsUse;
 import dev.comfyfluffy.caustica.rt.RtGpuExecutor.GraphicsUseWaiter;
 import dev.comfyfluffy.caustica.rt.RtGpuExecutor.TrackedGraphicsUse;
 import dev.comfyfluffy.caustica.rt.accel.RtAccel;
+import dev.comfyfluffy.caustica.rt.ambient.AmbientParticleSystem;
 import dev.comfyfluffy.caustica.rt.accel.RtBuffer;
 import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
 
@@ -948,7 +949,8 @@ public final class RtEntities {
     private void captureParticles(RtContext ctx, FrameBuild build, Minecraft mc, float partial,
                                   int rbx, int rby, int rbz, Matrix4f projection, Matrix4f viewRotation) {
         int particleLimit = maxParticles();
-        if (!particlesEnabled() || particleLimit == 0 || build.full()) {
+        boolean vanillaEnabled = particlesEnabled() && particleLimit > 0;
+        if (build.full()) {
             particlePrev.clear();
             particleCur.clear();
             return;
@@ -957,13 +959,9 @@ public final class RtEntities {
         if (cam == null) {
             return;
         }
-        Map<ParticleRenderType, ParticleGroup<?>> groups =
-                ((ParticleEngineAccessor) mc.particleEngine).caustica$getParticleGroups();
-        if (groups == null || groups.isEmpty()) {
-            particlePrev.clear();
-            particleCur.clear();
-            return;
-        }
+        Map<ParticleRenderType, ParticleGroup<?>> groups = vanillaEnabled
+                ? ((ParticleEngineAccessor) mc.particleEngine).caustica$getParticleGroups()
+                : null;
         capture.reset();
         capture.currentAlphaBucket = RtAccel.ENTITY_BUCKET_ANY_HIT;
         particleDisp.clear();
@@ -979,46 +977,48 @@ public final class RtEntities {
         cur.clear();
         int particlesCaptured = 0;
         try {
-            particleGroups:
-            for (ParticleGroup<?> group : groups.values()) {
-                Queue<? extends Particle> queue = ((ParticleGroupAccessor) group).caustica$getParticles();
-                for (Particle p : queue) {
-                    if (build.full() || particlesCaptured >= particleLimit) {
-                        break particleGroups;
+            if (groups != null && !groups.isEmpty()) {
+                particleGroups:
+                for (ParticleGroup<?> group : groups.values()) {
+                    Queue<? extends Particle> queue = ((ParticleGroupAccessor) group).caustica$getParticles();
+                    for (Particle p : queue) {
+                        if (build.full() || particlesCaptured >= particleLimit) {
+                            break particleGroups;
+                        }
+                        if (!(p instanceof SingleQuadParticle sq)) {
+                            continue; // item-pickup / elder-guardian particles aren't billboard quads (skip)
+                        }
+                        if (!frustum.isVisible(p.getBoundingBox())) {
+                            continue;
+                        }
+                        int vb = capture.verts.size(), ib = capture.idx.size();
+                        int ub = capture.uvList.size(), prb = capture.prim.size(), abb = capture.alphaBuckets.size();
+                        int vertBefore = vb / 3;
+                        particleScratch.clear();
+                        sq.extract(particleScratch, cam, partial);
+                        for (SingleQuadParticle.Layer layer : particleScratch.layers()) {
+                            capture.currentTexSlot = RtEntityTextures.INSTANCE.slotForAtlas(layer.textureAtlasLocation());
+                            particleScratch.buildLayer(layer, particleCapture);
+                            particleCapture.flush();
+                        }
+                        int vertAfter = capture.verts.size() / 3;
+                        if (vertAfter == vertBefore) {
+                            continue; // nothing captured for this particle
+                        }
+                        particleCenter(vertBefore, vertAfter, particleCenterScratch);
+                        // pointInFrustum wants the world position: rebased center + rebase origin.
+                        if (!frustum.pointInFrustum(particleCenterScratch[0] + rbx, particleCenterScratch[1] + rby, particleCenterScratch[2] + rbz)) {
+                            capture.verts.size(vb); // off-screen → truncate this particle back out (clean quad boundary)
+                            capture.idx.size(ib);
+                            capture.uvList.size(ub);
+                            capture.prim.size(prb);
+                            capture.alphaBuckets.size(abb);
+                            continue;
+                        }
+                        appendParticleMv(p, particleCenterScratch, vertBefore, vertAfter, rbx, rby, rbz, cur);
+                        build.logicalCount++;
+                        particlesCaptured++;
                     }
-                    if (!(p instanceof SingleQuadParticle sq)) {
-                        continue; // item-pickup / elder-guardian particles aren't billboard quads (skip)
-                    }
-                    if (!frustum.isVisible(p.getBoundingBox())) {
-                        continue;
-                    }
-                    int vb = capture.verts.size(), ib = capture.idx.size();
-                    int ub = capture.uvList.size(), prb = capture.prim.size(), abb = capture.alphaBuckets.size();
-                    int vertBefore = vb / 3;
-                    particleScratch.clear();
-                    sq.extract(particleScratch, cam, partial);
-                    for (SingleQuadParticle.Layer layer : particleScratch.layers()) {
-                        capture.currentTexSlot = RtEntityTextures.INSTANCE.slotForAtlas(layer.textureAtlasLocation());
-                        particleScratch.buildLayer(layer, particleCapture);
-                        particleCapture.flush();
-                    }
-                    int vertAfter = capture.verts.size() / 3;
-                    if (vertAfter == vertBefore) {
-                        continue; // nothing captured for this particle
-                    }
-                    particleCenter(vertBefore, vertAfter, particleCenterScratch);
-                    // pointInFrustum wants the world position: rebased center + rebase origin.
-                    if (!frustum.pointInFrustum(particleCenterScratch[0] + rbx, particleCenterScratch[1] + rby, particleCenterScratch[2] + rbz)) {
-                        capture.verts.size(vb); // off-screen → truncate this particle back out (clean quad boundary)
-                        capture.idx.size(ib);
-                        capture.uvList.size(ub);
-                        capture.prim.size(prb);
-                        capture.alphaBuckets.size(abb);
-                        continue;
-                    }
-                    appendParticleMv(p, particleCenterScratch, vertBefore, vertAfter, rbx, rby, rbz, cur);
-                    build.logicalCount++;
-                    particlesCaptured++;
                 }
             }
         } catch (Throwable t) {
@@ -1026,7 +1026,9 @@ public final class RtEntities {
             particleDisp.clear();
             throw new RuntimeException("RT particle capture failed", t); // propagate to composite() (see entity path)
         }
+        particlesCaptured += captureAmbientSprites(frustum, viewRotation, rbx, rby, rbz, build);
         RtFrameStats.FRAME.count("particlesCaptured", particlesCaptured);
+        RtFrameStats.FRAME.count("ambientSpritesCaptured", AmbientParticleSystem.INSTANCE.spriteCount());
         IdentityHashMap<Particle, ParticlePrev> oldPrev = particlePrev;
         particlePrev = cur;
         particleCur = oldPrev;
@@ -1036,6 +1038,107 @@ public final class RtEntities {
         long dispAddr = uploadDisp(ctx, build, particleDisp);
         appendCapture(ctx, build, new Motion(dispAddr, 0f, 0f, 0f),
                 -1, PARTICLE_BIT, PARTICLE_MASK, IDENTITY); // one combined mesh, per-particle MV
+    }
+
+    /**
+     * Append the ambient micro-ecology billboards (leaves, fireflies, waterfall mist, cave drips)
+     * to the shared particle capture. Each sprite becomes one camera-facing quad with its own
+     * procedural cutout texture slot, per-sprite tint, optional HDR emission, and per-particle
+     * world-space motion displacement computed from the simulation's previous position.
+     */
+    private int captureAmbientSprites(Frustum frustum, Matrix4f viewRotation,
+                                      int rbx, int rby, int rbz, FrameBuild build) {
+        AmbientParticleSystem ambient = AmbientParticleSystem.INSTANCE;
+        int count = ambient.spriteCount();
+        if (count == 0) {
+            return 0;
+        }
+        float rx = viewRotation.m00();
+        float ry = viewRotation.m01();
+        float rz = viewRotation.m02();
+        float rlen = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
+        if (rlen > 1.0e-6f) {
+            rx /= rlen;
+            ry /= rlen;
+            rz /= rlen;
+        }
+        float ux = viewRotation.m10();
+        float uy = viewRotation.m11();
+        float uz = viewRotation.m12();
+        float ulen = (float) Math.sqrt(ux * ux + uy * uy + uz * uz);
+        if (ulen > 1.0e-6f) {
+            ux /= ulen;
+            uy /= ulen;
+            uz /= ulen;
+        }
+        // Billboard normal faces the camera: right x up.
+        float nx = ry * uz - rz * uy;
+        float ny = rz * ux - rx * uz;
+        float nz = rx * uy - ry * ux;
+        float nlen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (nlen > 1.0e-6f) {
+            nx /= nlen;
+            ny /= nlen;
+            nz /= nlen;
+        } else {
+            nx = 0.0f;
+            ny = 0.0f;
+            nz = 1.0f;
+        }
+        float[] xs = new float[4];
+        float[] ys = new float[4];
+        float[] zs = new float[4];
+        float[] us = {0.0f, 1.0f, 1.0f, 0.0f};
+        float[] vs = {1.0f, 1.0f, 0.0f, 0.0f};
+        int captured = 0;
+        for (int i = 0; i < count; i++) {
+            if (build.full()) {
+                break;
+            }
+            AmbientParticleSystem.Sprite s = ambient.sprite(i);
+            if (!(s.size > 0.0f) || !frustum.pointInFrustum(s.x, s.y, s.z)) {
+                continue;
+            }
+            double cx = s.x - rbx;
+            double cy = s.y - rby;
+            double cz = s.z - rbz;
+            double sx = rx * (double) s.size;
+            double sy = ry * (double) s.size;
+            double sz = rz * (double) s.size;
+            double tx = ux * (double) s.size;
+            double ty = uy * (double) s.size;
+            double tz = uz * (double) s.size;
+            xs[0] = (float) (cx - sx - tx);
+            ys[0] = (float) (cy - sy - ty);
+            zs[0] = (float) (cz - sz - tz);
+            xs[1] = (float) (cx + sx - tx);
+            ys[1] = (float) (cy + sy - ty);
+            zs[1] = (float) (cz + sz - tz);
+            xs[2] = (float) (cx + sx + tx);
+            ys[2] = (float) (cy + sy + ty);
+            zs[2] = (float) (cz + sz + tz);
+            xs[3] = (float) (cx - sx + tx);
+            ys[3] = (float) (cy - sy + ty);
+            zs[3] = (float) (cz - sz + tz);
+            capture.currentTexSlot = RtEntityTextures.INSTANCE.ambientSpriteSlot(s.kind);
+            capture.currentAlphaBucket = RtAccel.ENTITY_BUCKET_ANY_HIT;
+            capture.currentMaterialId = 0;
+            int vertBefore = capture.verts.size() / 3;
+            capture.addDirectQuad(xs, ys, zs, us, vs, nx, ny, nz, s.colorArgb, s.emission);
+            int vertAfter = capture.verts.size() / 3;
+            float dx = (float) (s.x - s.prevX);
+            float dy = (float) (s.y - s.prevY);
+            float dz = (float) (s.z - s.prevZ);
+            for (int v = vertBefore; v < vertAfter; v++) {
+                particleDisp.add(dx);
+                particleDisp.add(dy);
+                particleDisp.add(dz);
+                particleDisp.add(0.0f);
+            }
+            build.logicalCount++;
+            captured++;
+        }
+        return captured;
     }
 
     /** Average (rebase-space) position of a captured particle's verts — approximates the particle center. */

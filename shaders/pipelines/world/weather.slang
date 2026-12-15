@@ -11,6 +11,7 @@ module weather;
 import world_common;
 import world_core;
 import sky;
+import ambient_effects;
 
 // Shadow visibility contract shared by the fog march's local-light shadow rays: raygen traces
 // world SBT shadows, the half-resolution fog compute pass traces inline RayQuery shadows.
@@ -388,7 +389,7 @@ public bool weatherFogEnabled(WorldPush push) {
 }
 
 public bool weatherAnyFogEnabled(WorldPush push) {
-    return weatherFogEnabled(push) || push.weatherFogExtra.z > 0.0;
+    return weatherFogEnabled(push) || push.weatherFogExtra.z > 0.0 || ambientMistActive(push);
 }
 
 /**
@@ -1657,6 +1658,14 @@ WeatherCloudSample weatherMarchDeckInternal(float3 ro, float3 rd, WorldPush push
     float3 caveSource = (fogOn && caveOn)
             ? weatherCaveDustSource(push, state, rd, deckMid, dynamicLightAddr)
             : float3(0.0);
+    bool mistOn = fogOn && ambientMistActive(push);
+    float3 mistSource = float3(0.0);
+    if (mistOn) {
+        float3 baseMist = surfaceOn ? fogSource
+                : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, deckMid);
+        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, deckMid, dynamicLightAddr) * 0.65,
+                float3(HALF_MAX));
+    }
     float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
     float transmittance = 1.0;
     float3 color = float3(0.0);
@@ -1668,35 +1677,44 @@ WeatherCloudSample weatherMarchDeckInternal(float3 ro, float3 rd, WorldPush push
         float density = weatherCloudDensityPrepared(p, cloudParams, true, cheap);
         float fogDensity = 0.0;
         float caveDensity = 0.0;
+        float mistDensity = 0.0;
         if (fogOn && t <= fogLimit) {
             weatherFogSigmas(p, push, fogDensityBase, fogBaseY, fogFalloff, fogDensityScale,
                     fogDensity, caveDensity);
-        }
-        if (density > 1.0e-4 || fogDensity > 1.0e-6 || caveDensity > 1.0e-6) {
-            float cloudSigma = density * extinction;
-            float fogSigma = fogDensity + caveDensity;
-            float sigma = cloudSigma + fogSigma;
-            if (sigma > 0.0) {
-                float stepT = exp(-min(sigma * dt, 60.0));
-                float3 source = float3(0.0);
-                if (cloudSigma > 0.0) {
-                    source += weatherCloudSourcePrepared(p, density, high, push, shading,
-                            lowParams, highParams, cloudTransmittanceMap, pixel) * cloudSigma;
-                }
-                if (fogDensity > 0.0) {
-                    source += fogSource * fogDensity;
-                }
-                if (caveDensity > 0.0) {
-                    source += caveSource * caveDensity;
-                }
-                source /= sigma;
-                color += transmittance * source * (1.0 - stepT);
-                transmittance *= stepT;
-                if (transmittance < 0.015) {
-                    transmittance = 0.0;
-                    break;
-                }
+            if (mistOn) {
+                mistDensity = ambientMistSigma(p, push);
             }
+        }
+        if (density <= 1.0e-4 && fogDensity <= 1.0e-6 && caveDensity <= 1.0e-6 && mistDensity <= 1.0e-6) {
+            continue;
+        }
+        float cloudSigma = density * extinction;
+        float fogSigma = fogDensity + caveDensity + mistDensity;
+        float sigma = cloudSigma + fogSigma;
+        if (sigma <= 0.0) {
+            continue;
+        }
+        float stepT = exp(-min(sigma * dt, 60.0));
+        float3 source = float3(0.0);
+        if (cloudSigma > 0.0) {
+            source += weatherCloudSourcePrepared(p, density, high, push, shading,
+                    lowParams, highParams, cloudTransmittanceMap, pixel) * cloudSigma;
+        }
+        if (fogDensity > 0.0) {
+            source += fogSource * fogDensity;
+        }
+        if (caveDensity > 0.0) {
+            source += caveSource * caveDensity;
+        }
+        if (mistDensity > 0.0) {
+            source += mistSource * mistDensity;
+        }
+        source /= sigma;
+        color += transmittance * source * (1.0 - stepT);
+        transmittance *= stepT;
+        if (transmittance < 0.015) {
+            transmittance = 0.0;
+            break;
         }
         p += step;
         t += dt;
@@ -2162,12 +2180,20 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
     float3 caveSource = caveOn
             ? weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr)
             : float3(0.0);
+    bool mistOn = ambientMistActive(push);
     WeatherLocalLightSet localLights;
     localLights.count = 0;
-    bool localCones = weatherLocalLightConesEnabled(push) && (surfaceOn || caveOn);
+    bool localCones = weatherLocalLightConesEnabled(push) && (surfaceOn || caveOn || mistOn);
     if (localCones) {
         float3 query = ro + rd * (start + clamp((end - start) * 0.5, 0.0, 12.0));
         localLights = weatherGatherLocalLights(query, push, dynamicLightAddr);
+    }
+    float3 mistSource = float3(0.0);
+    if (mistOn) {
+        float3 baseMist = surfaceOn ? fogSource
+                : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, fogMid);
+        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr) * 0.65,
+                float3(HALF_MAX));
     }
 
     float transmittance = 1.0;
@@ -2180,12 +2206,13 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
         float caveSigma;
         weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
                 surfaceSigma, caveSigma);
-        float sigma = surfaceSigma + caveSigma;
+        float mistSigma = mistOn ? ambientMistSigma(p, push) : 0.0;
+        float sigma = surfaceSigma + caveSigma + mistSigma;
         if (sigma <= 1.0e-7) {
             continue;
         }
         float stepT = exp(-min(sigma * dt, 60.0));
-        float3 source = (fogSource * surfaceSigma + caveSource * caveSigma) / sigma;
+        float3 source = (fogSource * surfaceSigma + caveSource * caveSigma + mistSource * mistSigma) / sigma;
         if (localCones && localLights.count > 0) {
             source += weatherLocalLightSource(p, rd, push, localLights, sigma, quality, tracer);
         }
