@@ -100,4 +100,67 @@ final class RtReservoirBufferTest {
             quality.set(previous);
         }
     }
+
+    @Test
+    void giBufferSizingUsesHalfResolutionByDefaultAndFullAtHighOrOverride() {
+        assertEquals(64, RtGiReservoirBuffer.RECORD_BYTES);
+        assertEquals(960, RtGiReservoirBuffer.resolutionWidth(1920, RtGiReservoirBuffer.QUALITY_LOW, false));
+        assertEquals(540, RtGiReservoirBuffer.resolutionHeight(1080, RtGiReservoirBuffer.QUALITY_MEDIUM, false));
+        assertEquals(1920, RtGiReservoirBuffer.resolutionWidth(1920, RtGiReservoirBuffer.QUALITY_HIGH, false));
+        assertEquals(1080, RtGiReservoirBuffer.resolutionHeight(1080, RtGiReservoirBuffer.QUALITY_HIGH, false));
+        assertEquals(1920, RtGiReservoirBuffer.resolutionWidth(1920, RtGiReservoirBuffer.QUALITY_LOW, true));
+        assertEquals(1080, RtGiReservoirBuffer.resolutionHeight(1080, RtGiReservoirBuffer.QUALITY_MEDIUM, true));
+        assertEquals(64L * 960L * 540L, RtGiReservoirBuffer.bufferBytes(960, 540));
+        assertThrows(IllegalArgumentException.class, () -> RtGiReservoirBuffer.bufferBytes(0, 540));
+        assertThrows(IllegalArgumentException.class,
+                () -> RtGiReservoirBuffer.resolutionWidth(0, RtGiReservoirBuffer.QUALITY_MEDIUM, false));
+        assertThrows(ArithmeticException.class,
+                () -> RtGiReservoirBuffer.bufferBytes(Integer.MAX_VALUE, Integer.MAX_VALUE));
+    }
+
+    @Test
+    void giQualityTiersMapCandidatesSpatialCoverageAndMaxM() {
+        assertEquals(1, RtGiReservoirBuffer.candidateCount(RtGiReservoirBuffer.QUALITY_LOW));
+        assertEquals(2, RtGiReservoirBuffer.candidateCount(RtGiReservoirBuffer.QUALITY_MEDIUM));
+        assertEquals(2, RtGiReservoirBuffer.candidateCount(RtGiReservoirBuffer.QUALITY_HIGH));
+        assertEquals(1, RtGiReservoirBuffer.spatialRadius(RtGiReservoirBuffer.QUALITY_LOW));
+        assertEquals(1, RtGiReservoirBuffer.spatialRadius(RtGiReservoirBuffer.QUALITY_MEDIUM));
+        assertEquals(2, RtGiReservoirBuffer.spatialRadius(RtGiReservoirBuffer.QUALITY_HIGH));
+        assertEquals(4, RtGiReservoirBuffer.spatialSamples(RtGiReservoirBuffer.QUALITY_LOW));
+        assertEquals(8, RtGiReservoirBuffer.spatialSamples(RtGiReservoirBuffer.QUALITY_MEDIUM));
+        assertEquals(8, RtGiReservoirBuffer.spatialSamples(RtGiReservoirBuffer.QUALITY_HIGH));
+        assertEquals(0.5f, RtGiReservoirBuffer.reuseStrength(RtGiReservoirBuffer.QUALITY_LOW));
+        assertEquals(0.75f, RtGiReservoirBuffer.reuseStrength(RtGiReservoirBuffer.QUALITY_MEDIUM));
+        assertEquals(1.0f, RtGiReservoirBuffer.reuseStrength(RtGiReservoirBuffer.QUALITY_HIGH));
+        assertEquals(8.0f, RtGiReservoirBuffer.maxSampleCount(RtGiReservoirBuffer.QUALITY_LOW));
+        assertEquals(16.0f, RtGiReservoirBuffer.maxSampleCount(RtGiReservoirBuffer.QUALITY_MEDIUM));
+        assertEquals(20.0f, RtGiReservoirBuffer.maxSampleCount(RtGiReservoirBuffer.QUALITY_HIGH));
+        assertEquals(2, RtGiReservoirBuffer.disocclusionCandidateCount(1));
+        assertEquals(4, RtGiReservoirBuffer.disocclusionCandidateCount(2));
+        assertEquals(4, RtGiReservoirBuffer.disocclusionCandidateCount(4));
+        assertEquals(0, RtGiReservoirBuffer.disocclusionCandidateCount(0));
+    }
+
+    @Test
+    void giPackedConfigMatchesShaderBitLayout() {
+        int disabled = RtGiReservoirBuffer.packConfig(false, RtGiReservoirBuffer.QUALITY_HIGH, true,
+                true, true, true);
+        assertEquals(RtGiReservoirBuffer.CONFIG_RESET | (2 << RtGiReservoirBuffer.CONFIG_QUALITY_SHIFT)
+                        | RtGiReservoirBuffer.CONFIG_FULL_RES
+                        | RtGiReservoirBuffer.CONFIG_DISOCLUSION_BOOST
+                        | RtGiReservoirBuffer.CONFIG_VISIBILITY_REUSE,
+                disabled);
+        assertFalse((disabled & RtGiReservoirBuffer.CONFIG_ENABLED) != 0);
+
+        int enabled = RtGiReservoirBuffer.packConfig(true, -5, false, false, false, false);
+        assertTrue((enabled & RtGiReservoirBuffer.CONFIG_ENABLED) != 0);
+        assertEquals(0, (enabled >> RtGiReservoirBuffer.CONFIG_QUALITY_SHIFT) & 3);
+        assertEquals(1, RtGiReservoirBuffer.CONFIG_ENABLED);
+        assertEquals(1 << 4, RtGiReservoirBuffer.CONFIG_FULL_RES);
+        assertEquals(1 << 5, RtGiReservoirBuffer.CONFIG_DISOCLUSION_BOOST);
+        assertEquals(1 << 6, RtGiReservoirBuffer.CONFIG_VISIBILITY_REUSE);
+
+        int clamped = RtGiReservoirBuffer.packConfig(true, 99, false, false, false, false);
+        assertEquals(2, (clamped >> RtGiReservoirBuffer.CONFIG_QUALITY_SHIFT) & 3);
+    }
 }

@@ -130,6 +130,7 @@ public final class VisualTestDriver {
             case "rain-ab" -> buildRainAb(client);
             case "restir-pool" -> buildRestirPool(client);
             case "restir-fixes" -> buildRestirFixes(client);
+            case "restir-gi" -> buildRestirGi(client);
             case "dynamic-light-quality" -> buildDynamicLightQuality(client);
             case "snow" -> buildSnow(client);
             case "cloud-motion" -> buildCloudMotion(client);
@@ -2025,6 +2026,116 @@ public final class VisualTestDriver {
         step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2));
     }
 
+    private static void buildRestirGi(Minecraft client) {
+        command(client, "gamemode spectator");
+        command(client, "gamerule advance_time false");
+        command(client, "gamerule doFireTick false");
+        command(client, "time set midnight");
+        command(client, "weather clear");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "kill @e[type=minecraft:blaze]");
+        command(client, "kill @e[type=minecraft:magma_cube]");
+        command(client, "forceload add -24 -24 24 24");
+        // Dark enclosed room with a smooth diffuse floor, a stained-glass partition and an emitter
+        // alcove behind it. Torches and glowstone provide primary emitters; the alcove behind the
+        // colored glass creates colored indirect bounce light for the GI reservoir to converge on.
+        command(client, "fill -12 118 -12 12 128 12 stone");
+        command(client, "fill -11 119 -11 11 127 11 air");
+        command(client, "fill -10 119 -10 10 119 10 smooth_quartz");
+        command(client, "fill -10 120 -2 10 125 -2 minecraft:red_stained_glass");
+        command(client, "fill -3 120 -2 3 125 -2 minecraft:blue_stained_glass");
+        command(client, "fill -10 120 -10 10 125 -3 air");
+        command(client, "fill -10 120 3 10 120 3 smooth_quartz");
+        command(client, "setblock -7 124 -8 minecraft:glowstone");
+        command(client, "setblock 7 124 -8 minecraft:glowstone");
+        command(client, "setblock -4 121 -6 minecraft:torch");
+        command(client, "setblock 4 121 -6 minecraft:torch");
+        command(client, "setblock 0 126 -6 minecraft:shroomlight");
+        command(client, "setblock -6 122 4 minecraft:torch");
+        command(client, "setblock 6 122 4 minecraft:torch");
+        command(client, "setblock 0 124 5 minecraft:glowstone");
+        // A quartz pillar occludes part of the room so spatial reuse crosses depth discontinuities.
+        command(client, "fill 4 120 1 5 123 2 stone");
+        command(client, "tp @s 0.5 121.0 8.5 180 8");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(8);
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(false);
+            CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.set(false);
+            CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.set(false);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "gi-off");
+
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.set(0);
+            CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.set(false);
+        });
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "gi-low");
+
+        step(client, 1, () -> CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.set(1));
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "gi-medium");
+
+        step(client, 1, () -> CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.set(true));
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "gi-medium-fullres");
+
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.set(2);
+            CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.set(false);
+        });
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "gi-high");
+
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.set(false);
+        });
+        step(client, 60, () -> {
+        });
+        step(client, 0, () -> restirSpinYawPerTick = 3.0f);
+        captureWithDebug(client, "gi-medium-spin");
+        step(client, 0, () -> {
+            restirSpinYawPerTick = 0.0f;
+            setPlayerRotation(client, 180.0f, 8.0f);
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.set(false));
+        step(client, 60, () -> {
+        });
+        step(client, 0, () -> restirSpinYawPerTick = 3.0f);
+        captureWithDebug(client, "gi-off-spin");
+        step(client, 0, () -> {
+            restirSpinYawPerTick = 0.0f;
+            setPlayerRotation(client, 180.0f, 8.0f);
+        });
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.set(false);
+        });
+    }
+
     private static void buildLightningAb(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "gamemode spectator");
@@ -2749,13 +2860,16 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.get(),
                 CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.get());
         CausticaMod.LOGGER.info(
-                "visual test {}: risCandidates={} restirEnabled={} restirQuality={} restirTilePool={} dynamicLightQuality={}",
+                "visual test {}: risCandidates={} restirEnabled={} restirQuality={} restirTilePool={} dynamicLightQuality={} restirGiEnabled={} restirGiQuality={} restirGiFullRes={}",
                 label,
                 CausticaConfig.Rt.Lights.RIS_CANDIDATES.get(),
                 CausticaConfig.Rt.Lights.RESTIR_ENABLED.get(),
                 CausticaConfig.Rt.Lights.RESTIR_QUALITY.get(),
                 CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.get(),
-                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.get());
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.get(),
+                CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.get(),
+                CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.get(),
+                CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.get());
         CausticaMod.LOGGER.info(
                 "visual test {}: precisionWrap={} lightning={} lightningQuality={} wetnessDetails={} wetnessQuality={} wetnessSecondaryProbe={} underwaterGodRays={}",
                 label,

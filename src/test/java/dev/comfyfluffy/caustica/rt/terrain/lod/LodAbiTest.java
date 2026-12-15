@@ -66,11 +66,24 @@ final class LodAbiTest {
     void lodTableAddressRemainsAtPushConstantOffset96() {
         ByteBuffer pushConstants = ByteBuffer.allocate(WorldPushConstantsData.BYTE_SIZE);
         new WorldPushConstantsData(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11, 12L, 0x1234_5678_9ABC_DEF0L,
-                0L, 0L, 0, 0L, 0.9f, 0.008f)
+                0L, 0L, 0, 0L, 0.9f, 0.008f, 0L, 0L, 0)
                 .write(pushConstants);
 
-        assertEquals(144, WorldPushConstantsData.BYTE_SIZE);
+        assertEquals(168, WorldPushConstantsData.BYTE_SIZE);
         assertEquals(0x1234_5678_9ABC_DEF0L, pushConstants.getLong(96));
+    }
+
+    @Test
+    void restirGiPushConstantsAppendAfterTheExistingAbi() {
+        ByteBuffer pushConstants = ByteBuffer.allocate(WorldPushConstantsData.BYTE_SIZE);
+        new WorldPushConstantsData(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0, 0L, 0L,
+                0L, 0L, 0, 0L, 0.9f, 0.008f, 0x1111_2222_3333_4444L, 0x5555_6666_7777_8888L,
+                0x7F)
+                .write(pushConstants);
+
+        assertEquals(0x1111_2222_3333_4444L, pushConstants.getLong(144));
+        assertEquals(0x5555_6666_7777_8888L, pushConstants.getLong(152));
+        assertEquals(0x7F, pushConstants.getInt(160));
     }
 
     @Test

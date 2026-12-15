@@ -386,6 +386,22 @@ public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3
 public Reservoir risInitialWithCandidates(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
                      float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
                      uint candidateCount, inout uint seed, inout uint proposalSeed) {
+    return risInitialImpl(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+            pixelCoord, dimensions, candidateCount, true, seed, proposalSeed);
+}
+
+// Secondary vertices evaluated outside the primary tile's depth footprint must sample the light grid
+// for their own position instead of inheriting the primary pixel's tile candidate pool.
+public Reservoir risInitialPerPixel(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
+                     float rough, bool twoSided, float sss, inout uint seed, inout uint proposalSeed) {
+    return risInitialImpl(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+            uint2(0u, 0u), uint2(1u, 1u), min(worldPush.risCandidates, RIS_POOL_SIZE),
+            false, seed, proposalSeed);
+}
+
+Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
+                     float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
+                     uint candidateCount, bool allowTilePool, inout uint seed, inout uint proposalSeed) {
     Reservoir r = resEmpty();
     candidateCount = min(candidateCount, RIS_POOL_SIZE);
     r.M = float(candidateCount);
@@ -393,7 +409,7 @@ public Reservoir risInitialWithCandidates(float3 hitPos, float3 n, float3 v, flo
         return r;
     }
     LightSampleEnv env = makeLightSampleEnv(pc, worldPush);
-    bool usePool = (pc.restirConfig & RESTIR_CONFIG_TILE_POOL) != 0u && pc.risPoolAddr != 0;
+    bool usePool = allowTilePool && (pc.restirConfig & RESTIR_CONFIG_TILE_POOL) != 0u && pc.risPoolAddr != 0;
     if (usePool) {
         uint tilesX = (dimensions.x - 1u) / RIS_TILE_SIZE + 1u;
         uint2 tile = pixelCoord / RIS_TILE_SIZE;

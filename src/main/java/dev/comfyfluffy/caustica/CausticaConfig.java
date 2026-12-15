@@ -105,6 +105,7 @@ public final class CausticaConfig {
             Rt.Lights.RESTIR_DISOCLUSION_BOOST,
             Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD, Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD,
             Rt.Lights.RESTIR_VISIBILITY_REUSE,
+            Rt.Lights.RESTIR_GI_ENABLED, Rt.Lights.RESTIR_GI_QUALITY, Rt.Lights.RESTIR_GI_FULL_RES,
             Rt.Materials.TAIL_MIPS, Rt.Materials.PARALLAX_ENABLED,
             Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
             Rt.Materials.DIELECTRIC_EMISSION,
@@ -1228,6 +1229,19 @@ public final class CausticaConfig {
             /** Trace a visibility ray for high-contribution reused samples before merging them. */
             public static final BooleanSetting RESTIR_VISIBILITY_REUSE =
                     bool("caustica.rt.restir.visibilityReuse", "lights.restir.visibility-reuse", true);
+            /** Spatiotemporal resampling of the first diffuse indirect bounce (ReSTIR GI). */
+            public static final BooleanSetting RESTIR_GI_ENABLED =
+                    bool("caustica.rt.restir.gi.enabled", "lights.restir.gi.enabled", true);
+            /**
+             * 0 = Low (half-res, 1 candidate, 4 taps), 1 = Medium (half-res, 2 candidates, 8 taps),
+             * 2 = High (full-res, 2 candidates, 8 taps radius 2).
+             */
+            public static final IntSetting RESTIR_GI_QUALITY =
+                    intChoice("caustica.rt.restir.gi.quality", "lights.restir.gi.quality",
+                            1, List.of(0, 1, 2));
+            /** Force full-resolution ReSTIR GI reservoirs even on the Low and Medium quality tiers. */
+            public static final BooleanSetting RESTIR_GI_FULL_RES =
+                    bool("caustica.rt.restir.gi.fullRes", "lights.restir.gi.full-res", false);
             public static final BooleanSetting DYNAMIC_LIGHTS =
                     bool("caustica.rt.dynamicLights", "lights.dynamic.enabled", true);
             /** Light the screen-fixed first-person held item from its emission and nearby dynamic lights. */

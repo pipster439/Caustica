@@ -550,4 +550,42 @@ final class CausticaConfigTest {
             precipitationQuality.set(previousPrecipitationQuality);
         }
     }
+
+    @Test
+    void restirGiSettingsHaveExpectedDefaultsAndRegistration() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting giEnabled = CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED;
+        CausticaConfig.IntSetting giQuality = CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY;
+        CausticaConfig.BooleanSetting giFullRes = CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES;
+
+        assertEquals(true, giEnabled.defaultValue());
+        assertEquals(1, giQuality.defaultValue());
+        assertEquals(false, giFullRes.defaultValue());
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.restir.gi.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.restir.gi.quality")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("lights.restir.gi.full-res")));
+
+        boolean previousEnabled = giEnabled.value();
+        int previousQuality = giQuality.value();
+        boolean previousFullRes = giFullRes.value();
+        try {
+            giEnabled.set(false);
+            assertEquals(false, giEnabled.value());
+            giQuality.set(0);
+            assertEquals(0, giQuality.value());
+            giQuality.set(2);
+            assertEquals(2, giQuality.value());
+            giQuality.set(9);
+            assertEquals(1, giQuality.value());
+            giFullRes.set(true);
+            assertEquals(true, giFullRes.value());
+        } finally {
+            giEnabled.set(previousEnabled);
+            giQuality.set(previousQuality);
+            giFullRes.set(previousFullRes);
+        }
+    }
 }

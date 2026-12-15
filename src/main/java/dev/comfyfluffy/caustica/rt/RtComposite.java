@@ -20,6 +20,7 @@ import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float3;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float4;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Int4;
 import dev.comfyfluffy.caustica.rt.light.dynamic.RtDynamicLightBuffer;
+import dev.comfyfluffy.caustica.rt.light.restir.RtGiReservoirBuffer;
 import dev.comfyfluffy.caustica.rt.light.restir.RtReservoirBuffer;
 import dev.comfyfluffy.caustica.rt.light.restir.RtRisPool;
 import net.minecraft.client.Minecraft;
@@ -141,6 +142,10 @@ public final class RtComposite {
     private static boolean risPoolRequested() {
         return CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.value()
                 && CausticaConfig.Rt.Lights.RIS_CANDIDATES.value() > 0;
+    }
+
+    private static boolean restirGiRequested() {
+        return CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.value();
     }
 
     private static final int WATER_ANCHOR_MASK = 4095;
@@ -314,6 +319,7 @@ public final class RtComposite {
     private final RtExposure exposure = new RtExposure();
     private final RtDynamicLightBuffer dynamicLights = new RtDynamicLightBuffer();
     private final RtReservoirBuffer reservoirs = new RtReservoirBuffer();
+    private final RtGiReservoirBuffer giReservoirs = new RtGiReservoirBuffer();
     private final RtRisPool risPool = new RtRisPool();
 
     // Trace + guide buffers run at render res; composite (display-mapping) runs at display res.
@@ -601,6 +607,7 @@ public final class RtComposite {
         exposure.requestReset();
         invalidateSkyAngleHistory();
         reservoirs.resetHistory();
+        giReservoirs.resetHistory();
     }
 
     /** Drop the previous celestial angles when the next RT frame has no valid predecessor. */
@@ -778,6 +785,9 @@ public final class RtComposite {
             }
             ensureOutput(ctx, width, height);
             reservoirs.ensure(ctx, renderW, renderH, restirRequested());
+            giReservoirs.ensure(ctx, renderW, renderH, restirGiRequested(),
+                    CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.value(),
+                    CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.value());
             risPool.ensure(ctx, renderW, renderH, risPoolRequested());
             risPoolPipeline.setDepthImage(gDepth.view);
             fogHalfResPipeline.ensureResources(ctx, renderW, renderH);
@@ -955,6 +965,7 @@ public final class RtComposite {
         RtTerrain.requestFullClear();
         materialEpochTraceGate = true;
         reservoirs.resetHistory();
+        giReservoirs.resetHistory();
     }
 
     private void refreshMaterialBindingsIfNeeded(RtContext ctx) {
@@ -992,6 +1003,7 @@ public final class RtComposite {
         materialBindingsReady = false;
         invalidateSkyAngleHistory();
         reservoirs.resetHistory();
+        giReservoirs.resetHistory();
         RtEntities.INSTANCE.onResourceReload();
         RtContext ctx = RtContext.currentOrNull();
         if (ctx != null) {
@@ -1203,6 +1215,7 @@ public final class RtComposite {
         invalidateSkyAngleHistory();
         waterWaveTimeValid = false;
         reservoirs.resetHistory();
+        giReservoirs.resetHistory();
         if (worldPipeline != null) {
             worldPipeline.setStorageImage(output.view);
             bindGuideImages();
@@ -1241,6 +1254,7 @@ public final class RtComposite {
             double dz = camZ - mvPrevCamZ;
             if (dx * dx + dy * dy + dz * dz > 16.0 * 16.0) {
                 reservoirs.resetHistory();
+        giReservoirs.resetHistory();
             }
             mvPushMatrix.set(mvPrevProjView);
             mvCamDeltaX = (float) dx;
@@ -1717,12 +1731,20 @@ public final class RtComposite {
             // WorldPush at all, and the RIS light buffers are read from world.rgen's hot inner loop, so
             // none of them should cost an extra BDA dereference to find.
             RtReservoirBuffer.Frame reservoirFrame = reservoirs.beginFrame(graphicsUse);
+            RtGiReservoirBuffer.Frame giReservoirFrame = giReservoirs.beginFrame(graphicsUse);
             RtRisPool.Frame risPoolFrame = risPool.beginFrame(graphicsUse);
             boolean risPoolOn = risPoolRequested() && risPoolFrame.address() != 0L
                     && terrain.lightCount() > 0 && terrain.lightBufferAddress() != 0L;
             boolean restirOn = restirRequested() && reservoirFrame.currentAddress() != 0L;
             int restirConfig = RtReservoirBuffer.packConfig(restirOn,
                     CausticaConfig.Rt.Lights.RESTIR_QUALITY.value(), reservoirFrame.resetHistory(), risPoolOn,
+                    CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.value(),
+                    CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.value());
+            boolean restirGiOn = restirGiRequested() && giReservoirFrame.currentAddress() != 0L;
+            int restirGiConfig = RtGiReservoirBuffer.packConfig(restirGiOn,
+                    CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.value(),
+                    giReservoirFrame.resetHistory(),
+                    CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.value(),
                     CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.value(),
                     CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.value());
             ByteBuffer pushConstants = stack.malloc(WorldPushConstantsData.BYTE_SIZE);
@@ -1737,7 +1759,10 @@ public final class RtComposite {
                     restirOn ? reservoirFrame.currentAddress() : 0L,
                     restirConfig, risPoolOn ? risPoolFrame.address() : 0L,
                     CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD.value(),
-                    CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.value()).write(pushConstants);
+                    CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.value(),
+                    restirGiOn ? giReservoirFrame.previousAddress() : 0L,
+                    restirGiOn ? giReservoirFrame.currentAddress() : 0L,
+                    restirGiConfig).write(pushConstants);
             // Sky LUTs, from the same WorldPush slot the trace is about to read: the sky the LUT holds and
             // the sky the frame shades are built from one set of angles, not two. Recorded here (after the
             // push flush, before the trace) so the miss shader's very first fetch sees this frame's dome.
@@ -2157,6 +2182,7 @@ public final class RtComposite {
         destroyGuideImages();
         dynamicLights.destroy();
         reservoirs.destroy();
+        giReservoirs.destroy();
         risPool.destroy();
         rainHeightmap.destroy();
         exposure.destroy();

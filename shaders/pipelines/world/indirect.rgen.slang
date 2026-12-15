@@ -31,6 +31,7 @@ import dynamic_lights;
 import trace_ser;
 #endif
 import lighting;
+import restir_gi;
 import sky;
 import bindings;
 import weather;
@@ -209,7 +210,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                         CelestialLight pathCelestialLight, float3 waterSkyRadiance,
                         float3 prefixRadiance,
                         float prefixTransmittance,
-                        inout bool restirWritten) {
+                        inout bool restirWritten,
+                        inout bool restirGiWritten) {
     // The primary pass consumes the camera-to-dielectric interface and queues the post-interface
     // branches. The media in front of that interface is therefore not part of any segment traced here,
     // so the caller integrates it once and hands in the in-scatter and transmittance. Both Fresnel
@@ -267,6 +269,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
     // remains active with its full configured candidate count at every hit. Pass A's primary/interface
     // prefix is outside this SSS quality budget.
     int indirectDepth = 0;
+    int giSkipDirectBounce = -1;
     for (int bounce = seg.bounce; bounce <= maxBounces; bounce++) {
         // Radiance SBT records run any-hit only for true alpha cutout. Translucent/water go straight to
         // closest-hit for dielectric handling. Geometry is double-sided; the chit flips the normal.
@@ -673,6 +676,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         bool exactSpecular = isDeltaAlpha(rough);
         rough = exactSpecular ? 0.0 : rough;
         float3 diffAlb = albedo * (1.0 - metal);
+        bool skipDirectLighting = bounce == giSkipDirectBounce;
 
         // Emissive surfaces (lava, glowstone, torches, ...) add radiance directly, colored by albedo.
         // RIS emitter NEE: the direct-hit emission term is gated only for emitters RIS actually samples
@@ -689,7 +693,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         // RIS is skipped must also gather emission directly or that light is lost outright.
         bool localRisOn = risOn && !farLod;
         bool gateEmitter = localRisOn && payloadEmitterInList();
-        if (emission > 0.0 && (!gateEmitter || showCelestial)) {
+        if (!skipDirectLighting && emission > 0.0 && (!gateEmitter || showCelestial)) {
             L += throughput * albedo * emission;
         }
 
@@ -705,7 +709,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         }
         float radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
         float ndl = max(0.0, dot(n, lightDir));
-        if (hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
+        if (!skipDirectLighting && hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
             VisibilityResult shadow = visibility(p, lightDir, 10000.0);
             float3 vis = shadow.transmittance;
             // Underwater receiver whose shadow ray crossed the water surface. The water any-hit only
@@ -739,7 +743,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
 
         // Transient lightning direct light: a blue-white directional flash from the cloud-base strike
         // with full diffuse + GGX specular response, so wet surfaces and puddles pick up bright glints.
-        if (weatherLightningActive(worldPush)) {
+        if (!skipDirectLighting && weatherLightningActive(worldPush)) {
             float3 flashDir = weatherLightningDirection(worldPush);
             float flashNdl = max(0.0, dot(n, flashDir));
             if (flashNdl > 0.0) {
@@ -775,7 +779,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         // shadow ray — a light can only be in front of n or behind it, never both, so combining them
         // into one target function is exact, not an approximation. The SSS term is gated off past
         // MAX_SSS_INDIRECT_DEPTH by passing sss=0 there (falls back to plain front-only RIS).
-        if (localRisOn) {
+        if (!skipDirectLighting && localRisOn) {
             float activeSss = hitDepth <= MAX_SSS_INDIRECT_DEPTH ? sss : 0.0;
             bool primaryRestir = restirActive() && bounce == 0 && hitDepth == 0 && sampleIndex == 0u;
             if (primaryRestir) {
@@ -796,7 +800,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         // Dynamic point lights use the same Cook–Torrance split as celestial NEE, with one uniformly
         // selected light per vertex and a finite support radius. Their shadow rays go through the same
         // TLAS, so held items and burning mobs cast real ray-traced shadows.
-        if (!farLod) {
+        if (!skipDirectLighting && !farLod) {
             L += throughput * shadeDynamicLights(hitPos, n, v, diffAlb, F0, rough, false, seed);
         }
 
@@ -805,7 +809,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         // through them toward the light source). Shadow ray fires from the back face to avoid
         // self-occlusion. cosT = dot(lightDir, rd): rd tracks the ray toward the sun when the sun is
         // behind the slab, giving cosT ≈ 1 → forward-scatter peak.
-        if (sss > 0.0 && !farLod && hitDepth <= MAX_SSS_INDIRECT_DEPTH) {
+        if (!skipDirectLighting && sss > 0.0 && !farLod && hitDepth <= MAX_SSS_INDIRECT_DEPTH) {
             float backNdl = max(0.0, dot(-n, lightDir));
             if (hasCelestialLight && backNdl > 0.0) {
                 VisibilityResult shadowBack = visibility(hitPos - n * SURF_BIAS, lightDir, 10000.0);
@@ -826,6 +830,20 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                     float cosT = dot(lightDir, rd);
                     L += throughput * diffAlb * sss * SSS_STRENGTH * hg(cosT, SSS_G) * backNdl * celestialLight.illuminance * visB;
                 }
+            }
+        }
+
+        // ReSTIR GI resamples the diffuse lobe's first bounce direct lighting (and sky fill on a
+        // secondary miss) across pixels and frames. It is computed once per primary pixel per frame
+        // and scaled by spp, replacing the path-traced diffuse bounce-1 direct term below.
+        bool giCoveredDiffuse = false;
+        if (restirGiActive() && bounce == 0 && hitDepth == 0 && !farLod && maxBounces >= 1
+                && luminance(diffAlb) > 1.0e-4 && !exactSpecular) {
+            giCoveredDiffuse = true;
+            if (sampleIndex == 0u) {
+                float3 giRadiance = shadeRestirGi(hitPos, n, medium.current,
+                        rayConeWidth, rayConeSpread, pix, dimensions, restirGiWritten);
+                L += throughput * diffAlb * giRadiance * float(max(worldPush.spp, 1u));
             }
         }
 
@@ -868,6 +886,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             rd = cosineDir(n, seed);
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
+            if (giCoveredDiffuse) {
+                giSkipDirectBounce = bounce + 1;
+            }
         }
 
         // Russian roulette on deeper bounces: survive with prob = max channel, rescale survivors.
@@ -930,6 +951,7 @@ void main() {
     ConstPtr<PackedPathSegment> queue = ConstPtr<PackedPathSegment>(pc.pathQueueAddr);
     float3 frameRadiance = float3(0.0, 0.0, 0.0);
     bool restirWritten = false;
+    bool restirGiWritten = false;
     float3 prefixRadiance = float3(0.0, 0.0, 0.0);
     float prefixTransmittance = 1.0;
     float pixelPrefixTransmittance = 1.0;
@@ -1001,7 +1023,7 @@ void main() {
             frameRadiance += tracePath(segment, uint2(pix), dimensions, pixelIndex,
                     s + leaf * spp, pathSky, pathCelestialLight, waterSkyRadiance,
                     hasPrefix ? prefixRadiance : float3(0.0),
-                    hasPrefix ? prefixTransmittance : 1.0, restirWritten);
+                    hasPrefix ? prefixTransmittance : 1.0, restirWritten, restirGiWritten);
         }
         if (packed.nextRecord == PATH_NO_NEXT) {
             break;
@@ -1017,6 +1039,17 @@ void main() {
     // far LOD, or emitter NIS disabled) clear their history slot so stale reservoirs are never reused.
     if (restirActive() && !restirWritten) {
         restirStoreRecord(pixelIndex, restirEmptyRecord(worldPush.frameIndex));
+    }
+    if (restirGiActive() && !restirGiWritten) {
+        RestirGiSettings giSettings = restirGiSettings();
+        if (restirGiOwner(dispatchIndex, giSettings)) {
+            uint2 giRes = restirGiResolution(dimensions, giSettings);
+            uint2 giCoord = restirGiCoord(dispatchIndex, giSettings);
+            if (giCoord.x < giRes.x && giCoord.y < giRes.y) {
+                restirGiStoreRecord(giCoord.y * giRes.x + giCoord.x,
+                        restirGiEmptyRecord(worldPush.frameIndex));
+            }
+        }
     }
     // Pre-exposure is applied here and nowhere else: the entire path-traced result above is in absolute
     // scene units, and only the fp16 store is normalized.
