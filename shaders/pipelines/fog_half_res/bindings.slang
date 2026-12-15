@@ -11,3 +11,5 @@ import world_common;
 [[vk::binding(5, 0)]] public Sampler2D skyViewLut;
 [[vk::binding(6, 0)]] public Sampler2D transmittanceLut;
 [[vk::binding(7, 0)]] public Sampler2D cloudTransmittanceMap;
+[[vk::binding(8, 0)]] [format("rgba16f")] public RWTexture2D<float4> fogHalfResNormal;
+[[vk::binding(9, 0)]] [format("rgba16f")] public RWTexture2D<float4> gNormal;

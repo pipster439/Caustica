@@ -307,6 +307,7 @@ public final class RtComposite {
     private RtFogHalfResPipeline fogHalfResPipeline;
     private long boundFogHalfResColorView;
     private long boundFogHalfResDepthView;
+    private long boundFogHalfResNormalView;
     private RtCloudMapPipeline cloudMapPipeline;
     private long boundCloudMapView;
     private long boundCloudMapSampler;
@@ -796,7 +797,7 @@ public final class RtComposite {
             cloudMapPipeline.setImages(skyLut != null ? skyLut.transmittanceView() : 0L,
                     skyLut != null ? skyLut.sampler() : 0L);
             bindCloudMapToWorld(ctx);
-            fogHalfResPipeline.setImages(gDepth.view, blockAlbedoAtlasView(), atlasSampler(ctx),
+            fogHalfResPipeline.setImages(gDepth.view, gNormal.view, blockAlbedoAtlasView(), atlasSampler(ctx),
                     skyLut != null ? skyLut.skyViewView() : 0L,
                     skyLut != null ? skyLut.transmittanceView() : 0L,
                     skyLut != null ? skyLut.sampler() : 0L,
@@ -1015,6 +1016,7 @@ public final class RtComposite {
             }
             boundFogHalfResColorView = 0L;
             boundFogHalfResDepthView = 0L;
+            boundFogHalfResNormalView = 0L;
             boundCloudMapView = 0L;
             boundCloudMapSampler = 0L;
             if (fogHalfResPipeline != null) {
@@ -1040,23 +1042,26 @@ public final class RtComposite {
         worldPipeline.setExtraStorageImage(5, gSpecMotion.view);
     }
 
-    /** Bind the half-resolution fog/god-ray media and depth images into the world pipeline. */
+    /** Bind the half-resolution fog/god-ray media, depth, and normal images into the world pipeline. */
     private void bindFogHalfResToWorld(RtContext ctx) {
         if (worldPipeline == null || fogHalfResPipeline == null || ctx == null) {
             return;
         }
         RtImage color = fogHalfResPipeline.colorImage();
         RtImage depth = fogHalfResPipeline.depthImage();
-        if (color == null || depth == null) {
+        RtImage normal = fogHalfResPipeline.normalImage();
+        if (color == null || depth == null || normal == null) {
             return;
         }
-        if (boundFogHalfResColorView == color.view && boundFogHalfResDepthView == depth.view) {
+        if (boundFogHalfResColorView == color.view && boundFogHalfResDepthView == depth.view
+                && boundFogHalfResNormalView == normal.view) {
             return;
         }
         ctx.waitIdle();
-        worldPipeline.setFogHalfResImages(color.view, depth.view);
+        worldPipeline.setFogHalfResImages(color.view, depth.view, normal.view);
         boundFogHalfResColorView = color.view;
         boundFogHalfResDepthView = depth.view;
+        boundFogHalfResNormalView = normal.view;
     }
 
     private long cloudMapView() {
@@ -2211,6 +2216,7 @@ public final class RtComposite {
         }
         boundFogHalfResColorView = 0L;
         boundFogHalfResDepthView = 0L;
+        boundFogHalfResNormalView = 0L;
         if (cloudMapPipeline != null) {
             cloudMapPipeline.destroy();
             cloudMapPipeline = null;

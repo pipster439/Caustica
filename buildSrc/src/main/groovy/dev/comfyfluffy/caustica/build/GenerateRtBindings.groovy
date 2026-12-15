@@ -33,6 +33,7 @@ abstract class GenerateRtBindings extends DefaultTask {
                     G_SPEC_ALBEDO: "gSpecAlbedo", G_SPEC_MOTION: "gSpecMotion",
                     CELESTIALS: "celestialsAtlas", SKY_VIEW: "skyViewLut", TRANSMITTANCE: "transmittanceLut",
                     FOG_HALF_RES: "fogHalfRes", FOG_HALF_RES_DEPTH: "fogHalfResDepth",
+                    FOG_HALF_RES_NORMAL: "fogHalfResNormal",
                     CLOUD_TRANSMITTANCE: "cloudTransmittanceMap",
                     ENTITY_ALBEDO: "entityAlbedoTex", MATERIAL_SURFACE0: "materialSurface0Tex",
                     MATERIAL_NORMAL_AO: "materialNormalAoTex", MATERIAL_SURFACE1: "materialSurface1Tex"]],
@@ -60,7 +61,8 @@ abstract class GenerateRtBindings extends DefaultTask {
             [prefix: "FOG_HALF_RES", source: "pipelines/fog_half_res/main.comp.slang", resources: [
                     TLAS: "topLevelAS", FOG_OUTPUT: "fogHalfRes", FOG_DEPTH: "fogHalfResDepth",
                     DEPTH: "gDepth", BLOCK_ALBEDO: "blockAlbedoAtlas", SKY_VIEW: "skyViewLut",
-                    TRANSMITTANCE: "transmittanceLut", CLOUD_TRANSMITTANCE: "cloudTransmittanceMap"]],
+                    TRANSMITTANCE: "transmittanceLut", CLOUD_TRANSMITTANCE: "cloudTransmittanceMap",
+                    NORMAL: "fogHalfResNormal", G_NORMAL: "gNormal"]],
             [prefix: "CLOUD_MAP", source: "pipelines/cloud_map/main.comp.slang", resources: [
                     OUTPUT: "cloudMapOut", TRANSMITTANCE: "transmittanceLut"]],
             [prefix: "OVERLAY_IMAGE", source: "pipelines/overlay_composite/glow.frag.slang", resources: [VALUE: "sourceImage"]],
@@ -130,7 +132,10 @@ abstract class GenerateRtBindings extends DefaultTask {
                 constants.WORLD_SET = ordinary.values().first().set
                 ordinary.each { suffix, location -> constants["WORLD_${suffix}"] = location.index }
                 def guides = ordinary.findAll { suffix, ignored -> (suffix as String).startsWith("G_") }
-                def storageImages = guides + ordinary.findAll { suffix, ignored -> suffix == "OUTPUT" || suffix == "FOG_HALF_RES" || suffix == "FOG_HALF_RES_DEPTH" }
+                def storageImages = guides + ordinary.findAll { suffix, ignored ->
+                    suffix == "OUTPUT" || suffix == "FOG_HALF_RES"
+                            || suffix == "FOG_HALF_RES_DEPTH" || suffix == "FOG_HALF_RES_NORMAL"
+                }
                 def samplers = ordinary.findAll { suffix, ignored -> suffix != "TLAS" && !storageImages.containsKey(suffix) }
                 constants.WORLD_GUIDE_COUNT = guides.size()
                 constants.WORLD_SET_BINDING_COUNT = ordinary.values()*.index.max() + 1

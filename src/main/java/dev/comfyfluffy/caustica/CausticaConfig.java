@@ -1140,9 +1140,9 @@ public final class CausticaConfig {
             /** Let entities block the upward rain sky-visibility probe; disabled keeps wetness, puddles, and ripples continuous beneath mobs and the player. */
             public static final BooleanSetting RAIN_ENTITY_SHELTER =
                     bool("caustica.rt.weather.rainEntityShelter", "weather.rain-entity-shelter", false);
-            /** Half-resolution camera-segment fog and god-ray buffer with depth-aware bilateral upsampling. */
+            /** Half-resolution camera-segment fog and god-ray buffer with depth- and normal-aware bilateral upsampling. */
             public static final BooleanSetting FOG_HALF_RES_ENABLED =
-                    bool("caustica.rt.weather.fogHalfResEnabled", "fog.half-res.enabled", false);
+                    bool("caustica.rt.weather.fogHalfResEnabled", "fog.half-res.enabled", true);
             /** 0 = Low (reduced sample tier, 2x2 bilateral), 1 = Medium (configured samples, 2x2), 2 = High (+ 3x3 bilateral). */
             public static final IntSetting FOG_HALF_RES_QUALITY =
                     intChoice("caustica.rt.weather.fogHalfResQuality", "fog.half-res.quality", 1,

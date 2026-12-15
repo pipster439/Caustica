@@ -1094,6 +1094,26 @@ public final class VisualTestDriver {
         step(client, 30, () -> {
         });
         captureWithDebug(client, "fog-halfres-high");
+        command(client, "fill -342 118 -266 -342 124 -266 stone");
+        command(client, "fill -339 118 -263 -339 124 -263 stone");
+        command(client, "tp @s -337.5 120.5 -264.5 90 0");
+        step(client, 40, () -> {
+        });
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-edge-off");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-edge-on");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(2));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-edge-high");
         step(client, 0, () -> {
             CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0012f);

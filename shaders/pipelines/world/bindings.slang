@@ -27,6 +27,9 @@ import world_common;
 // Per-frame top-down cloud transmittance map centered on the camera: rgb = (low deck, high deck,
 // combined transmittance), produced by the cloud_map compute pass before the trace.
 [[vk::binding(14, 0)]] public Sampler2D cloudTransmittanceMap;
+// Representative surface normal (xyz, zero for sky) chosen with the half-res scene distance so the
+// depth-aware bilateral upsample can also reject normal discontinuities across silhouette edges.
+[[vk::binding(15, 0)]] [format("rgba16f")] public RWTexture2D<float4> fogHalfResNormal;
 
 [[vk::binding(0, 1)]] public Sampler2D entityAlbedoTex[];
 [[vk::binding(1, 1)]] public Sampler2D materialSurface0Tex[];

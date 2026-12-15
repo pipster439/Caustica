@@ -137,27 +137,36 @@ float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyStat
             cloudTransmittanceMap, tracer);
 }
 
-// Depth-aware bilateral upsample of the half-resolution camera fog/god-ray buffer. Full-resolution
-// pixels weight the neighboring half-resolution texels by bilinear (or 3x3 tent at High) coverage
-// and by depth similarity to the pixel's own camera-segment distance, so foreground silhouettes do
-// not bleed fog or shafts onto the background behind them.
-WeatherMediaAces sampleHalfResFogMedia(uint2 pix, float tFull) {
+// Depth- and normal-aware bilateral upsample of the half-resolution camera fog/god-ray buffer.
+// Full-resolution pixels weight neighboring half-resolution texels by bilinear (or 3x3 tent at High)
+// coverage, by depth similarity to the pixel's own camera-segment distance, and by surface-normal
+// agreement, so foreground silhouettes do not bleed fog or shafts onto background pixels. Returns
+// valid=false when no neighbor matches the pixel's depth and normal (a silhouette hole); the caller
+// then evaluates that pixel on the full-resolution path instead of accepting a mismatched tap.
+WeatherMediaAces sampleHalfResFogMedia(uint2 pix, float tFull, out bool valid) {
     WeatherMediaAces result;
     result.color = float3(0.0);
     result.transmittance = 1.0;
+    valid = false;
     uint renderW, renderH, halfW, halfH;
     gDepth.GetDimensions(renderW, renderH);
     fogHalfRes.GetDimensions(halfW, halfH);
     if (renderW == 0u || renderH == 0u || halfW == 0u || halfH == 0u) {
         return result;
     }
+    float3 fullN = gNormal[pix].xyz;
+    float fullNLen2 = dot(fullN, fullN);
+    bool fullSky = fullNLen2 <= 1.0e-8;
+    if (!fullSky) {
+        fullN *= rsqrt(fullNLen2);
+    }
     float2 uv = (float2(pix) + 0.5) / float2(renderW, renderH);
     float2 hcoord = uv * float2(halfW, halfH) - 0.5;
     int halfQuality = weatherFogHalfResQuality(worldPush);
     int2 maxCoord = int2(int(halfW) - 1, int(halfH) - 1);
-    float sigma = max(0.10 * max(tFull, 1.0), 1.0);
     float4 accum = float4(0.0);
     float weightSum = 0.0;
+    float bestWeight = 0.0;
     if (halfQuality >= 2) {
         int2 center = int2(floor(hcoord + 0.5));
         for (int dy = -1; dy <= 1; dy++) {
@@ -170,10 +179,29 @@ WeatherMediaAces sampleHalfResFogMedia(uint2 pix, float tFull) {
                     continue;
                 }
                 float tSample = fogHalfResDepth[coord];
-                float dw = exp(-abs(tSample - tFull) / sigma) + 1.0e-4;
-                float w = bw * dw;
-                accum += fogHalfRes[coord] * w;
-                weightSum += w;
+                float sigma = max(0.02 * max(min(tFull, tSample), 1.0), 0.25);
+                float depthW = saturate(1.0 - abs(tSample - tFull) / sigma * 0.25);
+                depthW *= depthW;
+                if (depthW <= 0.0) {
+                    continue;
+                }
+                float3 halfN = fogHalfResNormal[coord].xyz;
+                float halfNLen2 = dot(halfN, halfN);
+                bool halfSky = halfNLen2 <= 1.0e-8;
+                float normalW;
+                if (fullSky && halfSky) {
+                    normalW = 1.0;
+                } else if (fullSky != halfSky) {
+                    normalW = 0.0;
+                } else {
+                    normalW = smoothstep(0.65, 0.95, dot(fullN, halfN * rsqrt(halfNLen2)));
+                }
+                float w = bw * depthW * normalW;
+                if (w > 0.0) {
+                    accum += fogHalfRes[coord] * w;
+                    weightSum += w;
+                    bestWeight = max(bestWeight, w);
+                }
             }
         }
     } else {
@@ -187,19 +215,56 @@ WeatherMediaAces sampleHalfResFogMedia(uint2 pix, float tFull) {
                     continue;
                 }
                 float tSample = fogHalfResDepth[coord];
-                float dw = exp(-abs(tSample - tFull) / sigma) + 1.0e-4;
-                float w = bw * dw;
-                accum += fogHalfRes[coord] * w;
-                weightSum += w;
+                float sigma = max(0.02 * max(min(tFull, tSample), 1.0), 0.25);
+                float depthW = saturate(1.0 - abs(tSample - tFull) / sigma * 0.25);
+                depthW *= depthW;
+                if (depthW <= 0.0) {
+                    continue;
+                }
+                float3 halfN = fogHalfResNormal[coord].xyz;
+                float halfNLen2 = dot(halfN, halfN);
+                bool halfSky = halfNLen2 <= 1.0e-8;
+                float normalW;
+                if (fullSky && halfSky) {
+                    normalW = 1.0;
+                } else if (fullSky != halfSky) {
+                    normalW = 0.0;
+                } else {
+                    normalW = smoothstep(0.65, 0.95, dot(fullN, halfN * rsqrt(halfNLen2)));
+                }
+                float w = bw * depthW * normalW;
+                if (w > 0.0) {
+                    accum += fogHalfRes[coord] * w;
+                    weightSum += w;
+                    bestWeight = max(bestWeight, w);
+                }
             }
         }
     }
-    if (weightSum > 1.0e-6) {
+    if (weightSum > 1.0e-5 && bestWeight > 1.0e-3) {
         accum /= weightSum;
         float preExposure = max(worldPush.preExposure, 1.0e-6);
         result.color = accum.rgb / preExposure;
         result.transmittance = saturate(accum.a);
+        valid = true;
     }
+    return result;
+}
+
+// Full-resolution camera fog/shaft evaluation for the few silhouette pixels whose half-resolution
+// neighborhood contains no depth- and normal-compatible tap. Kept out of line so the common
+// half-resolution branch does not carry the fog march's register pressure.
+[noinline]
+WeatherMediaAces fullResFogFallback(float3 ro, float3 rd, float tScene, SkyState sky,
+                                    CelestialLight light, bool allowShafts) {
+    int quality = clamp(int(worldPush.weatherFogExtra.x), 0, 2);
+    float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
+    WeatherFogSample fog = weatherMarchFogWithQuality(ro, rd, 0.0, fogLimit, worldPush, sky, light,
+            allowShafts, skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap, quality);
+    float3 shafts = weatherGodRayShafts(ro, rd, 0.0, tScene, sky, light, allowShafts);
+    WeatherMediaAces result;
+    result.color = bt709ToAcesCg(fog.color + shafts);
+    result.transmittance = fog.transmittance;
     return result;
 }
 
@@ -352,7 +417,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             bool cameraHalfRes = bounce == 0 && weatherFogHalfResActive(worldPush)
                     && weatherAnyFogEnabled(worldPush);
             if (cameraHalfRes) {
-                WeatherMediaAces fog = sampleHalfResFogMedia(pix, segmentT);
+                bool fogValid = false;
+                WeatherMediaAces fog = sampleHalfResFogMedia(pix, segmentT, fogValid);
+                if (!fogValid) {
+                    fog = fullResFogFallback(ro, rd, segmentT, pathSky, pathCelestialLight,
+                            allowShafts);
+                }
                 WeatherMediaSample clouds = weatherCompositeSegmentCloudOnly(ro, rd, segmentT,
                         worldPush, pathSky, pathCelestialLight, rayConeSpread,
                         skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap);
@@ -1000,7 +1070,13 @@ void main() {
                 bool submerged = (worldPush.flags & 1u) != 0u;
                 if (!submerged && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
                     if (weatherFogHalfResActive(worldPush) && weatherAnyFogEnabled(worldPush)) {
-                        WeatherMediaAces fog = sampleHalfResFogMedia(dispatchIndex, prefixDistance);
+                        bool fogValid = false;
+                        WeatherMediaAces fog = sampleHalfResFogMedia(dispatchIndex, prefixDistance,
+                                fogValid);
+                        if (!fogValid) {
+                            fog = fullResFogFallback(camOrigin, camDir, prefixDistance, pathSky,
+                                    pathCelestialLight, true);
+                        }
                         WeatherMediaSample clouds = weatherCompositeSegmentCloudOnly(camOrigin, camDir,
                                 prefixDistance, worldPush, pathSky, pathCelestialLight,
                                 segment.rayConeSpread, skyViewLut, pc.dynamicLightAddr,

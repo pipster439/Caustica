@@ -175,6 +175,9 @@ public final class RtPipeline {
             binds.get(WORLD_FOG_HALF_RES_DEPTH).binding(WORLD_FOG_HALF_RES_DEPTH)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
                     .descriptorCount(1).stageFlags(VK_SHADER_STAGE_RAYGEN_BIT_KHR);
+            binds.get(WORLD_FOG_HALF_RES_NORMAL).binding(WORLD_FOG_HALF_RES_NORMAL)
+                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                    .descriptorCount(1).stageFlags(VK_SHADER_STAGE_RAYGEN_BIT_KHR);
             binds.get(WORLD_CLOUD_TRANSMITTANCE).binding(WORLD_CLOUD_TRANSMITTANCE)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1).stageFlags(VK_SHADER_STAGE_RAYGEN_BIT_KHR);
@@ -462,10 +465,11 @@ public final class RtPipeline {
         writeAtlasBinding(WORLD_TRANSMITTANCE, transmittanceImageView, sampler);
     }
 
-    /** Bind the half-resolution camera fog/god-ray media and depth images across every ring slot. */
-    public void setFogHalfResImages(long colorImageView, long depthImageView) {
+    /** Bind the half-resolution camera fog/god-ray media, depth, and normal guides across every ring slot. */
+    public void setFogHalfResImages(long colorImageView, long depthImageView, long normalImageView) {
         writeStorageImageBinding(WORLD_FOG_HALF_RES, colorImageView);
         writeStorageImageBinding(WORLD_FOG_HALF_RES_DEPTH, depthImageView);
+        writeStorageImageBinding(WORLD_FOG_HALF_RES_NORMAL, normalImageView);
     }
 
     /** Bind the per-frame top-down cloud transmittance map across every ring slot. */

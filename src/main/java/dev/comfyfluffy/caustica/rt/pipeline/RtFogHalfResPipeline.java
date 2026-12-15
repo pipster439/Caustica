@@ -40,13 +40,14 @@ import static org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_WRITE_
 /**
  * Half-resolution camera fog and god-ray compute pass.
  *
- * <p>Dispatched after the primary trace (whose depth guide supplies the camera-to-scene distance)
- * and before the indirect trace. Each half-resolution texel evaluates height fog, cave dust, roof
- * shelter, lightning, and shadow-traced shafts with inline RayQuery shadows that mirror the world
- * pipeline's terrain any-hit contract. The output is a single-buffered RGBA16F media image
- * (pre-exposed ACEScg radiance, fog transmittance) plus an R32F representative scene-distance image;
- * both are bound into the world pipeline and sampled by the indirect raygen for depth-aware
- * bilateral upsampling at render resolution.
+ * <p>Dispatched after the primary trace (whose depth and normal guides supply the camera-to-scene
+ * distance and representative surface orientation) and before the indirect trace. Each
+ * half-resolution texel evaluates height fog, cave dust, roof shelter, lightning, and shadow-traced
+ * shafts with inline RayQuery shadows that mirror the world pipeline's terrain any-hit contract.
+ * The output is a single-buffered RGBA16F media image (pre-exposed ACEScg radiance, fog
+ * transmittance), an R32F representative scene-distance image, and an RGBA16F representative normal
+ * image; all three are bound into the world pipeline and sampled by the indirect raygen for
+ * depth- and normal-aware bilateral upsampling at render resolution.
  *
  * <p>The pass keeps a small descriptor-set ring for its per-frame TLAS binding so recording a new
  * frame never stalls on the previous frame's compute dispatch.
@@ -67,9 +68,12 @@ public final class RtFogHalfResPipeline {
 
     private RtImage color;
     private RtImage depth;
+    private RtImage normal;
     private long boundColorView;
     private long boundDepthView;
+    private long boundNormalView;
     private long boundGDepthView;
+    private long boundGNormalView;
     private long boundAtlasView;
     private long boundAtlasSampler;
     private long boundSkyViewLutView;
@@ -103,7 +107,7 @@ public final class RtFogHalfResPipeline {
                     .descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
                     .descriptorCount(1).stageFlags(VK10.VK_SHADER_STAGE_COMPUTE_BIT);
             int[] storageBindings = {FOG_HALF_RES_FOG_OUTPUT, FOG_HALF_RES_FOG_DEPTH,
-                    FOG_HALF_RES_DEPTH};
+                    FOG_HALF_RES_DEPTH, FOG_HALF_RES_NORMAL, FOG_HALF_RES_G_NORMAL};
             for (int binding : storageBindings) {
                 bindings.get(binding).binding(binding)
                         .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
@@ -189,7 +193,7 @@ public final class RtFogHalfResPipeline {
         }
     }
 
-    /** Allocate or resize the half-resolution color and depth media images. */
+    /** Allocate or resize the half-resolution color, depth, and normal media images. */
     public void ensureResources(RtContext context, int renderWidth, int renderHeight) {
         if (context != ctx) {
             throw new IllegalArgumentException("RtFogHalfResPipeline belongs to a different RtContext");
@@ -200,7 +204,7 @@ public final class RtFogHalfResPipeline {
         }
         int halfWidth = Math.max(1, (renderWidth + 1) / 2);
         int halfHeight = Math.max(1, (renderHeight + 1) / 2);
-        if (color != null && depth != null
+        if (color != null && depth != null && normal != null
                 && color.width == halfWidth && color.height == halfHeight) {
             return;
         }
@@ -213,32 +217,40 @@ public final class RtFogHalfResPipeline {
             depth.destroy();
             depth = null;
         }
+        if (normal != null) {
+            normal.destroy();
+            normal = null;
+        }
         invalidateImageBindings();
         color = ctx.createStorageImage(halfWidth, halfHeight, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
                 "fog half-res color " + halfWidth + "x" + halfHeight);
         depth = ctx.createStorageImage(halfWidth, halfHeight, VK10.VK_FORMAT_R32_SFLOAT,
                 "fog half-res depth " + halfWidth + "x" + halfHeight);
+        normal = ctx.createStorageImage(halfWidth, halfHeight, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
+                "fog half-res normal " + halfWidth + "x" + halfHeight);
     }
 
     /**
-     * Bind the render-resolution depth guide, block atlas, sky LUTs, cloud transmittance map, and
-     * samplers into every ring slot. Images only change on resize, quality change, or resource
-     * reload, so this drains the device when a handle actually changes.
+     * Bind the render-resolution depth and normal guides, block atlas, sky LUTs, cloud transmittance
+     * map, and samplers into every ring slot. Images only change on resize, quality change, or
+     * resource reload, so this drains the device when a handle actually changes.
      */
-    public void setImages(long gDepthView, long atlasView, long atlasSampler,
+    public void setImages(long gDepthView, long gNormalView, long atlasView, long atlasSampler,
                           long skyViewLutView, long transmittanceView, long lutSampler,
                           long cloudMapView, long cloudMapSampler) {
-        if (color == null || depth == null) {
+        if (color == null || depth == null || normal == null) {
             throw new IllegalStateException("ensureResources must allocate the fog half-res images first");
         }
-        if (gDepthView == 0L || atlasView == 0L || skyViewLutView == 0L
+        if (gDepthView == 0L || gNormalView == 0L || atlasView == 0L || skyViewLutView == 0L
                 || transmittanceView == 0L || atlasSampler == 0L || lutSampler == 0L
                 || cloudMapView == 0L || cloudMapSampler == 0L) {
             invalidateImageBindings();
             return;
         }
         if (boundColorView == color.view && boundDepthView == depth.view
-                && boundGDepthView == gDepthView && boundAtlasView == atlasView
+                && boundNormalView == normal.view
+                && boundGDepthView == gDepthView && boundGNormalView == gNormalView
+                && boundAtlasView == atlasView
                 && boundAtlasSampler == atlasSampler && boundSkyViewLutView == skyViewLutView
                 && boundTransmittanceView == transmittanceView && boundLutSampler == lutSampler
                 && boundCloudTransmittanceView == cloudMapView
@@ -255,8 +267,8 @@ public final class RtFogHalfResPipeline {
             for (int ring = 0; ring < RING; ring++) {
                 long dstSet = descriptorSets[ring];
                 int[] storageBindings = {FOG_HALF_RES_FOG_OUTPUT, FOG_HALF_RES_FOG_DEPTH,
-                        FOG_HALF_RES_DEPTH};
-                long[] storageViews = {color.view, depth.view, gDepthView};
+                        FOG_HALF_RES_DEPTH, FOG_HALF_RES_NORMAL, FOG_HALF_RES_G_NORMAL};
+                long[] storageViews = {color.view, depth.view, gDepthView, normal.view, gNormalView};
                 for (int i = 0; i < storageBindings.length; i++) {
                     int binding = storageBindings[i];
                     images.get(binding).imageView(storageViews[i])
@@ -286,7 +298,9 @@ public final class RtFogHalfResPipeline {
         }
         boundColorView = color.view;
         boundDepthView = depth.view;
+        boundNormalView = normal.view;
         boundGDepthView = gDepthView;
+        boundGNormalView = gNormalView;
         boundAtlasView = atlasView;
         boundAtlasSampler = atlasSampler;
         boundSkyViewLutView = skyViewLutView;
@@ -317,10 +331,12 @@ public final class RtFogHalfResPipeline {
 
     /** Record the half-resolution fog/god-ray dispatch. */
     public void dispatch(VkCommandBuffer cmd, ByteBuffer pushConstants, int halfWidth, int halfHeight) {
-        if (destroyed || color == null || depth == null || halfWidth <= 0 || halfHeight <= 0) {
+        if (destroyed || color == null || depth == null || normal == null
+                || halfWidth <= 0 || halfHeight <= 0) {
             return;
         }
-        if (boundColorView == 0L || boundGDepthView == 0L) {
+        if (boundColorView == 0L || boundNormalView == 0L || boundGDepthView == 0L
+                || boundGNormalView == 0L) {
             return;
         }
         if (pushConstants == null || pushConstants.capacity() < WorldPushConstantsData.BYTE_SIZE) {
@@ -357,15 +373,22 @@ public final class RtFogHalfResPipeline {
         return depth;
     }
 
+    public RtImage normalImage() {
+        return normal;
+    }
+
     /** True when the output images exist and the descriptor set has been populated for this frame. */
     public boolean ready() {
-        return !destroyed && color != null && depth != null && boundGDepthView != 0L;
+        return !destroyed && color != null && depth != null && normal != null
+                && boundGDepthView != 0L && boundGNormalView != 0L;
     }
 
     public void invalidateImageBindings() {
         boundColorView = 0L;
         boundDepthView = 0L;
+        boundNormalView = 0L;
         boundGDepthView = 0L;
+        boundGNormalView = 0L;
         boundAtlasView = 0L;
         boundAtlasSampler = 0L;
         boundSkyViewLutView = 0L;
@@ -391,6 +414,10 @@ public final class RtFogHalfResPipeline {
         if (depth != null) {
             depth.destroy();
             depth = null;
+        }
+        if (normal != null) {
+            normal.destroy();
+            normal = null;
         }
         invalidateImageBindings();
         destroyed = true;

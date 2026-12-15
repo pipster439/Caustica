@@ -503,6 +503,36 @@ final class CausticaConfigTest {
     }
 
     @Test
+    void halfResFogDefaultsOnWithExpectedQualityChoices() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting enabled = CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED;
+        CausticaConfig.IntSetting quality = CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY;
+        assertEquals(true, enabled.defaultValue());
+        assertEquals(1, quality.defaultValue());
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("fog.half-res.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("fog.half-res.quality")));
+        boolean previousEnabled = enabled.value();
+        int previousQuality = quality.value();
+        try {
+            enabled.set(false);
+            assertEquals(false, enabled.value());
+            enabled.set(true);
+            assertEquals(true, enabled.value());
+            quality.set(0);
+            assertEquals(0, quality.value());
+            quality.set(2);
+            assertEquals(2, quality.value());
+            quality.set(7);
+            assertEquals(1, quality.value());
+        } finally {
+            enabled.set(previousEnabled);
+            quality.set(previousQuality);
+        }
+    }
+
+    @Test
     void causticsSnowAndPrecipitationSettingsHaveExpectedDefaultsAndChoices() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting caustics = CausticaConfig.Rt.Weather.CAUSTICS_ENABLED;

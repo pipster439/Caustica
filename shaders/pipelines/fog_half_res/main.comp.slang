@@ -1,12 +1,13 @@
 // Half-resolution camera-segment fog and god-ray pass.
 //
-// Reconstructs the primary camera ray for each half-resolution texel, reads the primary depth
-// guide to find the camera-to-scene distance, and evaluates the same height fog, cave dust, roof
-// shelter, lightning, and shadow-traced shaft model as the full-resolution raygen path. Shadow
-// rays use inline RayQuery with the terrain cutout/translucent/water contract of the world any-hit
-// shader so foliage, tinted glass, and water behave identically. Output stores pre-exposed ACEScg
-// fog+shaft radiance with fog transmittance in alpha, plus the representative linear scene distance
-// used by the full-resolution depth-aware bilateral upsample.
+// Reconstructs the primary camera ray for each half-resolution texel, reads the primary depth and
+// normal guides to find the camera-to-scene distance and surface orientation, and evaluates the
+// same height fog, cave dust, roof shelter, lightning, and shadow-traced shaft model as the
+// full-resolution raygen path. Shadow rays use inline RayQuery with the terrain
+// cutout/translucent/water contract of the world any-hit shader so foliage, tinted glass, and water
+// behave identically. Output stores pre-exposed ACEScg fog+shaft radiance with fog transmittance in
+// alpha, plus the representative linear scene distance and normal used by the full-resolution
+// depth- and normal-aware bilateral upsample.
 import world_common;
 import world_core;
 import bindings;
@@ -18,6 +19,11 @@ import godrays;
 static const uint FOG_CULL_SECONDARY = 0x05u;
 static const float FOG_ALPHA_CUTOFF = 0.5;
 static const float FOG_TRANSLUCENT_NEUTRAL_EXTINCTION = 0.15;
+
+// Per-frame sky state shared with the out-of-line fog and shaft helpers so those calls do not copy
+// the frame push or celestial structs into thread-local function storage.
+static SkyState fogPathSky;
+static CelestialLight fogPathCelestialLight;
 
 struct FogShadowVisibility {
     float3 transmittance;
@@ -105,53 +111,64 @@ public struct FogRayQueryShadowTracer : IWeatherShadowTracer {
     }
 };
 
-float representativeSceneDistance(uint2 halfPix, uint2 renderDims, float3 camOrigin, float3 camDir) {
+// Picks the nearest valid surface inside the 2x2 full-resolution block (reversed-Z depth is largest
+// for the nearest surface) and reconstructs its linear camera distance and shaded normal once.
+// Sky pixels have no valid depth and report distance 10000 with a zero normal.
+float representativeSceneDistanceAndNormal(uint2 halfPix, uint2 renderDims, float3 camOrigin,
+                                            float3 camDir, out float3 sceneNormal) {
+    sceneNormal = float3(0.0);
     int2 renderMax = int2(int(renderDims.x) - 1, int(renderDims.y) - 1);
     int2 fullBase = int2(halfPix * 2u);
-    float nearest = 10000.0;
-    bool anyValid = false;
+    float nearestDepth = 1.0e-6;
+    int2 nearestPixel = int2(-1, -1);
     for (int dy = 0; dy < 2; dy++) {
         for (int dx = 0; dx < 2; dx++) {
             int2 fpix = min(fullBase + int2(dx, dy), renderMax);
             float depth = gDepth[fpix];
-            if (!(depth > 1.0e-6)) {
-                continue;
-            }
-            float2 fuv = (float2(fpix) + 0.5) / float2(renderDims);
-            float2 fndc = (fuv + worldPush.jitter / float2(renderDims)) * 2.0 - 1.0;
-            float4 h = mul(worldPush.invViewProj, float4(fndc, depth, 1.0));
-            if (abs(h.w) <= 1.0e-8) {
-                continue;
-            }
-            float3 hitPos = h.xyz / h.w + worldPush.camOffset;
-            float dist = max(dot(hitPos - camOrigin, camDir), 0.0);
-            if (isfinite(dist)) {
-                nearest = anyValid ? min(nearest, dist) : dist;
-                anyValid = true;
+            if (depth > nearestDepth) {
+                nearestDepth = depth;
+                nearestPixel = fpix;
             }
         }
     }
-    return anyValid ? nearest : 10000.0;
+    if (nearestPixel.x < 0) {
+        return 10000.0;
+    }
+    float2 fuv = (float2(nearestPixel) + 0.5) / float2(renderDims);
+    float2 fndc = (fuv + worldPush.jitter / float2(renderDims)) * 2.0 - 1.0;
+    float4 h = mul(worldPush.invViewProj, float4(fndc, nearestDepth, 1.0));
+    if (abs(h.w) <= 1.0e-8) {
+        return 10000.0;
+    }
+    float3 hitPos = h.xyz / h.w + worldPush.camOffset;
+    float dist = max(dot(hitPos - camOrigin, camDir), 0.0);
+    if (!isfinite(dist)) {
+        return 10000.0;
+    }
+    float3 n = gNormal[nearestPixel].xyz;
+    float nLen2 = dot(n, n);
+    if (nLen2 > 1.0e-10) {
+        sceneNormal = n * rsqrt(nLen2);
+    }
+    return dist;
 }
 
 // Keep the fog march and shadow-traced shaft loop out of the entry point so the compute kernel
-// stays register-light and compiles quickly.
+// stays register-light and compiles quickly. Both read the frame's module-level worldPush and sky
+// state instead of receiving a by-value WorldPush copy across the noinline boundary.
 [noinline]
-WeatherFogSample fogHalfResMarch(float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
-                                 SkyState sky, CelestialLight light, bool allowShafts,
-                                 Sampler2D skyViewLut, uint64_t dynamicLightAddr,
-                                 Sampler2D cloudTransmittanceMap, int quality) {
-    return weatherMarchFogWithQuality(ro, rd, tMin, tMax, push, sky, light, allowShafts,
-            skyViewLut, dynamicLightAddr, cloudTransmittanceMap, quality);
+WeatherFogSample fogHalfResMarch(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts,
+                                 int quality) {
+    return weatherMarchFogWithQuality(ro, rd, tMin, tMax, worldPush, fogPathSky,
+            fogPathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
+            cloudTransmittanceMap, quality);
 }
 
 [noinline]
-float3 fogHalfResShafts(float3 ro, float3 rd, float tMin, float tMax, SkyState sky,
-                        CelestialLight light, bool allowShafts, int quality,
-                        Sampler2D cloudTransmittanceMap) {
+float3 fogHalfResShafts(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts, int quality) {
     FogRayQueryShadowTracer tracer;
-    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, sky, light, allowShafts, quality,
-            cloudTransmittanceMap, tracer);
+    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, fogPathSky, fogPathCelestialLight,
+            allowShafts, quality, cloudTransmittanceMap, tracer);
 }
 
 [shader("compute")]
@@ -171,10 +188,12 @@ void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     float3 camOrigin = primaryRayOrigin(jndc);
     float3 camDir = primaryRayDir(jndc);
     float rayConeSpread = primaryRayConeSpread(jndc, float2(renderDims), camDir);
-    float tScene = representativeSceneDistance(halfPix, renderDims, camOrigin, camDir);
+    float3 sceneNormal;
+    float tScene = representativeSceneDistanceAndNormal(halfPix, renderDims, camOrigin, camDir,
+            sceneNormal);
 
-    SkyState pathSky = skyState(worldPush);
-    CelestialLight pathCelestialLight = dominantCelestialLight(pathSky, transmittanceLut);
+    fogPathSky = skyState(worldPush);
+    fogPathCelestialLight = dominantCelestialLight(fogPathSky, transmittanceLut);
 
     int halfQuality = weatherFogHalfResQuality(worldPush);
     int fogQuality = clamp(int(worldPush.weatherFogExtra.x), 0, 2);
@@ -185,14 +204,14 @@ void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 
     float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
     WeatherFogSample fog = fogHalfResMarch(camOrigin, camDir, 0.0, fogLimit,
-            worldPush, pathSky, pathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
-            cloudTransmittanceMap, effectiveFogQuality);
-    float3 shafts = fogHalfResShafts(camOrigin, camDir, 0.0, tScene, pathSky,
-            pathCelestialLight, allowShafts, effectiveGodQuality, cloudTransmittanceMap);
+            allowShafts, effectiveFogQuality);
+    float3 shafts = fogHalfResShafts(camOrigin, camDir, 0.0, tScene,
+            allowShafts, effectiveGodQuality);
     float3 radianceAces = bt709ToAcesCg(fog.color + shafts);
     float preExposure = max(worldPush.preExposure, 1.0e-6);
     fogHalfRes[halfPix] = float4(
             clamp(radianceAces * preExposure, float3(0.0), float3(HALF_MAX)),
             saturate(fog.transmittance));
     fogHalfResDepth[halfPix] = tScene;
+    fogHalfResNormal[halfPix] = float4(sceneNormal, 1.0);
 }
