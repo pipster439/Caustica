@@ -23,9 +23,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -146,6 +150,9 @@ public final class NgxRuntime {
             }
         }
         CausticaMod.LOGGER.info("NGX initialized (shim {})", shim);
+        if (nativesDir != null) {
+            logFeatureLibraries(nativesDir);
+        }
     }
 
     private static Path locateShim() {
@@ -184,17 +191,67 @@ public final class NgxRuntime {
             byte[] bytes = in.readAllBytes();
             if (!sameBytes(dst, bytes)) {
                 Files.write(dst, bytes);
+                CausticaMod.LOGGER.info("Extracted bundled NGX native {} ({} bytes)", dst, bytes.length);
             }
             return true;
         }
     }
 
     private static void extractBundledFeatureLibraries(Path dir) throws IOException {
+        Set<String> bundled = new LinkedHashSet<>();
         for (String name : PLATFORM_NATIVES.exactFeatureNames()) {
-            extractBundledNative(name, dir.resolve(name));
+            if (extractBundledNative(name, dir.resolve(name))) {
+                bundled.add(name);
+            }
         }
         for (String name : bundledFeatureLibraryNames()) {
-            extractBundledNative(name, dir.resolve(name));
+            if (bundled.add(name)) {
+                extractBundledNative(name, dir.resolve(name));
+            }
+        }
+        // Remove cached feature libraries that are not part of the active bundle so the loader can
+        // only pick up bundled libraries from this mod version.
+        try (Stream<Path> files = Files.list(dir)) {
+            for (Path path : files.toList()) {
+                String name = path.getFileName().toString();
+                if (PLATFORM_NATIVES.isFeatureLibrary(name) && !bundled.contains(name)) {
+                    Files.deleteIfExists(path);
+                    CausticaMod.LOGGER.warn("Removed stale unbundled NGX library {}", path);
+                }
+            }
+        }
+    }
+
+    private static void logFeatureLibraries(Path dir) {
+        List<Path> libraries = new ArrayList<>();
+        for (String name : PLATFORM_NATIVES.exactFeatureNames()) {
+            Path path = dir.resolve(name);
+            if (Files.isRegularFile(path)) {
+                libraries.add(path);
+            }
+        }
+        if (PLATFORM_NATIVES.exactFeatureNames().isEmpty()) {
+            try (Stream<Path> files = Files.list(dir)) {
+                files.filter(Files::isRegularFile)
+                        .filter(path -> {
+                            String name = path.getFileName().toString();
+                            return PLATFORM_NATIVES.featureNamePrefixes().stream().anyMatch(name::startsWith);
+                        })
+                        .sorted()
+                        .forEach(libraries::add);
+            } catch (IOException e) {
+                CausticaMod.LOGGER.warn("Could not list NGX feature libraries in {}", dir, e);
+            }
+        }
+        for (Path path : libraries) {
+            try {
+                byte[] bytes = Files.readAllBytes(path);
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                CausticaMod.LOGGER.info("NGX feature library {}: {} bytes sha256={}",
+                        path.getFileName(), bytes.length, HexFormat.of().formatHex(digest.digest(bytes)));
+            } catch (Exception e) {
+                CausticaMod.LOGGER.warn("Could not hash NGX feature library {}", path, e);
+            }
         }
     }
 

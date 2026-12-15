@@ -220,25 +220,17 @@ sourceSets.main.java.srcDir(files(rtBindingsGenRoot).builtBy(generateRtBindings)
 sourceSets.main.resources.srcDir(files(shaderGenRoot).builtBy(compileShaders))
 
 def ngxNativeGenRoot = layout.buildDirectory.dir("generated/ngx-natives")
-def requestedTaskNames = gradle.startParameter.taskNames.collect { it.toLowerCase(java.util.Locale.ROOT) }
-def isRunClientInvocation = requestedTaskNames.any { it == "runclient" || it.endsWith(":runclient") }
 def ngxShimConfig = (findProperty("ngxShimConfig") ?: findProperty("ngxNativeConfig") ?: "release")
 		.toString().toLowerCase(java.util.Locale.ROOT)
 def normalizeNgxVendorConfig = { String config ->
 	def normalized = config.toLowerCase(java.util.Locale.ROOT)
-	if (normalized == "release") {
+	if (normalized == "release" || normalized == "rel") {
 		return "rel"
 	}
-	if (normalized == "debug") {
-		return "dev"
-	}
-	if (normalized != "rel" && normalized != "dev") {
-		throw new GradleException("Unknown NGX vendor config '${config}'. Expected 'rel' or 'dev'.")
-	}
-	return normalized
+	throw new GradleException("Unsupported NGX vendor config '${config}'. Caustica bundles release (rel) NVIDIA DLSS libraries only.")
 }
-def ngxVendorConfig = normalizeNgxVendorConfig(
-		(findProperty("ngxVendorConfig") ?: (isRunClientInvocation ? "dev" : "rel")).toString())
+// Always bundle NVIDIA's release DLLs: dev SDK DLLs draw a "DO NOT DISTRIBUTE" watermark over the frame.
+def ngxVendorConfig = normalizeNgxVendorConfig((findProperty("ngxVendorConfig") ?: "rel").toString())
 def ngxNativeRoot = layout.buildDirectory.dir("native/ngx_shim").get().asFile
 def ngxShimOutDir = new File(ngxNativeRoot, ngxShimConfig)
 def currentNgxPlatform = {
@@ -347,6 +339,25 @@ def bundleNgxNatives = tasks.register("bundleNgxNatives") {
 		}
 		if (!missing.empty) {
 			throw new GradleException("Missing NGX native inputs:\n - " + missing.join("\n - "))
+		}
+
+		// Guard against dev SDK DLLs (which carry the visible "DO NOT DISTRIBUTE" watermark) slipping
+		// into the bundle through a mispointed DLSS_SDK.
+		def watermarkMarker = "DO NOT DISTRIBUTE"
+		selectedNgxNativePlatforms.each { platform ->
+			def platformVendorRoot = platform.vendorRoot(dlssSdkRoot, ngxVendorConfig)
+			platform.vendorIncludes.each { vendorInclude ->
+				fileTree(platformVendorRoot) {
+					include vendorInclude
+				}.files.each { vendorFile ->
+					def bytes = vendorFile.bytes
+					def text = new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1)
+					if (text.contains(watermarkMarker)) {
+						throw new GradleException("Refusing to bundle watermarked NGX library ${vendorFile}: "
+								+ "found '${watermarkMarker}'. Point DLSS_SDK at a release SDK and use rel/ libraries.")
+					}
+				}
+			}
 		}
 
 		copy {
