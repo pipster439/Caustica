@@ -6,10 +6,13 @@ import dev.comfyfluffy.caustica.rt.RtComposite;
 import dev.comfyfluffy.caustica.rt.SkyEnvironment;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
+import dev.comfyfluffy.caustica.rt.weather.WeatherState;
+import dev.comfyfluffy.caustica.rt.weather.WeatherSystem;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.tags.FluidTags;
 
 import java.util.ArrayDeque;
@@ -107,6 +110,12 @@ public final class VisualTestDriver {
             case "lod-natural" -> buildLodNatural(client);
             case "lod-features" -> buildLodFeatures(client);
             case "lod-cache" -> buildLodCache(client);
+            case "lightning-ab" -> buildLightningAb(client);
+            case "wetness-details-ab" -> buildWetnessDetailsAb(client);
+            case "wetness-secondary-ab" -> buildWetnessSecondaryAb(client);
+            case "underwater-shafts-ab" -> buildUnderwaterShaftsAb(client);
+            case "weather-wrap-ab" -> buildWeatherWrapAb(client);
+            case "materials-ideas" -> buildMaterialsIdeas(client);
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
             case "restir-pool" -> buildRestirPool(client);
@@ -683,7 +692,7 @@ public final class VisualTestDriver {
     private static void buildLodFeatures(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "gamemode spectator");
-        command(client, "forceload add -160 -160 160 160");
+        command(client, "forceload add -112 -112 112 112");
         // Grass plateau east (+X) with exposed cliff walls for side-material capture.
         command(client, "fill 96 100 -12 112 112 12 minecraft:grass_block");
         command(client, "fill 104 113 0 104 117 0 minecraft:oak_log");
@@ -713,8 +722,13 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true);
             CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(true);
             CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(true);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
         });
         step(client, 200, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
         });
 
         command(client, "tp @s 16 128 0 -90 12");
@@ -787,8 +801,13 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true);
             CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.set(true);
             CausticaConfig.Rt.Terrain.LOD_SLOPE_NORMALS.set(true);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
         });
         step(client, 220, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
         });
         captureWithDebug(client, "lod-cache-seeded");
 
@@ -1156,6 +1175,364 @@ public final class VisualTestDriver {
         step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(1));
     }
 
+    private static void buildLightningAb(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode spectator");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fill -12 119 -12 12 119 12 stone");
+        command(client, "fill -8 120 10 8 126 10 stone");
+        command(client, "fill -2 120 10 2 124 10 air");
+        command(client, "fill -6 120 -6 -6 124 -6 stone");
+        command(client, "fill 6 120 -6 6 124 -6 stone");
+        command(client, "tp @s 0.5 121.0 -2.0 0 6");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(1.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(3);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0035f);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.GODRAY_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.LIGHTNING_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.LIGHTNING_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.LIGHTNING_QUALITY.set(1);
+        });
+        step(client, 140, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "lightning-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.LIGHTNING_ENABLED.set(true);
+            long now = client.level.getLevelData().getGameTime();
+            long peak = nextLightningPeakTick(client, now + 6, 140);
+            if (peak > 0L) {
+                int delay = (int) Math.max(0L, peak - now - 6L);
+                step(client, delay, () -> CausticaMod.LOGGER.info(
+                        "visual test lightning capture peak={} actual={}", peak,
+                        client.level.getLevelData().getGameTime()));
+                captureWithDebug(client, "lightning-on");
+            } else {
+                CausticaMod.LOGGER.warn("visual test lightning: no active flash peak found");
+            }
+        });
+    }
+
+    private static void buildWetnessDetailsAb(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode spectator");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fill -12 119 -12 12 119 12 stone");
+        command(client, "fill -8 120 -8 8 126 -8 stone");
+        command(client, "fill -2 120 -6 0 124 -6 stone");
+        command(client, "fill 1 118 -6 5 118 -3 stone");
+        command(client, "fill 1 119 -6 5 119 -3 air");
+        command(client, "tp @s 0.5 121.0 -2.5 180 12");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.set(1.0f);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.65f);
+            CausticaConfig.Rt.Weather.WETNESS_DETAILS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+        });
+        step(client, 140, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "wetness-details-off");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.WETNESS_DETAILS_ENABLED.set(true));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "wetness-details-on");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY.set(2));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "wetness-details-high");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY.set(1));
+    }
+
+    private static void buildWetnessSecondaryAb(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode spectator");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fill -12 119 -12 12 119 12 stone");
+        command(client, "fill -8 125 2 8 125 10 stone");
+        command(client, "fill -8 120 10 8 124 10 stone");
+        command(client, "fill -8 120 2 -8 124 10 stone");
+        command(client, "fill 8 120 2 8 124 10 stone");
+        command(client, "tp @s 0.5 120.8 -6.5 0 18");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.set(1.0f);
+            CausticaConfig.Rt.Weather.WETNESS_SECONDARY_PROBE.set(false);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+        });
+        step(client, 140, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "wetness-secondary-off");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.WETNESS_SECONDARY_PROBE.set(true));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "wetness-secondary-on");
+    }
+
+    private static void buildUnderwaterShaftsAb(Minecraft client) {
+        prepareOverworld(client, "4000");
+        command(client, "gamemode spectator");
+        command(client, "forceload add 304 -32 336 0");
+        command(client, "fill 312 119 -20 328 125 4 stone");
+        command(client, "fill 313 120 -19 327 124 3 water");
+        command(client, "fill 313 125 -19 327 125 3 air");
+        command(client, "fill 316 120 -12 324 120 -4 stone");
+        command(client, "fill 318 120 -8 322 120 -8 stone");
+        command(client, "tp @s 314.5 121.0 -8.0 -90 -8");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(2);
+            CausticaConfig.Rt.Weather.GODRAY_STRENGTH.set(1.5f);
+            CausticaConfig.Rt.Weather.UNDERWATER_GODRAYS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(2);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.002f);
+        });
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "underwater-shafts-off");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.UNDERWATER_GODRAYS_ENABLED.set(true));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "underwater-shafts-on");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(0));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "underwater-shafts-low");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(2));
+    }
+
+    private static void buildWeatherWrapAb(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode spectator");
+        command(client, "tp @s 0.5 140.0 0.5 0 -35");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(0);
+            CausticaConfig.Rt.Weather.CLOUD_COVERAGE.set(0.65f);
+            CausticaConfig.Rt.Weather.CLOUD_DENSITY.set(0.85f);
+            CausticaConfig.Rt.Weather.WIND_SPEED.set(48.0f);
+            CausticaConfig.Rt.Weather.WIND_DIRECTION.set(45.0f);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Weather.PRECISION_WRAP.set(false);
+        });
+        step(client, 120, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        step(client, 0, () -> {
+            long hugeTicks = 2_000_000_000L;
+            setGameTime(client, hugeTicks);
+            logWeatherWrap(client, hugeTicks, "wrap-off");
+        });
+        step(client, 4, () -> capture(client, "precision-wrap-off"));
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.PRECISION_WRAP.set(true);
+            long hugeTicks = 2_000_000_000L;
+            setGameTime(client, hugeTicks);
+            logWeatherWrap(client, hugeTicks, "wrap-on");
+        });
+        step(client, 4, () -> capture(client, "precision-wrap-on"));
+    }
+
+    private static void buildMaterialsIdeas(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode spectator");
+        command(client, "forceload add 496 -16 624 16");
+        command(client, "fill 496 119 -8 624 119 8 stone");
+        command(client, "fill 496 120 -8 624 126 -8 stone");
+        command(client, "fill 496 120 8 624 126 8 stone");
+        command(client, "fill 504 118 -3 508 118 3 stone");
+        command(client, "fill 504 119 -3 508 119 3 water");
+        command(client, "fill 510 120 -7 510 124 7 glass");
+        command(client, "fill 513 120 2 515 123 4 ice");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Materials.TAIL_MIPS.set(true);
+            CausticaConfig.Rt.Materials.PARALLAX_ENABLED.set(true);
+            CausticaConfig.Rt.Materials.PARALLAX_QUALITY.set(1);
+            CausticaConfig.Rt.Materials.PARALLAX_DEPTH.set(0.05f);
+            CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.set(true);
+            CausticaConfig.Rt.Materials.DIELECTRIC_GGX.set(true);
+            CausticaConfig.Rt.Materials.WATER_PBR.set(true);
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+        });
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+
+        command(client, "tp @s 502.5 121.3 -6.0 -75 12");
+        step(client, 30, () -> {
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Materials.PARALLAX_ENABLED.set(false));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "parallax-off");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.PARALLAX_ENABLED.set(true));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "parallax-on");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.PARALLAX_QUALITY.set(2));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "parallax-high");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.PARALLAX_QUALITY.set(1));
+
+        command(client, "tp @s 500.5 121.5 0.5 -90 8");
+        step(client, 30, () -> {
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Materials.TAIL_MIPS.set(false));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "tail-mips-off");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.TAIL_MIPS.set(true));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "tail-mips-on");
+
+        command(client, "tp @s 503.5 120.9 -5.5 -65 18");
+        step(client, 30, () -> {
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Materials.WATER_PBR.set(false));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "water-pbr-off");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.WATER_PBR.set(true));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "water-pbr-on");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_GGX.set(false));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "dielectric-ggx-off");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_GGX.set(true));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "dielectric-ggx-on");
+
+        command(client, "tp @s 506.5 121.5 0.5 -90 0");
+        step(client, 30, () -> {
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_GGX.set(false));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "glass-ggx-off");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_GGX.set(true));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "glass-ggx-on");
+
+        command(client, "time set 18000");
+        command(client, "tp @s 511.5 121.5 3.5 -90 0");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.set(true);
+        });
+        step(client, 180, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.set(false));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "dielectric-emission-off");
+        step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.set(true));
+        step(client, 15, () -> {
+        });
+        captureWithDebug(client, "dielectric-emission-on");
+    }
+
+    private static long nextLightningPeakTick(Minecraft client, long startTick, int horizonTicks) {
+        long seed = client.level.dimension().identifier().hashCode();
+        WeatherSystem.Tuning tuning = WeatherSystem.Tuning.fromConfig();
+        long bestTick = -1L;
+        float best = 0.0f;
+        for (int offset = 0; offset <= horizonTicks; offset++) {
+            long tick = startTick + offset;
+            WeatherState state = WeatherSystem.compute("manual", 1.0f, 1.0f, false, tick, seed,
+                    0.0, 0.0, 0.0, client.level.getSeaLevel(), tuning);
+            if (state.lightning() > best) {
+                best = state.lightning();
+                bestTick = tick;
+            }
+        }
+        CausticaMod.LOGGER.info("visual test lightning peak tick={} intensity={}", bestTick, best);
+        return bestTick >= 0L && best >= 0.35f ? bestTick : -1L;
+    }
+
+    private static void setGameTime(Minecraft client, long ticks) {
+        if (client.level != null && client.level.getLevelData() instanceof ClientLevel.ClientLevelData data) {
+            data.setGameTime(ticks);
+        }
+    }
+
+    private static void logWeatherWrap(Minecraft client, long ticks, String label) {
+        long seed = client.level.dimension().identifier().hashCode();
+        WeatherState state = WeatherSystem.compute("manual", 0.0f, 0.0f, false, ticks, seed,
+                0.0, 0.0, 0.0, client.level.getSeaLevel(), WeatherSystem.Tuning.fromConfig());
+        CausticaMod.LOGGER.info(
+                "visual test weather wrap {}: ticks={} windOffset=({}, {}) animationSeconds={} rainTime={}",
+                label, ticks, state.windOffsetX(), state.windOffsetZ(),
+                state.animationSeconds(), state.rainTime());
+    }
+
     private static void freezeExposure(Minecraft client) {
         if ("accept".equals(SCENARIO)) {
             return;
@@ -1304,6 +1681,26 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Lights.RESTIR_QUALITY.get(),
                 CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.get(),
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.get());
+        CausticaMod.LOGGER.info(
+                "visual test {}: precisionWrap={} lightning={} lightningQuality={} wetnessDetails={} wetnessQuality={} wetnessSecondaryProbe={} underwaterGodRays={}",
+                label,
+                CausticaConfig.Rt.Weather.PRECISION_WRAP.get(),
+                CausticaConfig.Rt.Weather.LIGHTNING_ENABLED.get(),
+                CausticaConfig.Rt.Weather.LIGHTNING_QUALITY.get(),
+                CausticaConfig.Rt.Weather.WETNESS_DETAILS_ENABLED.get(),
+                CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY.get(),
+                CausticaConfig.Rt.Weather.WETNESS_SECONDARY_PROBE.get(),
+                CausticaConfig.Rt.Weather.UNDERWATER_GODRAYS_ENABLED.get());
+        CausticaMod.LOGGER.info(
+                "visual test {}: tailMips={} parallax={} parallaxQuality={} parallaxDepth={} dielectricEmission={} dielectricGgx={} waterPbr={}",
+                label,
+                CausticaConfig.Rt.Materials.TAIL_MIPS.get(),
+                CausticaConfig.Rt.Materials.PARALLAX_ENABLED.get(),
+                CausticaConfig.Rt.Materials.PARALLAX_QUALITY.get(),
+                CausticaConfig.Rt.Materials.PARALLAX_DEPTH.get(),
+                CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.get(),
+                CausticaConfig.Rt.Materials.DIELECTRIC_GGX.get(),
+                CausticaConfig.Rt.Materials.WATER_PBR.get());
     }
 
     private static void finish(Minecraft client) {
