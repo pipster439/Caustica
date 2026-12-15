@@ -1,4 +1,4 @@
-﻿package dev.comfyfluffy.caustica.rt.light.dynamic;
+package dev.comfyfluffy.caustica.rt.light.dynamic;
 
 import org.junit.jupiter.api.Test;
 

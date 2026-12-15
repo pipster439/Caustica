@@ -1,4 +1,4 @@
-﻿# World Ray-Tracing Pipeline
+# World Ray-Tracing Pipeline
 
 ## Overview
 Ray-tracing pipeline for the wavefront path tracer. `primary.rgen.slang` (Pass A) traces one camera ray per pixel, captures DLSS-RR guide state, and writes up to two resumable `PackedPathSegment` continuations to the path queue at the first split dielectric; `indirect.rgen.slang` (Pass B) resumes queued continuations, performs iterative path integration (NEE celestial lighting, RIS block emitters, dynamic point lights, thin-surface SSS, dielectric refraction/absorption, volumetric weather, water waves/caustics, Russian roulette), and writes pre-exposed scene-linear ACEScg radiance to `outImage`. Hit and miss stages (`closest_hit.rchit.slang`, `any_hit.rahit.slang`, `sky.rmiss.slang`, `guide.rmiss.slang`, `shadow.rmiss.slang`) consume and populate the shared `Payload` ABI.

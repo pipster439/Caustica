@@ -133,6 +133,11 @@ public struct WorldPush {
     // w caustic control: 0 disables wave-refraction caustics, otherwise 1 + quality (0..2;
     // see weatherCausticQuality).
     public float4   weatherGodRays;
+    // xy wrapped horizontal wind advection offset in blocks (folded modulo the 4096-block periodic
+    // cloud domain in double precision on the CPU); z/w reserved.
+    public float4   weatherAdvection;
+    // x lightning flash intensity 0..2, yz horizontal unit direction toward the strike, w quality 0..2.
+    public float4   weatherLightning;
     // x wetness detail packed as 0 disabled or 1 + quality (0..2), y residual snow/slush 0..1, z/w reserved.
     public float4   weatherWetness;
     // x parallax control: 0 disables height-based parallax occlusion mapping, otherwise
