@@ -70,6 +70,11 @@ Gradle bundles NGX natives for the current host platform by default:
 ./gradlew build
 ```
 
+NGX native bundling always uses NVIDIA's release (`rel/`) DLSS libraries from
+`DLSS_SDK`. Development (`dev/`) DLLs are rejected because they render a
+`DO NOT DISTRIBUTE` watermark; the bundle task also fails if a watermarked library
+is found in the selected vendor directory.
+
 Release builds that already have both platform shims available can request a
 cross-platform native bundle:
 
