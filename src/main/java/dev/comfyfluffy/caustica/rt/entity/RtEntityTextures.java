@@ -49,8 +49,6 @@ public final class RtEntityTextures {
         return CausticaConfig.Rt.EntityTextures.PBR.value();
     }
 
-    public static final RtEntityTextures INSTANCE = new RtEntityTextures();
-
     // RenderType identity → resolved primary image-view handle. WEAK: some render types are rebuilt
     // every frame with a fresh identity (e.g. the charged-creeper energy-swirl layer, whose scrolling
     // texture transform makes RenderTypes.energySwirl() allocate a new RenderType each frame). A weak map
@@ -86,6 +84,8 @@ public final class RtEntityTextures {
             Identifier.fromNamespaceAndPath("caustica", "rt_ambient_drip")
     };
     private final boolean[] ambientRegistered = new boolean[AMBIENT_LOCATIONS.length];
+
+    public static final RtEntityTextures INSTANCE = new RtEntityTextures();
 
     // Cached RenderSetup.TextureBinding#location() (the class is package-private, the method public).
     private Method locationMethod;
