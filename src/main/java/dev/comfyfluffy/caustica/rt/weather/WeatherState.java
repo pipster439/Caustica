@@ -10,7 +10,8 @@ package dev.comfyfluffy.caustica.rt.weather;
  * for stable noise sampling. Storm transmittance and sky scale are independent of the cloud switches so precipitation
  * still attenuates direct sunlight and darkens the sky when volumetric clouds are disabled. Rain
  * response values are resolved here so the ray-tracing push and the rain composite consume one
- * validated snapshot rather than reading live config independently.
+ * validated snapshot rather than reading live config independently. Cloud type weights are normalized
+ * so the shaders can blend cloud formation profiles continuously.
  */
 public record WeatherState(
         boolean cloudsEnabled,
@@ -49,7 +50,10 @@ public record WeatherState(
         float highCloudDetailScale,
         float stormSunTransmittance,
         float stormSkyScale,
-        Rain rain) {
+        Rain rain,
+        float cumulusWeight,
+        float stratusWeight,
+        float cumulonimbusWeight) {
     private static final float ANCHOR_PERIOD = 4096.0f;
     private static final float MIN_HIGH_CLOUD_THICKNESS = 8.0f;
     private static final float MAX_HIGH_CLOUD_THICKNESS = 128.0f;
@@ -104,6 +108,19 @@ public record WeatherState(
         stormSunTransmittance = clamp01(stormSunTransmittance);
         stormSkyScale = clamp01(stormSkyScale);
         java.util.Objects.requireNonNull(rain, "rain");
+        cumulusWeight = finiteNonNegative(cumulusWeight);
+        stratusWeight = finiteNonNegative(stratusWeight);
+        cumulonimbusWeight = finiteNonNegative(cumulonimbusWeight);
+        float weightSum = cumulusWeight + stratusWeight + cumulonimbusWeight;
+        if (weightSum > 1.0e-4f) {
+            cumulusWeight /= weightSum;
+            stratusWeight /= weightSum;
+            cumulonimbusWeight /= weightSum;
+        } else {
+            cumulusWeight = 1.0f;
+            stratusWeight = 0.0f;
+            cumulonimbusWeight = 0.0f;
+        }
     }
 
     /** Effective streak intensity, independent of the smoothed surface-wetness amount. */
@@ -189,6 +206,10 @@ public record WeatherState(
 
     private static float finite(float value, float fallback) {
         return Float.isFinite(value) ? value : fallback;
+    }
+
+    private static float finiteNonNegative(float value) {
+        return Float.isFinite(value) && value > 0.0f ? value : 0.0f;
     }
 
     /**

@@ -1,6 +1,8 @@
 package dev.comfyfluffy.caustica.rt.weather;
 
 import dev.comfyfluffy.caustica.rt.weather.WeatherSystem.Tuning;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -11,6 +13,12 @@ final class WeatherSystemTest {
     private static final float EPSILON = 1.0e-5f;
     private static final double CAMERA_Y = 100.0;
     private static final int SEA_LEVEL = 63;
+
+    @BeforeEach
+    @AfterEach
+    void resetWeatherState() {
+        WeatherSystem.resetState();
+    }
 
     @Test
     void offModeClearsPrecipitationThunderAndSnow() {
@@ -524,7 +532,8 @@ final class WeatherSystemTest {
                 true, -1.0f, 2.0f, Float.NaN, -5.0f, 99.0f, 2.0f, -1.0f,
                 new WeatherState.Rain(true, true, 2.0f, -1.0f, 2.0f, Float.NaN,
                         -5.0f, 99.0f, 100.0f, 100.0f, -1.0f, 9.0f, 1.0e6f,
-                        2.0f, -1.0f, 2.0f));
+                        2.0f, -1.0f, 2.0f),
+                -1.0f, 2.0f, Float.NaN);
 
         assertEquals(0.0f, state.cloudCoverage());
         assertEquals(1.0f, state.cloudDensity());
@@ -572,6 +581,9 @@ final class WeatherSystemTest {
         assertEquals(1.0f, state.wetnessStrength());
         assertEquals(0.05f, state.wetnessRoughness());
         assertEquals(1.0f, state.puddleRippleStrength());
+        assertEquals(0.0f, state.cumulusWeight(), EPSILON);
+        assertEquals(1.0f, state.stratusWeight(), EPSILON);
+        assertEquals(0.0f, state.cumulonimbusWeight(), EPSILON);
     }
 
     @Test
@@ -702,6 +714,202 @@ final class WeatherSystemTest {
         assertTrue(sawEnabledFlash, "enabled lightning config must emit flashes during manual thunder");
     }
 
+    @Test
+    void cloudSmoothingEasesCoverageDensityAndWeightsWithoutJumping() {
+        Tuning tuning = tuning()
+                .weatherTransition(0.0f)
+                .cloudCoverage(0.30f)
+                .cloudDensity(0.40f)
+                .highCloud(0.20f, 0.25f, 320, 56.0f, 1.7f)
+                .cloudType(0)
+                .cloudSmoothTransitions(true)
+                .cloudTransitionSeconds(20.0f)
+                .build();
+        long now = 1_000_000_000L;
+        WeatherState clear = sampleState("vanilla", 0.0f, 0.0f, now, tuning);
+        assertEquals(0.30f, clear.cloudCoverage(), EPSILON);
+        assertEquals(0.40f, clear.cloudDensity(), EPSILON);
+        assertEquals(0.20f, clear.highCloudCoverage(), EPSILON);
+        assertEquals(0.25f, clear.highCloudDensity(), EPSILON);
+        assertEquals(1.0f, clear.cumulusWeight(), EPSILON);
+        assertEquals(0.0f, clear.stratusWeight(), EPSILON);
+        assertEquals(0.0f, clear.cumulonimbusWeight(), EPSILON);
+
+        now += 100_000_000L;
+        WeatherState early = sampleState("vanilla", 1.0f, 0.8f, now, tuning);
+        float targetCoverage = Math.clamp(0.30f + 0.38f + 0.16f * 0.8f, 0.0f, 1.0f);
+        float targetDensity = Math.clamp(0.40f + 0.12f + 0.18f * 0.8f, 0.0f, 1.0f);
+        float targetHighCoverage = Math.clamp(0.20f + 0.12f + 0.05f * 0.8f, 0.0f, 1.0f);
+        float targetHighDensity = Math.clamp(0.25f + 0.04f + 0.06f * 0.8f, 0.0f, 1.0f);
+        float alpha = (float) (1.0 - Math.exp(-3.0 * 0.1 / 20.0));
+        assertEquals(0.30f + (targetCoverage - 0.30f) * alpha, early.cloudCoverage(), 1.0e-4f);
+        assertEquals(0.40f + (targetDensity - 0.40f) * alpha, early.cloudDensity(), 1.0e-4f);
+        assertEquals(0.20f + (targetHighCoverage - 0.20f) * alpha, early.highCloudCoverage(), 1.0e-4f);
+        assertEquals(0.25f + (targetHighDensity - 0.25f) * alpha, early.highCloudDensity(), 1.0e-4f);
+        assertEquals(1.0f - alpha, early.cumulusWeight(), 1.0e-4f);
+        assertEquals(0.0f, early.stratusWeight(), EPSILON);
+        assertEquals(alpha, early.cumulonimbusWeight(), 1.0e-4f);
+        assertTrue(targetCoverage - early.cloudCoverage() > 0.2f,
+                "one frame must not jump straight to the storm target");
+        assertTrue(early.cumulusWeight() > 0.9f);
+        assertTrue(early.cumulonimbusWeight() > 0.0f);
+    }
+
+    @Test
+    void cloudSmoothingConvergesToTargets() {
+        Tuning tuning = tuning()
+                .weatherTransition(0.0f)
+                .cloudCoverage(0.30f)
+                .cloudDensity(0.40f)
+                .highCloud(0.20f, 0.25f, 320, 56.0f, 1.7f)
+                .cloudType(0)
+                .cloudSmoothTransitions(true)
+                .cloudTransitionSeconds(4.0f)
+                .build();
+        long now = 1_000_000_000L;
+        sampleState("vanilla", 0.0f, 0.0f, now, tuning);
+        float targetCoverage = Math.clamp(0.30f + 0.38f + 0.16f * 0.8f, 0.0f, 1.0f);
+        float targetDensity = Math.clamp(0.40f + 0.12f + 0.18f * 0.8f, 0.0f, 1.0f);
+        float targetHighCoverage = Math.clamp(0.20f + 0.12f + 0.05f * 0.8f, 0.0f, 1.0f);
+        float targetHighDensity = Math.clamp(0.25f + 0.04f + 0.06f * 0.8f, 0.0f, 1.0f);
+        WeatherState mid = null;
+        WeatherState settled = null;
+        for (int step = 0; step < 200; step++) {
+            now += 100_000_000L;
+            WeatherState state = sampleState("vanilla", 1.0f, 0.8f, now, tuning);
+            if (step == 10) {
+                mid = state;
+            }
+            settled = state;
+        }
+        assertTrue(mid.cumulusWeight() > 0.0f && mid.cumulusWeight() < 1.0f);
+        assertTrue(mid.cumulonimbusWeight() > 0.0f && mid.cumulonimbusWeight() < 1.0f);
+        assertEquals(1.0f, mid.cumulusWeight() + mid.stratusWeight() + mid.cumulonimbusWeight(),
+                EPSILON);
+        assertEquals(targetCoverage, settled.cloudCoverage(), 1.0e-4f);
+        assertEquals(targetDensity, settled.cloudDensity(), 1.0e-4f);
+        assertEquals(targetHighCoverage, settled.highCloudCoverage(), 1.0e-4f);
+        assertEquals(targetHighDensity, settled.highCloudDensity(), 1.0e-4f);
+        assertEquals(0.0f, settled.cumulusWeight(), 1.0e-4f);
+        assertEquals(0.0f, settled.stratusWeight(), 1.0e-4f);
+        assertEquals(1.0f, settled.cumulonimbusWeight(), 1.0e-4f);
+    }
+
+    @Test
+    void explicitCloudTypeChangeEasesBetweenWeights() {
+        Tuning cumulus = tuning().weatherTransition(0.0f).cloudType(1)
+                .cloudSmoothTransitions(true).cloudTransitionSeconds(4.0f).build();
+        Tuning stratus = tuning().weatherTransition(0.0f).cloudType(2)
+                .cloudSmoothTransitions(true).cloudTransitionSeconds(4.0f).build();
+        Tuning cumulonimbus = tuning().weatherTransition(0.0f).cloudType(3)
+                .cloudSmoothTransitions(true).cloudTransitionSeconds(4.0f).build();
+        long now = 1_000_000_000L;
+        WeatherState initial = sampleState("vanilla", 0.0f, 0.0f, now, cumulus);
+        assertEquals(1.0f, initial.cumulusWeight(), EPSILON);
+
+        now += 250_000_000L;
+        WeatherState blending = sampleState("vanilla", 0.0f, 0.0f, now, stratus);
+        float expected = (float) (1.0 - Math.exp(-3.0 * 0.25 / 4.0));
+        assertEquals(1.0f - expected, blending.cumulusWeight(), 1.0e-4f);
+        assertEquals(expected, blending.stratusWeight(), 1.0e-4f);
+        assertEquals(0.0f, blending.cumulonimbusWeight(), EPSILON);
+        for (int step = 0; step < 200; step++) {
+            now += 100_000_000L;
+            blending = sampleState("vanilla", 0.0f, 0.0f, now, stratus);
+        }
+        assertEquals(0.0f, blending.cumulusWeight(), 1.0e-4f);
+        assertEquals(1.0f, blending.stratusWeight(), 1.0e-4f);
+
+        now += 250_000_000L;
+        WeatherState toCumulonimbus = sampleState("vanilla", 0.0f, 0.0f, now, cumulonimbus);
+        assertTrue(toCumulonimbus.stratusWeight() > 0.0f && toCumulonimbus.stratusWeight() < 1.0f);
+        assertTrue(toCumulonimbus.cumulonimbusWeight() > 0.0f
+                && toCumulonimbus.cumulonimbusWeight() < 1.0f);
+        assertEquals(1.0f, toCumulonimbus.cumulusWeight() + toCumulonimbus.stratusWeight()
+                + toCumulonimbus.cumulonimbusWeight(), EPSILON);
+    }
+
+    @Test
+    void cloudSmoothingDisabledSnapsImmediately() {
+        Tuning tuning = tuning().weatherTransition(0.0f).cloudType(2)
+                .cloudSmoothTransitions(false).cloudTransitionSeconds(20.0f).build();
+        long now = 1_000_000_000L;
+        WeatherState clear = sampleState("vanilla", 0.0f, 0.0f, now, tuning);
+        assertEquals(1.0f, clear.stratusWeight(), EPSILON);
+        assertEquals(0.0f, clear.cumulusWeight(), EPSILON);
+
+        now += 100_000_000L;
+        WeatherState storm = sampleState("vanilla", 1.0f, 0.8f, now, tuning);
+        assertEquals(1.0f, storm.stratusWeight(), EPSILON);
+        assertEquals(Math.clamp(tuning.cloudCoverage() + 0.38f + 0.16f * 0.8f, 0.0f, 1.0f),
+                storm.cloudCoverage(), EPSILON);
+        assertEquals(Math.clamp(tuning.cloudDensity() + 0.12f + 0.18f * 0.8f, 0.0f, 1.0f),
+                storm.cloudDensity(), EPSILON);
+
+        Tuning zero = tuning().weatherTransition(0.0f).cloudType(1)
+                .cloudSmoothTransitions(true).cloudTransitionSeconds(0.0f).build();
+        WeatherSystem.resetState();
+        now = 1_000_000_000L;
+        sampleState("vanilla", 0.0f, 0.0f, now, zero);
+        now += 100_000_000L;
+        WeatherState jumped = sampleState("vanilla", 1.0f, 0.8f, now, zero);
+        assertEquals(1.0f, jumped.cumulusWeight(), EPSILON);
+    }
+
+    @Test
+    void dimensionChangeSnapsCloudSmoothing() {
+        Tuning tuning = tuning().weatherTransition(0.0f).cloudType(1)
+                .cloudSmoothTransitions(true).cloudTransitionSeconds(20.0f).build();
+        long now = 1_000_000_000L;
+        WeatherState first = WeatherSystem.sampleState("vanilla", 0.0f, 0.0f, false, 0L, 1,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, 0.0f, now, tuning);
+        assertEquals(1.0f, first.cumulusWeight(), EPSILON);
+
+        now += 100_000_000L;
+        Tuning stratus = tuning().weatherTransition(0.0f).cloudType(2)
+                .cloudSmoothTransitions(true).cloudTransitionSeconds(20.0f).build();
+        WeatherState second = WeatherSystem.sampleState("vanilla", 1.0f, 0.8f, false, 0L, 2,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, 0.0f, now, stratus);
+        assertEquals(1.0f, second.stratusWeight(), EPSILON);
+        assertEquals(0.0f, second.cumulusWeight(), EPSILON);
+    }
+
+    @Test
+    void computeProducesOneHotWeightsForConfiguredAndAutoCloudTypes() {
+        Tuning auto = tuning().cloudType(0).build();
+        WeatherState clear = compute("vanilla", 0.0f, 0.0f, false, auto);
+        assertEquals(1.0f, clear.cumulusWeight(), EPSILON);
+        assertEquals(0.0f, clear.stratusWeight(), EPSILON);
+        assertEquals(0.0f, clear.cumulonimbusWeight(), EPSILON);
+
+        WeatherState stratusStorm = compute("vanilla", 0.3f, 0.3f, false, auto);
+        assertEquals(0.0f, stratusStorm.cumulusWeight(), EPSILON);
+        assertEquals(1.0f, stratusStorm.stratusWeight(), EPSILON);
+        assertEquals(0.0f, stratusStorm.cumulonimbusWeight(), EPSILON);
+
+        WeatherState cbmStorm = compute("vanilla", 1.0f, 0.8f, false, auto);
+        assertEquals(0.0f, cbmStorm.cumulusWeight(), EPSILON);
+        assertEquals(0.0f, cbmStorm.stratusWeight(), EPSILON);
+        assertEquals(1.0f, cbmStorm.cumulonimbusWeight(), EPSILON);
+
+        Tuning explicit = tuning().cloudType(2).build();
+        WeatherState explicitState = compute("vanilla", 1.0f, 1.0f, false, explicit);
+        assertEquals(0.0f, explicitState.cumulusWeight(), EPSILON);
+        assertEquals(1.0f, explicitState.stratusWeight(), EPSILON);
+        assertEquals(0.0f, explicitState.cumulonimbusWeight(), EPSILON);
+        assertEquals(explicitState, compute("vanilla", 1.0f, 1.0f, false, explicit));
+    }
+
+    @Test
+    void cloudTransitionConfigIsClamped() {
+        Tuning low = tuning().cloudTransitionSeconds(-5.0f).cloudType(-1).build();
+        assertEquals(0.0f, low.cloudTransitionSeconds(), EPSILON);
+        assertEquals(0, low.cloudType());
+        Tuning high = tuning().cloudTransitionSeconds(500.0f).cloudType(9).build();
+        assertEquals(120.0f, high.cloudTransitionSeconds(), EPSILON);
+        assertEquals(3, high.cloudType());
+    }
+
     private static WeatherState compute(String mode, float rain, float thunder, boolean snow) {
         return compute(mode, rain, thunder, snow, Tuning.defaults());
     }
@@ -779,6 +987,17 @@ final class WeatherSystemTest {
         assertTrue(state.wetnessRoughness() >= 0.05f && state.wetnessRoughness() <= 1.0f);
         assertTrue(state.puddleRippleStrength() >= 0.0f
                 && state.puddleRippleStrength() <= 1.0f);
+        assertTrue(state.cumulusWeight() >= 0.0f && state.cumulusWeight() <= 1.0f);
+        assertTrue(state.stratusWeight() >= 0.0f && state.stratusWeight() <= 1.0f);
+        assertTrue(state.cumulonimbusWeight() >= 0.0f && state.cumulonimbusWeight() <= 1.0f);
+        assertEquals(1.0f, state.cumulusWeight() + state.stratusWeight() + state.cumulonimbusWeight(),
+                1.0e-4f);
+    }
+
+    private static WeatherState sampleState(
+            String mode, float rain, float thunder, long nowNanos, Tuning tuning) {
+        return WeatherSystem.sampleState(mode, rain, thunder, false, 0L, 7,
+                0.0, CAMERA_Y, 0.0, SEA_LEVEL, 0.0f, nowNanos, tuning);
     }
 
     private static TuningBuilder tuning() {
@@ -826,6 +1045,10 @@ final class WeatherSystemTest {
         private boolean precisionWrap = true;
         private boolean lightningEnabled = true;
         private float lightningStrength = 1.0f;
+        private int cloudType = 0;
+        private boolean cloudSmoothTransitions = true;
+        private float cloudTransitionSeconds = 20.0f;
+        private float transitionSeconds = 2.0f;
 
         private TuningBuilder manual(float rain, float thunder) {
             this.manualRain = rain;
@@ -949,11 +1172,31 @@ final class WeatherSystemTest {
             return this;
         }
 
+        private TuningBuilder cloudType(int type) {
+            this.cloudType = type;
+            return this;
+        }
+
+        private TuningBuilder cloudSmoothTransitions(boolean enabled) {
+            this.cloudSmoothTransitions = enabled;
+            return this;
+        }
+
+        private TuningBuilder cloudTransitionSeconds(float seconds) {
+            this.cloudTransitionSeconds = seconds;
+            return this;
+        }
+
+        private TuningBuilder weatherTransition(float seconds) {
+            this.transitionSeconds = seconds;
+            return this;
+        }
+
         private Tuning build() {
             return new Tuning(
                     manualRain,
                     manualThunder,
-                    2.0f,
+                    transitionSeconds,
                     cloudsEnabled,
                     cloudCoverage,
                     cloudDensity,
@@ -994,7 +1237,10 @@ final class WeatherSystemTest {
                     puddleRippleStrength,
                     precisionWrap,
                     lightningEnabled,
-                    lightningStrength);
+                    lightningStrength,
+                    cloudType,
+                    cloudSmoothTransitions,
+                    cloudTransitionSeconds);
         }
     }
 }

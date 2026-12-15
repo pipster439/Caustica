@@ -15,10 +15,14 @@ import org.jspecify.annotations.Nullable;
  * cycle derived from world time and dimension identity with the stronger of the cycle and the
  * client level's current rain/thunder; manual uses the configured precipitation and thunder values.
  * Rain and thunder are eased over the configured transition time before clouds, fog, storm dimming,
- * and direct-sun transmission are derived. Surface wetness independently builds and dries at the
- * configured linear rates, resets with the level/dimension, and is suppressed while precipitation is
- * snow; snow precipitation stays exposed on {@link WeatherState#precipitation()} so the snow particle
- * pass can render flakes while rain streaks and wetness remain off.
+ * and direct-sun transmission are derived. Cloud coverage, density, high-cloud coverage/density,
+ * and the three cloud-type weights (cumulus, stratus, cumulonimbus) are independently eased over
+ * {@code clouds.transition-seconds} when {@code clouds.smooth-transitions} is enabled, snapping on
+ * dimension changes, resets, long frame gaps, or when smoothing is disabled. Surface wetness
+ * independently builds and dries at the configured linear rates, resets with the level/dimension,
+ * and is suppressed while precipitation is snow; snow precipitation stays exposed on
+ * {@link WeatherState#precipitation()} so the snow particle pass can render flakes while rain
+ * streaks and wetness remain off.
  */
 public final class WeatherSystem {
     private static final long DYNAMIC_PERIOD_TICKS = 96_000L; // four Minecraft days
@@ -47,10 +51,37 @@ public final class WeatherSystem {
     private static float smoothedThunder;
     private static float smoothedWetness;
     private static float smoothedSnowResidual;
+    private static float smoothedCloudCoverage;
+    private static float smoothedCloudDensity;
+    private static float smoothedHighCloudCoverage;
+    private static float smoothedHighCloudDensity;
+    private static float smoothedCumulusWeight = 1.0f;
+    private static float smoothedStratusWeight;
+    private static float smoothedCumulonimbusWeight;
     private static float lastRainTime;
     private static boolean rainTimeValid;
 
     private WeatherSystem() {
+    }
+
+    /** Clears the stateful smoothing history used by the client-level sampling path. */
+    static synchronized void resetState() {
+        hasSample = false;
+        lastDimensionSeed = 0;
+        lastSampleNanos = 0L;
+        smoothedRain = 0.0f;
+        smoothedThunder = 0.0f;
+        smoothedWetness = 0.0f;
+        smoothedSnowResidual = 0.0f;
+        smoothedCloudCoverage = 0.0f;
+        smoothedCloudDensity = 0.0f;
+        smoothedHighCloudCoverage = 0.0f;
+        smoothedHighCloudDensity = 0.0f;
+        smoothedCumulusWeight = 1.0f;
+        smoothedStratusWeight = 0.0f;
+        smoothedCumulonimbusWeight = 0.0f;
+        lastRainTime = 0.0f;
+        rainTimeValid = false;
     }
 
     /**
@@ -61,13 +92,7 @@ public final class WeatherSystem {
             @Nullable ClientLevel level, double camX, double camY, double camZ, float partialTick) {
         Tuning tuning = Tuning.fromConfig();
         if (level == null) {
-            hasSample = false;
-            smoothedRain = 0.0f;
-            smoothedThunder = 0.0f;
-            smoothedWetness = 0.0f;
-            smoothedSnowResidual = 0.0f;
-            lastRainTime = 0.0f;
-            rainTimeValid = false;
+            resetState();
             return compute("off", 0.0f, 0.0f, false, 0L, 0L, camX, camY, camZ, 0, tuning);
         }
 
@@ -81,13 +106,37 @@ public final class WeatherSystem {
                 ? clamp01(level.getThunderLevel(clampedPartial)) : 0.0f;
         boolean snowBiome = canHaveWeather && level.getPrecipitationAt(
                 BlockPos.containing(camX, camY, camZ)) == Biome.Precipitation.SNOW;
-
         String mode = normalizeMode(CausticaConfig.Rt.Weather.MODE.get());
-        Targets targets = targets(mode, vanillaRain, vanillaThunder, worldTicks, dimensionSeed, tuning);
+        return sampleState(mode, vanillaRain, vanillaThunder, snowBiome, worldTicks,
+                dimensionSeed, camX, camY, camZ, seaLevel, clampedPartial,
+                System.nanoTime(), tuning);
+    }
 
-        long now = System.nanoTime();
-        float dtSeconds = hasSample && lastSampleNanos != 0L
-                ? (float) ((now - lastSampleNanos) / 1.0e9) : 0.0f;
+    /**
+     * Stateful sampling path with explicit weather inputs and clock. The public client-level path
+     * gathers these values from the level and system clock; keeping this entry point package-visible
+     * lets tests drive the smoothing state deterministically without a live level.
+     */
+    static synchronized WeatherState sampleState(
+            String mode,
+            float vanillaRain,
+            float vanillaThunder,
+            boolean snowBiome,
+            long worldTicks,
+            int dimensionSeed,
+            double camX,
+            double camY,
+            double camZ,
+            int seaLevel,
+            float partialTick,
+            long nowNanos,
+            Tuning tuning) {
+        float clampedPartial = Math.clamp(partialTick, 0.0f, 1.0f);
+        Targets targets = targets(normalizeMode(mode), clamp01(vanillaRain), clamp01(vanillaThunder),
+                worldTicks, dimensionSeed, tuning);
+
+        long now = nowNanos;
+        float dtSeconds = hasSample ? (float) ((now - lastSampleNanos) / 1.0e9) : 0.0f;
         boolean dimensionChanged = hasSample && dimensionSeed != lastDimensionSeed;
         boolean snowing = snowBiome && targets.precipitation() > 0.0f;
         float targetWetness = tuning.rainWetnessEnabled() && !snowing
@@ -98,6 +147,7 @@ public final class WeatherSystem {
                 : (float) elapsedSeconds;
         float previousRainTime = rainTime;
         boolean resetWeather = !hasSample || dimensionChanged || dtSeconds < 0.0f;
+        boolean longGap = false;
         if (resetWeather) {
             smoothedRain = targets.precipitation();
             smoothedThunder = targets.thunder();
@@ -111,7 +161,7 @@ public final class WeatherSystem {
             // A render stall must not erase a wet surface. Rain and thunder may snap to the current
             // weather targets after a long gap, but the film advances by the bounded sample delta so
             // its configured build/dry time remains continuous across hitches.
-            boolean longGap = dtSeconds > 1.0f;
+            longGap = dtSeconds > 1.0f;
             dtSeconds = Math.min(dtSeconds, MAX_SAMPLE_DELTA_SECONDS);
             if (longGap) {
                 smoothedRain = targets.precipitation();
@@ -142,13 +192,56 @@ public final class WeatherSystem {
         if (snowing) {
             smoothedWetness = 0.0f;
         }
+
+        CloudState targetClouds = cloudTargets(smoothedRain, smoothedThunder, tuning);
+        boolean snapClouds = resetWeather || longGap || !tuning.cloudSmoothTransitions()
+                || !(tuning.cloudTransitionSeconds() > 1.0e-4f);
+        if (snapClouds) {
+            smoothedCloudCoverage = targetClouds.coverage();
+            smoothedCloudDensity = targetClouds.density();
+            smoothedHighCloudCoverage = targetClouds.highCoverage();
+            smoothedHighCloudDensity = targetClouds.highDensity();
+            smoothedCumulusWeight = targetClouds.cumulusWeight();
+            smoothedStratusWeight = targetClouds.stratusWeight();
+            smoothedCumulonimbusWeight = targetClouds.cumulonimbusWeight();
+        } else if (dtSeconds > 0.0f) {
+            float cloudTransition = tuning.cloudTransitionSeconds();
+            smoothedCloudCoverage = approach(smoothedCloudCoverage, targetClouds.coverage(),
+                    dtSeconds, cloudTransition);
+            smoothedCloudDensity = approach(smoothedCloudDensity, targetClouds.density(),
+                    dtSeconds, cloudTransition);
+            smoothedHighCloudCoverage = approach(smoothedHighCloudCoverage,
+                    targetClouds.highCoverage(), dtSeconds, cloudTransition);
+            smoothedHighCloudDensity = approach(smoothedHighCloudDensity,
+                    targetClouds.highDensity(), dtSeconds, cloudTransition);
+            smoothedCumulusWeight = approach(smoothedCumulusWeight, targetClouds.cumulusWeight(),
+                    dtSeconds, cloudTransition);
+            smoothedStratusWeight = approach(smoothedStratusWeight, targetClouds.stratusWeight(),
+                    dtSeconds, cloudTransition);
+            smoothedCumulonimbusWeight = approach(smoothedCumulonimbusWeight,
+                    targetClouds.cumulonimbusWeight(), dtSeconds, cloudTransition);
+        }
+        if (!tuning.cloudsEnabled()) {
+            smoothedCloudCoverage = 0.0f;
+            smoothedCloudDensity = 0.0f;
+            smoothedHighCloudCoverage = 0.0f;
+            smoothedHighCloudDensity = 0.0f;
+        } else if (!tuning.highCloudsEnabled()) {
+            smoothedHighCloudCoverage = 0.0f;
+            smoothedHighCloudDensity = 0.0f;
+        }
         hasSample = true;
         lastDimensionSeed = dimensionSeed;
         lastSampleNanos = now;
 
+        CloudState smoothedClouds = new CloudState(
+                smoothedCloudCoverage, smoothedCloudDensity,
+                smoothedHighCloudCoverage, smoothedHighCloudDensity,
+                smoothedCumulusWeight, smoothedStratusWeight, smoothedCumulonimbusWeight)
+                .normalized();
         return assemble(smoothedRain, smoothedThunder, snowing, dimensionSeed, camX, camY, camZ,
                 seaLevel, smoothedWetness, smoothedSnowResidual, elapsedSeconds, rainTime,
-                previousRainTime, tuning);
+                previousRainTime, smoothedClouds, tuning);
     }
 
     /**
@@ -170,6 +263,7 @@ public final class WeatherSystem {
         Targets targets = targets(normalizeMode(mode), clamp01(vanillaRain), clamp01(vanillaThunder),
                 worldTicks, dimensionSeed, tuning);
         float rain = clamp01(targets.precipitation());
+        float storm = clamp01(targets.thunder());
         boolean snow = snowBiome && rain > 0.0f;
         float wetness = tuning.rainWetnessEnabled() && !snow ? rain : 0.0f;
         double elapsedSeconds = Math.max(worldTicks, 0L) / 20.0;
@@ -177,9 +271,10 @@ public final class WeatherSystem {
                 ? wrapSeconds(elapsedSeconds, RAIN_TIME_WRAP_SECONDS)
                 : (float) elapsedSeconds;
         float snowResidual = snow ? clamp01(rain) : 0.0f;
+        CloudState clouds = cloudTargets(rain, storm, tuning);
         return assemble(targets.precipitation(), targets.thunder(), snow, dimensionSeed,
                 camX, camY, camZ, seaLevel, wetness, snowResidual, elapsedSeconds, rainTime,
-                rainTime, tuning);
+                rainTime, clouds, tuning);
     }
 
     private static WeatherState assemble(
@@ -196,6 +291,7 @@ public final class WeatherSystem {
             double elapsedSeconds,
             float rainTime,
             float previousRainTime,
+            CloudState clouds,
             Tuning tuning) {
         float rain = clamp01(precipitation);
         float storm = clamp01(thunder);
@@ -204,22 +300,13 @@ public final class WeatherSystem {
         float puddleCoverage = clamp01(effectiveWetness * tuning.puddleCoverage());
         float effectiveRain = snow ? 0.0f : rain;
 
-        float coverage = 0.0f;
-        float density = 0.0f;
-        if (tuning.cloudsEnabled()) {
-            coverage = clamp01(tuning.cloudCoverage() + 0.38f * rain + 0.16f * storm);
-            density = clamp01(tuning.cloudDensity() + 0.12f * rain + 0.18f * storm);
-        }
-
         // clouds.enabled is the master volumetric-cloud switch. The high deck adds a second layer
         // inside that feature, so turning clouds off must hide both decks.
         boolean highCloudsEnabled = tuning.cloudsEnabled() && tuning.highCloudsEnabled();
-        float highCloudCoverage = 0.0f;
-        float highCloudDensity = 0.0f;
-        if (highCloudsEnabled) {
-            highCloudCoverage = clamp01(tuning.highCloudCoverage() + 0.12f * rain + 0.05f * storm);
-            highCloudDensity = clamp01(tuning.highCloudDensity() + 0.04f * rain + 0.06f * storm);
-        }
+        float coverage = tuning.cloudsEnabled() ? clamp01(clouds.coverage()) : 0.0f;
+        float density = tuning.cloudsEnabled() ? clamp01(clouds.density()) : 0.0f;
+        float highCloudCoverage = highCloudsEnabled ? clamp01(clouds.highCoverage()) : 0.0f;
+        float highCloudDensity = highCloudsEnabled ? clamp01(clouds.highDensity()) : 0.0f;
 
         float fogDensity = 0.0f;
         if (tuning.fogEnabled()) {
@@ -312,7 +399,10 @@ public final class WeatherSystem {
                         tuning.rainMaxDistance(),
                         tuning.wetnessStrength(),
                         tuning.wetnessRoughness(),
-                        tuning.puddleRippleStrength()));
+                        tuning.puddleRippleStrength()),
+                clouds.cumulusWeight(),
+                clouds.stratusWeight(),
+                clouds.cumulonimbusWeight());
     }
 
     private static Targets targets(
@@ -475,6 +565,73 @@ public final class WeatherSystem {
         return Float.isFinite(value) ? Math.clamp(value, 0.0f, 1.0f) : 0.0f;
     }
 
+    private static float finiteNonNegative(float value) {
+        return Float.isFinite(value) && value > 0.0f ? value : 0.0f;
+    }
+
+    private record CloudState(
+            float coverage,
+            float density,
+            float highCoverage,
+            float highDensity,
+            float cumulusWeight,
+            float stratusWeight,
+            float cumulonimbusWeight) {
+        private CloudState normalized() {
+            float cumulus = finiteNonNegative(cumulusWeight);
+            float stratus = finiteNonNegative(stratusWeight);
+            float cumulonimbus = finiteNonNegative(cumulonimbusWeight);
+            float sum = cumulus + stratus + cumulonimbus;
+            if (sum > 1.0e-4f) {
+                cumulus /= sum;
+                stratus /= sum;
+                cumulonimbus /= sum;
+            } else {
+                cumulus = 1.0f;
+                stratus = 0.0f;
+                cumulonimbus = 0.0f;
+            }
+            return new CloudState(clamp01(coverage), clamp01(density),
+                    clamp01(highCoverage), clamp01(highDensity),
+                    cumulus, stratus, cumulonimbus);
+        }
+    }
+
+    /**
+     * Derives target cloud coverage, density, and style weights from the effective rain and storm
+     * intensities. Auto style (0) mirrors the shader thresholds: cumulonimbus at storm >= 0.55,
+     * stratus at storm >= 0.18, and cumulus otherwise.
+     */
+    private static CloudState cloudTargets(float rain, float storm, Tuning tuning) {
+        float coverage = 0.0f;
+        float density = 0.0f;
+        if (tuning.cloudsEnabled()) {
+            coverage = clamp01(tuning.cloudCoverage() + 0.38f * rain + 0.16f * storm);
+            density = clamp01(tuning.cloudDensity() + 0.12f * rain + 0.18f * storm);
+        }
+        boolean highCloudsEnabled = tuning.cloudsEnabled() && tuning.highCloudsEnabled();
+        float highCloudCoverage = 0.0f;
+        float highCloudDensity = 0.0f;
+        if (highCloudsEnabled) {
+            highCloudCoverage = clamp01(tuning.highCloudCoverage() + 0.12f * rain + 0.05f * storm);
+            highCloudDensity = clamp01(tuning.highCloudDensity() + 0.04f * rain + 0.06f * storm);
+        }
+        int style = tuning.cloudType();
+        if (style == 0) {
+            style = storm >= 0.55f ? 3 : (storm >= 0.18f ? 2 : 1);
+        }
+        float cumulus = 0.0f;
+        float stratus = 0.0f;
+        float cumulonimbus = 0.0f;
+        switch (style) {
+            case 2 -> stratus = 1.0f;
+            case 3 -> cumulonimbus = 1.0f;
+            default -> cumulus = 1.0f;
+        }
+        return new CloudState(coverage, density, highCloudCoverage, highCloudDensity,
+                cumulus, stratus, cumulonimbus);
+    }
+
     private record Targets(float precipitation, float thunder) {
         private static final Targets CLEAR = new Targets(0.0f, 0.0f);
 
@@ -529,7 +686,10 @@ public final class WeatherSystem {
             float puddleRippleStrength,
             boolean precisionWrap,
             boolean lightningEnabled,
-            float lightningStrength) {
+            float lightningStrength,
+            int cloudType,
+            boolean cloudSmoothTransitions,
+            float cloudTransitionSeconds) {
 
         public Tuning {
             manualRain = clamp01(manualRain);
@@ -569,6 +729,8 @@ public final class WeatherSystem {
             puddleCoverage = clamp01(puddleCoverage);
             puddleRippleStrength = clamp01(puddleRippleStrength);
             lightningStrength = clamp(lightningStrength, 0.0f, 2.0f);
+            cloudType = Math.clamp(cloudType, 0, 3);
+            cloudTransitionSeconds = clamp(cloudTransitionSeconds, 0.0f, 120.0f);
         }
 
         public static Tuning fromConfig() {
@@ -616,7 +778,10 @@ public final class WeatherSystem {
                     CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.value(),
                     CausticaConfig.Rt.Weather.PRECISION_WRAP.value(),
                     CausticaConfig.Rt.Weather.LIGHTNING_ENABLED.value(),
-                    CausticaConfig.Rt.Weather.LIGHTNING_STRENGTH.value());
+                    CausticaConfig.Rt.Weather.LIGHTNING_STRENGTH.value(),
+                    CausticaConfig.Rt.Weather.CLOUD_TYPE.value(),
+                    CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.value(),
+                    CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS.value());
         }
 
         public static Tuning defaults() {
@@ -624,7 +789,8 @@ public final class WeatherSystem {
                     24, 4, 10.0f, 45.0f, 0.65f, true, 0.0012f, 0, 0.012f, 512.0f,
                     true, 0.28f, 0.32f, 320, 56.0f, 1.7f, 0.85f, 0.72f,
                     true, true, 1.0f, 18.0f, 1.5f, 0.5f, 0.35f, 64.0f,
-                    0.8f, 0.35f, 3.0f, 90.0f, 0.35f, 0.5f, true, true, 1.0f);
+                    0.8f, 0.35f, 3.0f, 90.0f, 0.35f, 0.5f, true, true, 1.0f,
+                    0, true, 20.0f);
         }
 
         private static float clamp(float value, float min, float max) {

@@ -158,6 +158,11 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
         list.addHeader(Component.translatable("caustica.options.clouds.header"));
         list.addBig(boolOption("caustica.options.clouds.enabled", CausticaConfig.Rt.Weather.CLOUDS_ENABLED));
         list.addBig(cloudTypeOption());
+        list.addBig(boolOption("caustica.options.clouds.smoothTransitions",
+                CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS));
+        list.addBig(floatOption("caustica.options.clouds.transitionSeconds",
+                CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS, 0, 1200, 10.0f, "%.1f",
+                "caustica.options.unit.seconds"));
         list.addBig(percentOption("caustica.options.clouds.coverage", CausticaConfig.Rt.Weather.CLOUD_COVERAGE));
         list.addBig(percentOption("caustica.options.clouds.density", CausticaConfig.Rt.Weather.CLOUD_DENSITY));
         list.addBig(intOption("caustica.options.clouds.baseAltitude", CausticaConfig.Rt.Weather.CLOUD_BASE_ALTITUDE,

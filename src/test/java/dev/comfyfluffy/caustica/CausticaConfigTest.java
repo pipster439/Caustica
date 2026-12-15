@@ -222,6 +222,10 @@ final class CausticaConfigTest {
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("clouds.type")));
         assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("clouds.smooth-transitions")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("clouds.transition-seconds")));
+        assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("weather.caustics.enabled")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("weather.caustics.quality")));
@@ -273,6 +277,30 @@ final class CausticaConfigTest {
             dielectricEmission.set(true);
             dielectricGgx.set(true);
             waterPbr.set(true);
+        }
+    }
+
+    @Test
+    void cloudTransitionSettingsHaveExpectedDefaultsAndClamps() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting smooth = CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS;
+        CausticaConfig.FloatSetting seconds = CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS;
+        assertEquals(true, smooth.defaultValue());
+        assertEquals(20.0f, seconds.defaultValue(), 1.0e-6f);
+        boolean previousSmooth = smooth.value();
+        float previousSeconds = seconds.value();
+        try {
+            smooth.set(false);
+            assertEquals(false, smooth.value());
+            smooth.set(true);
+            assertEquals(true, smooth.value());
+            seconds.set(-5.0f);
+            assertEquals(0.0f, seconds.value(), 1.0e-6f);
+            seconds.set(500.0f);
+            assertEquals(120.0f, seconds.value(), 1.0e-6f);
+        } finally {
+            smooth.set(previousSmooth);
+            seconds.set(previousSeconds);
         }
     }
 

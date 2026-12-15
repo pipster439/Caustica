@@ -147,6 +147,9 @@ public struct WorldPush {
     // 256x256 MOTION_BLOCKING_NO_LEAVES column grid in rebased space (same grid as the rain
     // heightmap); 0 means unavailable and the weather march treats every column as open sky.
     public uint64_t roofHeightmapAddr;
+    // x cumulus weight, y stratus weight, z cumulonimbus weight (normalized, sum 1), w continuous
+    // style blend enable (1 = blend weights continuously, 0 = discrete style switch).
+    public float4   weatherCloudStyle;
 };
 
 // Dynamic point light emitted by a held/dropped item, burning entity, or emissive mob. Positions are

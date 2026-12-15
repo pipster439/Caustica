@@ -86,6 +86,7 @@ public final class CausticaConfig {
             Rt.Weather.UNDERWATER_GODRAYS_ENABLED,
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA, Rt.Sky.DIMENSION_SKY_ENABLED,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
+            Rt.Weather.CLOUD_SMOOTH_TRANSITIONS, Rt.Weather.CLOUD_TRANSITION_SECONDS,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Terrain.LOD_DISK_CACHE, Rt.Terrain.LOD_DISK_CACHE_MAX_MIB,
             Rt.Terrain.LOD_QUALITY, Rt.Terrain.LOD_EMISSIVE, Rt.Terrain.LOD_SIDE_MATERIALS,
@@ -1010,6 +1011,13 @@ public final class CausticaConfig {
             /** 0 = Auto, 1 = Cumulus, 2 = Stratus/Overcast, 3 = Cumulonimbus/Storm. */
             public static final IntSetting CLOUD_TYPE =
                     intChoice("caustica.rt.weather.cloudType", "clouds.type", 0, List.of(0, 1, 2, 3));
+            /** Ease cloud coverage, density, and cloud type weights toward their targets over time. */
+            public static final BooleanSetting CLOUD_SMOOTH_TRANSITIONS =
+                    bool("caustica.rt.weather.cloudSmoothTransitions", "clouds.smooth-transitions", true);
+            /** Seconds spent easing cloud coverage, density, and cloud type weights. */
+            public static final FloatSetting CLOUD_TRANSITION_SECONDS =
+                    clampedFloat("caustica.rt.weather.cloudTransitionSeconds", "clouds.transition-seconds",
+                            20.0f, 0.0f, 120.0f);
             public static final IntSetting CLOUD_STEPS =
                     clampedInt("caustica.rt.weather.cloudSteps", "clouds.steps", 24, 8, 64);
             public static final IntSetting CLOUD_LIGHT_STEPS =

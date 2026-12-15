@@ -1561,7 +1561,9 @@ public final class RtComposite {
                                     ? 1f + CausticaConfig.Rt.Materials.PARALLAX_QUALITY.value() : 0f,
                             CausticaConfig.Rt.Materials.PARALLAX_DEPTH.value(),
                             0f, 0f),
-                    roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress
+                    roofHeightBuffer == null ? 0L : roofHeightBuffer.deviceAddress,
+                    new Float4(weather.cumulusWeight(), weather.stratusWeight(),
+                            weather.cumulonimbusWeight(), 1f)
             ).write(push);
             pushBuf.flush(0L, WORLD_PUSH_SIZE);
             // Upload any entity textures registered this frame into the bindless set before the trace.
