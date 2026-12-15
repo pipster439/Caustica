@@ -1702,6 +1702,9 @@ public final class VisualTestDriver {
         command(client, "fill -8 119 -8 8 119 8 stone");
         command(client, "fill -12 120 8 -8 123 8 stone");
         command(client, "fill 8 120 6 8 124 6 stone");
+        // Low glowstone lamps give puddles a sharp specular source so ripple normals read clearly.
+        command(client, "setblock -3 120 4 minecraft:glowstone");
+        command(client, "setblock 3 120 4 minecraft:glowstone");
         command(client, "weather rain");
         command(client, "tp @s 0.5 120.0 0.5 0 4");
         step(client, 30, () -> {
@@ -1774,8 +1777,8 @@ public final class VisualTestDriver {
         step(client, 30, () -> {
             CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.set(true);
             CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.set(1);
-            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.85f);
-            CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.set(0.8f);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.9f);
+            CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.set(1.0f);
         });
         step(client, 40, () -> {
         });
@@ -1803,7 +1806,8 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.set(0.5f);
         });
         command(client, "kill @e[type=minecraft:armor_stand]");
-        command(client, "summon minecraft:armor_stand 0.5 120.0 3.0");
+        command(client, "tp @s 0.5 120.5 0.5 15 32");
+        command(client, "summon minecraft:armor_stand 0.5 120.0 4.5");
         step(client, 30, () -> CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.set(false));
         step(client, 20, () -> {
         });
@@ -1811,7 +1815,7 @@ public final class VisualTestDriver {
         step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.set(true));
         step(client, 20, () -> {
         });
-        captureWithDebug(client, "entity-shelter-legacy");
+        captureWithDebug(client, "entity-shelter-blocking");
         step(client, 1, () -> {
             CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.set(false);
             CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.65f);
