@@ -71,6 +71,14 @@ public final class RtDlssRr {
         return initialized && !failed && !isNull(feature);
     }
 
+    /** Current DLSS-RR feature render dimensions as {@code [width, height]}, or {@code null} when no feature is active. */
+    public int[] activeRenderSize() {
+        if (!isReady()) {
+            return null;
+        }
+        return new int[] { featureRenderWidth, featureRenderHeight };
+    }
+
     /**
      * Record a DLSS-RR evaluation: denoise + upscale the noisy path-traced color (at render res) using
      * the guide buffers, writing the display-res result into {@code out}. {@code jitterX/jitterY} is the

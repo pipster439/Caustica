@@ -4,6 +4,8 @@ import dev.comfyfluffy.caustica.CausticaConfig;
 import dev.comfyfluffy.caustica.CausticaMod;
 import dev.comfyfluffy.caustica.rt.RtComposite;
 import dev.comfyfluffy.caustica.rt.SkyEnvironment;
+import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
+import dev.comfyfluffy.caustica.rt.pipeline.RtDlssRr;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
 import dev.comfyfluffy.caustica.rt.weather.WeatherState;
@@ -134,6 +136,7 @@ public final class VisualTestDriver {
             case "fog-tail" -> buildFogTail(client);
             case "fog-half-res" -> buildFogHalfRes(client);
             case "perf-fog-clouds" -> buildPerfFogClouds(client);
+            case "perf-daily" -> buildPerfDaily(client);
             case "porosity" -> buildPorosity(client);
             case "accept" -> {
                 buildAcceptCave(client);
@@ -1181,6 +1184,337 @@ public final class VisualTestDriver {
     private static void buildPerfFogClouds(Minecraft client) {
         buildFogHalfRes(client);
         buildCloudPerf(client);
+    }
+
+    private static final String GI_ENABLED_TOML = "lights.restir.gi.enabled";
+    private static final String GI_QUALITY_TOML = "lights.restir.gi.quality";
+    private static final String[] GI_ENABLED_KEYS = {
+            "caustica.rt.restir.gi.enabled", "caustica.rt.restir.giEnabled"
+    };
+    private static final String[] GI_QUALITY_KEYS = {
+            "caustica.rt.restir.gi.quality", "caustica.rt.restir.giQuality"
+    };
+
+    private static void buildPerfDaily(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "gamemode creative");
+        command(client, "gamerule doFireTick false");
+        command(client, "gamerule advance_time false");
+        command(client, "kill @e[type=minecraft:blaze]");
+        command(client, "kill @e[type=minecraft:magma_cube]");
+
+        // Dense forest fog: half-resolution fog off/on and its quality tiers.
+        command(client, "forceload add -364 -284 -324 -244");
+        // Keep each fill within the 32768-block command limit.
+        command(client, "fill -364 118 -284 -344 142 -244 air");
+        command(client, "fill -343 118 -284 -324 142 -244 air");
+        command(client, "fill -364 117 -284 -324 117 -244 grass_block");
+        int[][] trees = {
+                {-350, -268}, {-340, -264}, {-330, -270},
+                {-348, -254}, {-338, -250}, {-328, -256}
+        };
+        for (int[] tree : trees) {
+            int x = tree[0];
+            int z = tree[1];
+            command(client, String.format("fill %d 118 %d %d 123 %d oak_log", x, z, x, z));
+            command(client, String.format("fill %d 122 %d %d 127 %d oak_leaves",
+                    x - 3, z - 3, x + 3, z + 3));
+        }
+        command(client, "tp @s -336.5 118.0 -260.5 -95 -22");
+        step(client, 200, () -> {
+        });
+        step(client, 0, () -> {
+            freezeExposure(client);
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.012f);
+            CausticaConfig.Rt.Weather.FOG_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL.set(true);
+            CausticaConfig.Rt.Weather.FOG_OCCLUSION.set(1.0f);
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.GODRAY_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.GODRAY_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+            setFrozenManualEv(-13.4f);
+        });
+        step(client, 120, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-on-medium");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(0));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-on-low");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(2));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "fog-halfres-on-high");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_HALF_RES_QUALITY.set(1);
+        });
+
+        // Heavy Cumulonimbus clouds at High quality: transmittance map, fast-high, and map quality tiers.
+        command(client, "forceload add 136 136 264 264");
+        command(client, "fill 140 150 140 260 150 260 stone");
+        command(client, "tp @s 200.5 151.0 200.5 0 22");
+        step(client, 5, () -> {
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(3);
+            CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(2);
+            CausticaConfig.Rt.Weather.CLOUD_COVERAGE.set(0.42f);
+            CausticaConfig.Rt.Weather.CLOUD_DENSITY.set(0.8f);
+            CausticaConfig.Rt.Weather.CLOUD_THICKNESS.set(80.0f);
+            CausticaConfig.Rt.Weather.CLOUD_DETAIL.set(4.0f);
+            CausticaConfig.Rt.Weather.CLOUD_STEPS.set(32);
+            CausticaConfig.Rt.Weather.CLOUD_LIGHT_STEPS.set(6);
+            CausticaConfig.Rt.Weather.HIGH_CLOUD_COVERAGE.set(0.35f);
+            CausticaConfig.Rt.Weather.HIGH_CLOUD_DENSITY.set(0.3f);
+            CausticaConfig.Rt.Weather.HIGH_CLOUD_THICKNESS.set(64.0f);
+            CausticaConfig.Rt.Weather.HIGH_CLOUD_DETAIL.set(1.8f);
+            CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.set(0.65f);
+            CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.set(false);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
+        });
+        step(client, 180, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(false);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "clouds-cumulonimbus-high-baseline");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);
+            CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(false);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "clouds-cumulonimbus-high-map-only");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(true);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "clouds-cumulonimbus-high-fast-high-only");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);
+            CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(true);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "clouds-cumulonimbus-high-map-fast-high");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(1));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "clouds-cumulonimbus-high-map-quality-medium");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(2));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "clouds-cumulonimbus-high-map-quality-high");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.set(0);
+            CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.set(true);
+        });
+
+        // Outdoor rain: vanilla particles, RT rain streaks, and surface ripples.
+        command(client, "forceload add 496 -512 528 -480");
+        command(client, "fill 500 118 -500 532 118 -468 grass_block");
+        command(client, "fill 504 118 -496 528 118 -472 stone");
+        command(client, "fill 508 119 -476 524 121 -476 stone");
+        command(client, "setblock 512 119 -484 minecraft:glowstone");
+        command(client, "setblock 520 119 -484 minecraft:glowstone");
+        command(client, "weather rain");
+        command(client, "tp @s 516.5 119.0 -492.5 0 10");
+        step(client, 5, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.65f);
+            CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.set(1.0f);
+            CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(false);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.set(28.0f);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
+        });
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "rain-outdoor-baseline");
+        step(client, 0, () -> CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(true));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "rain-outdoor-vanilla-particles-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(false);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(false);
+        });
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "rain-outdoor-streaks-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.set(false);
+        });
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "rain-outdoor-ripples-off");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(false);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.set(true);
+        });
+
+        // Multi-light indoor room with static emitters and dynamic light entities.
+        command(client, "weather clear");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "kill @e[type=minecraft:blaze]");
+        command(client, "kill @e[type=minecraft:magma_cube]");
+        command(client, "forceload add 796 796 828 816");
+        command(client, "fill 800 118 800 824 128 812 stone");
+        command(client, "fill 802 120 802 822 126 810 air");
+        command(client, "fill 802 120 802 822 120 810 smooth_quartz");
+        command(client, "fill 808 121 808 808 126 809 stone");
+        command(client, "fill 816 121 808 816 126 809 stone");
+        command(client, "setblock 804 125 804 minecraft:glowstone");
+        command(client, "setblock 820 125 808 minecraft:glowstone");
+        command(client, "setblock 812 126 806 minecraft:shroomlight");
+        command(client, "setblock 812 126 804 minecraft:shroomlight");
+        command(client, "setblock 806 121 806 minecraft:torch");
+        command(client, "setblock 810 121 804 minecraft:torch");
+        command(client, "setblock 814 121 808 minecraft:torch");
+        command(client, "setblock 818 121 804 minecraft:torch");
+        command(client, "fill 811 120 805 813 120 805 minecraft:lava");
+        command(client, "summon minecraft:blaze 808 122 806");
+        command(client, "summon minecraft:blaze 816 122 804");
+        command(client, "summon minecraft:magma_cube 812 121 808");
+        command(client, "tp @s 803.5 121.0 806.5 -90 4");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:torch");
+        step(client, 5, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(8);
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_MAX_COUNT.set(64);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS.set(1.0f);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_RANGE_MULTIPLIER.set(1.0f);
+            CausticaConfig.Rt.Exposure.MODE.set("auto");
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(0.0f);
+            setBooleanSetting(true, GI_ENABLED_TOML, GI_ENABLED_KEYS);
+        });
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "indoor-multilight-baseline");
+        step(client, 0, () -> CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(false));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "indoor-multilight-restir-off");
+        step(client, 0, () -> CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true));
+    }
+
+    private static CausticaConfig.RuntimeSetting<?> findSetting(String tomlPath, String... keys) {
+        for (CausticaConfig.RuntimeSetting<?> setting : CausticaConfig.settings()) {
+            if (tomlPath.equals(setting.tomlPath())) {
+                return setting;
+            }
+            for (String key : keys) {
+                if (key.equals(setting.key())) {
+                    return setting;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean setBooleanSetting(boolean value, String tomlPath, String... keys) {
+        if (findSetting(tomlPath, keys) instanceof CausticaConfig.BooleanSetting setting) {
+            setting.set(value);
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean setIntSetting(int value, String tomlPath, String... keys) {
+        if (findSetting(tomlPath, keys) instanceof CausticaConfig.IntSetting setting) {
+            setting.set(value);
+            return true;
+        }
+        return false;
+    }
+
+    private static String formatSettingValue(CausticaConfig.RuntimeSetting<?> setting) {
+        if (setting == null) {
+            return "absent";
+        }
+        Object value = setting.get();
+        return value == null ? "null" : value.toString();
+    }
+
+    private static String dlssQualityName(int quality) {
+        return switch (quality) {
+            case 0 -> "Performance";
+            case 1 -> "Balanced";
+            case 2 -> "Quality";
+            case 3 -> "UltraPerformance";
+            case 5 -> "DLAA";
+            default -> "Unknown(" + quality + ")";
+        };
     }
 
     private static void buildPorosity(Minecraft client) {
@@ -2287,6 +2621,36 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.get(),
                 CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.get(),
                 CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.get());
+        int[] dlssRrRender = RtDlssRr.INSTANCE.activeRenderSize();
+        String dlssRrRenderText = dlssRrRender == null ? "none" : dlssRrRender[0] + "x" + dlssRrRender[1];
+        int dlssRrQuality = CausticaConfig.Rt.DlssRr.QUALITY.get();
+        CausticaMod.LOGGER.info(
+                "visual test {}: dlssRrEnabled={} dlssRrReady={} dlssRrQuality={} dlssRrQualityName={} dlssRrRender={} fgEnabled={} fgAvailable={} fps={}",
+                label,
+                CausticaConfig.Rt.DlssRr.ENABLED.get(),
+                RtDlssRr.INSTANCE.isReady(),
+                dlssRrQuality,
+                dlssQualityName(dlssRrQuality),
+                dlssRrRenderText,
+                CausticaConfig.Rt.Fg.ENABLED.get(),
+                RtDlssFg.INSTANCE.isAvailable(),
+                client.getFps());
+        CausticaMod.LOGGER.info(
+                "visual test {}: restirGiEnabled={} restirGiQuality={} localLightCones={} localLightConeStrength={} lodDynamicLights={} wavingFoliage={} wavingFoliageRadius={} wavingFoliageStrength={} ambientParticles={} connectedTextures={} dynamicLights={} heldItemLighting={} dynamicLightMaxCount={}",
+                label,
+                formatSettingValue(findSetting(GI_ENABLED_TOML, GI_ENABLED_KEYS)),
+                formatSettingValue(findSetting(GI_QUALITY_TOML, GI_QUALITY_KEYS)),
+                formatSettingValue(findSetting("fog.local-light-cones.enabled")),
+                formatSettingValue(findSetting("fog.local-light-cones.strength")),
+                formatSettingValue(findSetting("terrain.lod.dynamic-lights")),
+                formatSettingValue(findSetting("world.waving-foliage.enabled")),
+                formatSettingValue(findSetting("world.waving-foliage.radius")),
+                formatSettingValue(findSetting("world.waving-foliage.strength")),
+                formatSettingValue(findSetting("world.ambient-particles.enabled")),
+                formatSettingValue(findSetting("materials.connected-textures.enabled")),
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.get(),
+                CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.get(),
+                CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_MAX_COUNT.get());
     }
 
     private static void finish(Minecraft client) {
