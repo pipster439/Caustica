@@ -84,6 +84,7 @@ public final class CausticaConfig {
             Rt.Weather.CAVE_DUST_ENABLED, Rt.Weather.CAVE_DUST_DENSITY,
             Rt.Weather.GODRAYS_ENABLED, Rt.Weather.GODRAY_QUALITY, Rt.Weather.GODRAY_STRENGTH,
             Rt.Weather.UNDERWATER_GODRAYS_ENABLED, Rt.Weather.SUPPRESS_VANILLA_PARTICLES,
+            Rt.Weather.RAIN_STREAKS_ENABLED, Rt.Weather.RAIN_STREAK_DISTANCE, Rt.Weather.RAIN_STREAK_QUALITY,
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA, Rt.Sky.DIMENSION_SKY_ENABLED,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Weather.CLOUD_SMOOTH_TRANSITIONS, Rt.Weather.CLOUD_TRANSITION_SECONDS,
@@ -1094,6 +1095,17 @@ public final class CausticaConfig {
             /** Suppress vanilla rain columns and water-drop/splash particles while the RT precipitation path is active. */
             public static final BooleanSetting SUPPRESS_VANILLA_PARTICLES =
                     bool("caustica.rt.weather.suppressVanillaParticles", "weather.suppress-vanilla-particles", true);
+            /** Render crisp screen-space rain streaks; snow particles and surface wetness are unaffected. */
+            public static final BooleanSetting RAIN_STREAKS_ENABLED =
+                    bool("caustica.rt.weather.rainStreaks.enabled", "weather.rain-streaks.enabled", true);
+            /** Distance in blocks over which crisp rain streaks fade smoothly to zero; distant rain is carried by volumetric fog. */
+            public static final FloatSetting RAIN_STREAK_DISTANCE =
+                    clampedFloat("caustica.rt.weather.rainStreakDistance", "weather.rain-streak-distance",
+                            28.0f, 16.0f, 48.0f);
+            /** 0 = Low, 1 = Medium, 2 = High: streak band count, cell density, and jitter detail. */
+            public static final IntSetting RAIN_STREAK_QUALITY =
+                    intChoice("caustica.rt.weather.rainStreaks.quality", "weather.rain-streaks.quality", 1,
+                            List.of(0, 1, 2));
 
             private Weather() {
             }

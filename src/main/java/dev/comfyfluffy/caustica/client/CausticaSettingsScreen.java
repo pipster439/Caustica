@@ -102,6 +102,13 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Weather.PRECIPITATION_QUALITY));
         list.addBig(boolOption("caustica.options.rain.suppressVanillaParticles",
                 CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES));
+        list.addBig(boolOption("caustica.options.rain.streaksEnabled",
+                CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED));
+        list.addBig(floatOption("caustica.options.rain.streakDistance",
+                CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE, 16, 48, 1.0f, "%.0f",
+                "caustica.options.unit.blocks"));
+        list.addBig(qualityOption("caustica.options.rain.streaksQuality",
+                CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY));
 
         list.addHeader(Component.translatable("caustica.options.caustics.header"));
         list.addBig(boolOption("caustica.options.caustics.enabled",

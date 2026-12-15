@@ -1622,8 +1622,10 @@ public final class VisualTestDriver {
         command(client, "forceload add -16 -16 16 16");
         command(client, "fill -16 119 -16 16 119 16 grass_block");
         command(client, "fill -8 119 -8 8 119 8 stone");
+        command(client, "fill -12 120 8 -8 123 8 stone");
+        command(client, "fill 8 120 6 8 124 6 stone");
         command(client, "weather rain");
-        command(client, "tp @s 0.5 120.0 0.5 0 18");
+        command(client, "tp @s 0.5 120.0 0.5 0 4");
         step(client, 30, () -> {
             CausticaConfig.Rt.Weather.MODE.set("manual");
             CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
@@ -1634,6 +1636,9 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.65f);
             CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.set(1.0f);
             CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(false);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.set(28.0f);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.set(1);
             CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
             CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
         });
@@ -1654,6 +1659,38 @@ public final class VisualTestDriver {
         step(client, 1, () -> {
             CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
             CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.set(true);
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(false));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "streaks-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.set(16.0f);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.set(1);
+        });
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "streak-distance-16");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.set(28.0f));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "streak-distance-28");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.set(48.0f));
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "streak-distance-48");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.set(28.0f);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.set(2);
+        });
+        step(client, 40, () -> {
+        });
+        captureWithDebug(client, "streak-quality-high");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.set(28.0f);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
         });
     }
 
@@ -1963,9 +2000,12 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.get(),
                 CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.get());
         CausticaMod.LOGGER.info(
-                "visual test {}: suppressVanillaParticles={}",
+                "visual test {}: suppressVanillaParticles={} rainStreaks={} rainStreakDistance={} rainStreakQuality={}",
                 label,
-                CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.get());
+                CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.get(),
+                CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.get(),
+                CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.get(),
+                CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.get());
     }
 
     private static void finish(Minecraft client) {

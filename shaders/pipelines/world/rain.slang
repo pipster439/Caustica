@@ -37,6 +37,7 @@ public struct RainState {
     public uint64_t roofHeightmapAddr;
     public float wetnessDetail;
     public float snowResidual;
+    public float4 rainExtra;
 };
 
 public RainState rainStateFromPush(ConstPtr<WorldPush> push) {
@@ -54,6 +55,8 @@ public RainState rainStateFromPush(ConstPtr<WorldPush> push) {
     state.roofHeightmapAddr = push[0].roofHeightmapAddr;
     state.wetnessDetail = max(push[0].weatherWetness.x, 0.0);
     state.snowResidual = clamp(push[0].weatherWetness.y, 0.0, 1.0);
+    state.rainExtra = float4(push[0].weatherAdvection.z, push[0].weatherAdvection.w,
+            push[0].weatherWetness.z, push[0].weatherWetness.w);
     return state;
 }
 
@@ -73,6 +76,7 @@ public RainState rainStateFromValues(uint flags, float4 params, float4 wind, flo
     state.roofHeightmapAddr = 0u;
     state.wetnessDetail = 0.0;
     state.snowResidual = 0.0;
+    state.rainExtra = float4(2.0, 28.0, 2.0, 0.0);
     return state;
 }
 
@@ -105,6 +109,19 @@ public bool rainSurfaceResponseActive(RainState rain) {
 
 public bool rainExposureActive(RainState rain) {
     return rainSurfaceResponseActive(rain);
+}
+
+// rainExtra.x packs streak control as 0 (disabled) or 1 + quality (0..2, Low/Medium/High).
+// Returns -1 when crisp rain streaks are disabled.
+public int rainStreakQuality(RainState rain) {
+    int packed = int(rain.rainExtra.x + 0.5);
+    return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
+}
+
+// rainExtra.y is the distance in blocks over which crisp streaks fade smoothly to zero.
+public float rainStreakDistance(RainState rain) {
+    float distance = rain.rainExtra.y;
+    return distance > 0.0 ? clamp(distance, 16.0, 48.0) : 28.0;
 }
 
 // Payload.rayCone is consumed by closest-hit for texture LOD and is unused once the hit returns.

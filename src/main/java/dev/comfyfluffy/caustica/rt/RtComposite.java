@@ -1477,6 +1477,9 @@ public final class RtComposite {
             float effectiveRainIntensity = nonEarth ? 0f : weather.rainIntensity();
             float effectiveWetness = nonEarth ? 0f : weather.wetness();
             float effectivePuddleCoverage = nonEarth ? 0f : weather.puddleCoverage();
+            float rainStreakControl = CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.value()
+                    ? 1f + CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.value() : 0f;
+            float rainStreakDistance = CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.value();
             float weatherAnimation = weather.animationSeconds();
             SkyPush sky = skyPush(weatherAnimation);
             new WorldPushData(
@@ -1552,7 +1555,8 @@ public final class RtComposite {
                             CausticaConfig.Rt.Weather.GODRAY_STRENGTH.value(),
                             CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.value()
                                     ? 1f + CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.value() : 0f),
-                    new Float4(weather.windOffsetX(), weather.windOffsetZ(), 0f, 0f),
+                    new Float4(weather.windOffsetX(), weather.windOffsetZ(),
+                            rainStreakControl, rainStreakDistance),
                     new Float4(effectiveLightning, weather.lightningDirX(), weather.lightningDirZ(),
                             CausticaConfig.Rt.Weather.LIGHTNING_QUALITY.value()),
                     new Float4(wetnessDetail, weather.snowResidual(), 0f, 0f),

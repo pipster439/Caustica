@@ -137,11 +137,14 @@ public struct WorldPush {
     // see weatherCausticQuality).
     public float4   weatherGodRays;
     // xy wrapped horizontal wind advection offset in blocks (folded modulo the 4096-block periodic
-    // cloud domain in double precision on the CPU); z/w reserved.
+    // cloud domain in double precision on the CPU); z rain streak control (0 disabled, otherwise
+    // 1 + quality 0..2; see rainStreakQuality); w rain streak distance in blocks (16..48).
     public float4   weatherAdvection;
     // x lightning flash intensity 0..2, yz horizontal unit direction toward the strike, w quality 0..2.
     public float4   weatherLightning;
-    // x wetness detail packed as 0 disabled or 1 + quality (0..2), y residual snow/slush 0..1, z/w reserved.
+    // x wetness detail packed as 0 disabled or 1 + quality (0..2), y residual snow/slush 0..1,
+    // z rain ripple control (0 disabled, otherwise 1 + quality 0..2; see rainRippleQuality),
+    // w entity rain shelter (1 lets entities block the upward rain sky probe, 0 ignores entities).
     public float4   weatherWetness;
     // x parallax control: 0 disables height-based parallax occlusion mapping, otherwise
     // 1 + quality (0..2; see materialParallaxQuality). y parallax depth in local UV units

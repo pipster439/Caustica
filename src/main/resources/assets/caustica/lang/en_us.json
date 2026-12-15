@@ -62,6 +62,12 @@
 	"caustica.options.rain.precipitationQuality.tooltip": "Particle density, flake detail, light-grid samples, and celestial glint shadow samples for rain and snow: Low, Medium, or High.",
 	"caustica.options.rain.suppressVanillaParticles": "Suppress Vanilla Rain Particles",
 	"caustica.options.rain.suppressVanillaParticles.tooltip": "Hide vanilla weather columns and water-drop/splash particles while Caustica's ray-traced precipitation path is active, preventing duplicate rain and particle artifacts. Non-RT frames and the vanilla fallback keep vanilla precipitation.",
+	"caustica.options.rain.streaksEnabled": "Realistic Rain Streaks",
+	"caustica.options.rain.streaksEnabled.tooltip": "Draw crisp screen-space rain streaks over the ray-traced scene. Disabling removes near rain streaks while keeping surface wetness, ripples, and snow.",
+	"caustica.options.rain.streakDistance": "Rain Streak Distance",
+	"caustica.options.rain.streakDistance.tooltip": "Distance in blocks over which crisp rain streaks fade smoothly to zero. Beyond this range, distant rain is represented by volumetric rain fog and mist.",
+	"caustica.options.rain.streaksQuality": "Rain Streak Quality",
+	"caustica.options.rain.streaksQuality.tooltip": "Crisp rain streak detail: Low uses fewer depth bands and coarser cells, Medium is the default, High uses more bands with finer, more irregular streak placement.",
 
 	"caustica.options.caustics.header": "Water Caustics",
 	"caustica.options.caustics.enabled": "Chromatic Water Caustics",
