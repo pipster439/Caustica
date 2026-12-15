@@ -2267,7 +2267,7 @@ public final class VisualTestDriver {
         command(client, "summon minecraft:blaze 50 108 2");
         command(client, "summon minecraft:blaze 58 111 -4");
         command(client, "summon minecraft:blaze 64 108 2");
-        command(client, "tp @s 0.5 132.0 0.5 -90 12");
+        command(client, "tp @s 0.5 126.0 0.5 -90 18");
         command(client, "item replace entity @s weapon.mainhand with minecraft:air");
         command(client, "item replace entity @s weapon.offhand with minecraft:air");
         step(client, 30, () -> {
