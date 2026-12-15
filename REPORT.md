@@ -1,6 +1,6 @@
-做完了什么：主清单 10 项（雾遮蔽与洞穴尘雾、丁达尔光柱、可调太阳与日冕、AAA 体积云、LabPBR 法线与高光修复、DLSS FG 2x/3x/4x、ReSTIR DI、LOD 修复与质量档、下界/末地天空、雨雪粒子与光照互动及水面焦散）全部实现并验收；3 个额外项（云/雾 DLSS-RR 运动矢量、解析雾尾、LabPBR 孔隙度湿润）与 2 项验收修复（手持发光物品、远景 LOD 颜色/裙墙）及维度天空开关已完成；IDEAS 续作完成 5 项大气/天气/水体、5 项 LabPBR 材质、5 项 LOD、2 项 ReSTIR/动态光提案及 2 项 DLSS FG 生命周期/交换链修复，每项均有独立 commit、运行期开关/质量档与前后对比图（见第 8 节）。全部在独立分支 `feat/aaa-visual-upgrade`，`main` 未动。
-没做完什么：IDEAS 中仍保留未做项——大气 #1 半分辨率雾缓冲、#2 云透射图、#10 体积雨幕/火把光锥；材质 #1 专用线性/各向异性采样器、#4 最大分辨率规范页/BC 存储、#8 完整 LOD 材质数据、#9 裁剪射线锥 LOD/AO 分离；DLSS/ReSTIR #1 半分辨率空间/GI reservoirs；雨 #5 雨滴种群与溅射、#7 后处理雨丝时域累积；以及部分项中的子项（#3 焦散未扩展到 RIS/动态光/天空填充、#6 材质 JSON 覆盖位未完全改权威路径、#5 LOD 动态点光 NEE 仍关闭、#7 HDR+MFG 未在 HDR 显示器复测）。此外本机 60Hz 刷新率限制了 4x FG 实显上限，LOD High/部分重云视角仍可能低于 120 FPS。
-哪里需要我看：① 验收使用本地 `run/config/caustica.toml`（云 32 步/6 光步、DLSS-RR Ultra Performance 640×360→1080p）与本地测试资源包，代码默认配置更轻；② 4x FG 需在你的 120Hz+ 显示器上确认实显观感与延迟，HDR 路径未在 HDR 屏复测；③ 新 LabPBR 功能（尾 mip/POM/电介质发光/GGX/水材质）需带 `_n`/`_s`/`water_still_*` 的资源包才会生效，测试包与 `options.txt` 已恢复关闭；④ 纯正确性项（TBN 测试、无底面水体边界、DLSS/FG 状态重置、交换链格式）用单测+日志证据，无独立视觉差异图；⑤ 尾 mip / 水 PBR / 电介质 GGX 的 A/B 视觉差异较细（指标见 8.3），已在报告给出量化对比；⑥ 部分 IDEAS 仍留待后续，清单与 commit 见 `IDEAS.md`。
+做完了什么：主清单 10 项（雾遮蔽与洞穴尘雾、丁达尔光柱、可调太阳与日冕、AAA 体积云、LabPBR 法线与高光修复、DLSS FG 2x/3x/4x、ReSTIR DI、LOD 修复与质量档、下界/末地天空、雨雪粒子与光照互动及水面焦散）、3 个额外项、2 项验收修复及首轮 IDEAS 续作全部完成；第二轮并行修复已完成并验收——雨天系统（原版雨滴/水花拦截、雨丝去摩尔纹与 28 格距离淡出、多圈涟漪与细碎水花、实体下方湿润连续）、天气与体积云 20s 指数平滑 + shader 连续云型权重、ReSTIR DI 稳定性（disocclusion 候选翻倍、空间复用收紧至法线 0.9/深度 0.008 + visibility reuse、动态光默认加权 RIS）、Voxy 式多级 3D 体素八叉树 LOD（保留树冠/悬崖/悬挑、原子 tile 交换与步长迟滞）、云透射图 + High 云优化（重云 High 54→104 FPS，+93%）。每项独立 commit、运行期开关/质量档与前后对比图见第 9 节；全部在 `feat/aaa-visual-upgrade`，`main` 未动。
+没做完什么：半分辨率雾在验收口径 640×360 内部渲染下实测 -11%（97→86 FPS），已改为默认关闭并保留开关与 Low/Medium/High 三档，高内部分辨率收益未实测；云透射图单独开启仍比 baseline 慢约 10 FPS（配合默认 fast-high 时净开销 3 FPS），重云 High 104 FPS 仍未达 120 FPS 预算；首轮 IDEAS 未做/部分项仍保留（材质专用采样器与 BC 存储、完整 LOD 材质、裁剪射线锥、ReSTIR 半分辨率空间/GI、雨丝时域累积、LOD 动态光 NEE、HDR+MFG 实显复测等）；本轮雨天/ReSTIR/LOD 场景 FPS 142–256，但重云/浓雾场景仍低于 120。
+哪里需要我看：① 半分辨率雾默认关闭（`fog.half-res.enabled=false`）：640×360 下慢 11%，建议在原生 1080p 或 DLSS Quality 以上再试开；云 High 默认组合为云透射图 Low(128×128/4 步) + `clouds.fast-high=true`（104 FPS，仅比关闭地图的 107 少 3 FPS，换取地面云影与稳定云光照）；② 云透射图单独开启的 10 FPS 开销已试作用域 barrier 与二阶低噪烘焙仍未消除，属已知热点；③ 验收仍用本地高画质配置（`run/config/caustica.toml`）与 DLSS-RR Ultra Performance 640×360→1080p（`-Dcaustica.rt.dlssRr.quality=3`），与代码默认配置不同；4x FG 实显与 HDR 仍需你在高刷/HDR 屏确认；④ 第二轮截图与日志在 `audit_artifacts/aaa/round2/`（性能在 `round2/perf/`，调优前归档 `round2/perf-v1/`）；⑤ 第 9 节含全部开关、质量档、量化指标与前后对比图，`IDEAS.md` 已同步更新。
 
 ---
 
@@ -480,3 +480,139 @@ $env:JAVA_TOOL_OPTIONS='-Xmx8G -XX:+UseCompactObjectHeaders -XX:+AlwaysPreTouch 
 - 纯正确性/生命周期项无独立视觉前后对比图，证据类型如下：`19055350`（TBN 契约单测）、`e186f65c`（无底面水体边界单测）、`559a66a9`（缓存/设置增量单测 + `lod-cache` 日志与截图）、`ddefae0a`（DLSS/FG 状态重置反射单测）、`404d24d4`（交换链格式单测 + FG 运行日志 `nativeSwapchainFormat 44`）。`materials-ideas` 的 F3 调试截图同时展示材质开关状态。
 - 最终构建在合并全部提交后执行 `.\gradlew.bat compileShaders compileJava test --console=plain`：BUILD SUCCESSFUL（shader 编译通过，全部 Java 单元测试通过）。
 - 新增场景帧率（1080p，DLSS-RR Ultra Performance，RT 输出）：LOD 227–260、天气/湿润 146–190、材质 146–159、ReSTIR 142–154；主清单含云场景此前实测 120–147 FPS（云 High 档 54 FPS 为已知性能热点），保持 5070 Ti 1080p 目标区间。所有新功能默认开启，可在设置界面或 `-Dcaustica.*`/`config/caustica.toml` 单独关闭或调档。
+
+## 9. 第二轮并行修复（雨、天气/云过渡、ReSTIR、Voxy 式 3D LOD、雾/云性能）
+
+本轮基于 `feat/aaa-visual-upgrade`（起点 `6a585c69`，`main` 仍为 `f3a8283c`），由 5 个并行子代理分模块实现，父代理逐项 cherry-pick、合并冲突、构建测试并在游戏内用 `VisualTestDriver` 截图验收。所有截图在 Vulkan 后端、1920×1080、`-Dcaustica.rt.fg=false -Dcaustica.rt.dlssRr.quality=3`（DLSS-RR Ultra Performance 640×360→1080p）下采集；每项均提供运行期开关/质量档并注册到 `CausticaConfig.ensureRegistered`、设置界面与 `en_us.json`。每组截图均同时保留 F3 调试界面版本（文件名追加 `-debug`），正文展示主要对比图。
+
+### 9.1 雨天系统修复
+
+提交：`ae4be911`（拦截原版雨滴/水花粒子）、`fa241279`（雨丝去摩尔纹与距离淡出）、`f19bca4c`（多圈涟漪/水花重做）、`bdf2670c`（实体下方湿润连续）、`5c52f081`（天空探测掩码注释）、`f38a718f`（增强 A/B 场景可见性）。
+
+| 配置键（TOML / 系统属性） | 默认 | 说明 |
+| --- | --- | --- |
+| `weather.suppress-vanilla-particles` / `caustica.rt.weather.suppressVanillaParticles` | `true` | RT 真实雨激活时拦截原版雨柱与 `WaterDropParticle`（含 `SplashParticle`），清理已排队粒子；vanilla 回退/RT 失败时自动放行 |
+| `weather.rain-streaks.enabled` / `caustica.rt.weather.rainStreaks.enabled` | `true` | 清晰屏幕空间雨丝总开关 |
+| `weather.rain-streak-distance` / `caustica.rt.weather.rainStreakDistance` | `28.0`（16..48） | 雨丝在 `0.62×distance..distance` 内平滑淡出，远景由体积雨雾承担 |
+| `weather.rain-streaks.quality` / `caustica.rt.weather.rainStreaks.quality` | `1`（0 Low / 1 Medium / 2 High） | 雨丝深度带数量（2/3/4）、网格密度与抖动细节 |
+| `weather.rain-ripples.enabled` / `caustica.rt.weather.rainRipples.enabled` | `true` | 多圈同心雨滴涟漪法线 + 细碎水花 |
+| `weather.rain-ripples.quality` / `caustica.rt.weather.rainRipples.quality` | `1`（0 Low / 1 Medium / 2 High） | 2/3/4 圈涟漪，Medium/High 叠加高频水花与微环 |
+| `weather.rain-entity-shelter` / `caustica.rt.weather.rainEntityShelter` | `false` | `false` 时向上天空探测使用仅地形掩码（`MASK_RAIN_SKY=0x08`，实体 `MASK_ENTITY=0xF7`），实体脚下/身上湿润、水洼与涟漪连续；`true` 时恢复实体遮挡探测用于 A/B |
+
+- 原版粒子拦截：`ParticleEngineMixin` 在 `add` 取消 `WaterDropParticle` 并在 `tick`/`extract` 清理队列，`WeatherEffectRendererMixin` 跳过原版天气柱的 extract/render；`VanillaRainSuppressionTest` 覆盖开关/回退矩阵。
+- 雨丝摩尔纹：`shaders/pipelines/rain/main.comp.slang` 为每个深度带加入哈希 XZ 偏移、下落相位/速度抖动与屏幕中心参考投影，按质量分 2/3/4 带，并在 `rainStreakDistance` 内平滑淡出。
+- 涟漪/水花：`shaders/pipelines/world/rain.slang` 新增 `rainRippleSampleDrop`（随机生命周期 0.72–1.32 s、随机中心/相位）与多圈高斯导数环状坡度，叠加衰减振幅与高频细碎水花；同时驱动 `main.comp.slang` 的溅射合成与 `previousNormal` 供 DLSS-RR 运动矢量。
+- 实体下方覆盖：根因是原向上探测 `CULL_SECONDARY=0x05` 会命中 `0xFF` 掩码的实体实例；新增地形专属 TLAS 位 3，默认探测仅地形可见，实体自身与脚下不再硬切干燥。
+- 验收（`rain-fixes`，日志 `audit_artifacts/aaa/round2/rain/round2-rain-fixes.log`，FPS 142–146）：场景含低矮荧石灯（让水洼高光/涟漪法线可见）与 `0.5,120.5,0.5` 实体视角；图像指标由 `pair_stats` 计算：
+  - 原版粒子开/关：`meanAbs=2.71`、`diffPx>8=4.20%`、`max=139.7`；左下角地面粒子差异簇（约 x32–224, y750–850）在开启拦截后消失；`vanilla-fallback` 截图确认关闭真实雨时原版雨回退正常。
+  - 雨丝 off vs 16/28/48 与 High：`meanAbs=3.28/3.50/3.47`（off vs 16/28/48），`diffPx>8≈5.3–5.8%`；48 格较 28 格整体亮度略增（远景雨丝被拉长绘制），High 档质量切换可见细节变化。
+  - 涟漪 off vs low/medium/high：`meanAbs=2.85/3.50/3.48`、`diffPx>8=3.89%/8.03%/8.05%`，地面区域（下 1/3）平均差 2.2–2.6、最大 97.3（相对基线湿润 on/off 的 0.66–0.73 提升约 3 倍），对比拉伸图可见多圈环纹与水洼高光变化。
+  - 实体湿润连续 vs 实体遮挡：`meanAbs=2.42`、`diffPx>8=3.47%`、`max=76.7`，差异集中在盔甲架本体（连续模式自身也被雨淋湿）与双腿间/脚下地面（遮挡模式出现干斑）。
+
+![雨-原版粒子开](audit_artifacts/aaa/round2/rain/01-rain-fixes-vanilla-particles-on.png)
+![雨-原版粒子关](audit_artifacts/aaa/round2/rain/03-rain-fixes-vanilla-particles-off.png)
+![雨-原版回退](audit_artifacts/aaa/round2/rain/05-rain-fixes-vanilla-fallback.png)
+![雨-雨丝关闭](audit_artifacts/aaa/round2/rain/07-rain-fixes-streaks-off.png)
+![雨-雨丝28格](audit_artifacts/aaa/round2/rain/11-rain-fixes-streak-distance-28.png)
+![雨-雨丝48格](audit_artifacts/aaa/round2/rain/13-rain-fixes-streak-distance-48.png)
+![雨-雨丝High](audit_artifacts/aaa/round2/rain/15-rain-fixes-streak-quality-high.png)
+![雨-涟漪关闭](audit_artifacts/aaa/round2/rain/17-rain-fixes-ripples-off.png)
+![雨-涟漪Medium](audit_artifacts/aaa/round2/rain/21-rain-fixes-ripples-medium.png)
+![雨-涟漪High](audit_artifacts/aaa/round2/rain/23-rain-fixes-ripples-high.png)
+![雨-实体湿润连续](audit_artifacts/aaa/round2/rain/25-rain-fixes-entity-wetness-continuous.png)
+![雨-实体遮挡A/B](audit_artifacts/aaa/round2/rain/27-rain-fixes-entity-shelter-blocking.png)
+
+### 9.2 天气与体积云切换平滑过渡
+
+提交：`5f1bf4c1`（`WeatherSystem` 指数平滑）、`468bcd0a`（shader 连续云型权重混合）、`a6b020a7`（`cloud-transition` 场景）。
+
+| 配置键 | 默认 | 说明 |
+| --- | --- | --- |
+| `weather.cloud-smooth-transitions` / `caustica.rt.weather.cloudSmoothTransitions` | `true` | 对 coverage、density、cumulus/stratus/cumulonimbus 权重做时间指数平滑，禁止切换硬赋值 |
+| `weather.cloud-transition-seconds` / `caustica.rt.weather.cloudTransitionSeconds` | `20`（0..120） | 过渡时间常数；0 立即生效 |
+| `weather.blended-style` / `caustica.rt.weather.cloudBlendedStyle` | `true` | shader 连续权重混合云型高度剖面/噪声/阈值；关闭时退化为 one-hot 离散云型 |
+
+- `WorldPush` 追加 `float4 weatherCloudStyle`（xyz 归一化云型权重，w 连续混合开关），`WorldPushData.BYTE_SIZE` 928→944，`DynamicLightAbiTest` 同步更新。
+- 验收（`cloud-transition`，日志 `audit_artifacts/aaa/round2/weather/round2-cloud-transition.log`；该场景用于视觉对照，帧率读数未用于性能验收）：
+  - 基线（cumulus 0.35/0.50）→ 关闭平滑立即切雷暴：`meanAbs=58.89`、RGB `[92.1,106.4,129.5]→[44.6,48.0,58.7]`。
+  - 开启平滑（20 s）切换后早期帧：`meanAbs=40.77`、RGB `[61.6,66.3,77.8]`，处于中间过渡态；稳定后 `meanAbs=58.85`、RGB `[44.7,48.1,58.7]`，与关闭平滑的跳变终态一致（差 0.27）。
+  - 云型连续混合 early vs settled：`meanAbs=7.39`、`diffPx>8=45.2%`，无离散硬切。
+
+![云过渡-基线](audit_artifacts/aaa/round2/weather/01-cloud-transition-cloud-transition-baseline.png)
+![云过渡-关闭平滑跳变](audit_artifacts/aaa/round2/weather/03-cloud-transition-cloud-transition-smoothing-off-jump.png)
+![云过渡-开启平滑早期](audit_artifacts/aaa/round2/weather/05-cloud-transition-cloud-transition-smoothing-on-early.png)
+![云过渡-开启平滑稳定](audit_artifacts/aaa/round2/weather/07-cloud-transition-cloud-transition-smoothing-on-settled.png)
+![云型连续-早期](audit_artifacts/aaa/round2/weather/09-cloud-transition-cloud-transition-type-on-early.png)
+![云型连续-稳定](audit_artifacts/aaa/round2/weather/11-cloud-transition-cloud-transition-type-on-settled.png)
+
+### 9.3 ReSTIR DI 转视角黑斑、走廊光照沸腾与移动光源闪烁
+
+提交：`5886747b`（disocclusion 提升初始候选）、`45094304`（收紧空间复用 + visibility reuse）、`9a6b2ec4`（降低时域 M-cap + 动态光默认质量 2）、`b9d56de2`（`restir-fixes` 场景）。
+
+| 配置键 | 默认 | 说明 |
+| --- | --- | --- |
+| `lights.restir.disocclusion-boost` / `caustica.rt.restir.disocclusionBoost` | `true` | 时域重投影校验失败时把初始 RIS 候选翻倍至 16（高方差新暴露像素） |
+| `lights.restir.spatial-normal-threshold` / `caustica.rt.restir.spatialNormalThreshold` | `0.9` | 空间复用法线点积下限 |
+| `lights.restir.spatial-depth-threshold` / `caustica.rt.restir.spatialDepthThreshold` | `0.008` | 空间复用相对深度差上限 |
+| `lights.restir.visibility-reuse` / `caustica.rt.restir.visibilityReuse` | `true` | 高贡献复用样本补做可见性校验（可见性复用） |
+| `lights.dynamic.quality` / `caustica.rt.dynamicLightQuality` | `2` | 默认加权 RIS（4 候选 1 阴影光线） |
+
+- `WorldPushConstantsData` 追加 `restirSpatialNormalCos`/`restirSpatialDepthScale`（136→144 字节），`restirConfig` 新增位 5/6；`DynamicLightAbiTest` 同步。
+- 验收（`restir-fixes`，日志 `audit_artifacts/aaa/round2/restir/round2-restir-fixes.log`）：
+  - 房间快速转头 disocclusion boost on/off：`meanAbs=3.29`、`diffPx>8=10.26%`、`max=58.0`，开启后新暴露墙面黑斑/噪点明显降低。
+  - 狭长走廊：默认 vs 关闭 visibility reuse `meanAbs=0.33`、`diffPx>8=0.61%`；默认 vs 放宽空间阈值（0.9→0.7）`meanAbs=0.38`；默认 vs 动态光质量加权 `meanAbs=0.41`；走廊光照更稳定、无隔墙借光沸腾。
+
+![ReSTIR-房间 Boost 开](audit_artifacts/aaa/round2/restir/01-restir-fixes-room-disocclusion-boost-on.png)
+![ReSTIR-房间 Boost 关](audit_artifacts/aaa/round2/restir/03-restir-fixes-room-disocclusion-boost-off.png)
+![ReSTIR-走廊默认](audit_artifacts/aaa/round2/restir/05-restir-fixes-corridor-default.png)
+![ReSTIR-走廊关闭可见性复用](audit_artifacts/aaa/round2/restir/07-restir-fixes-corridor-visibility-reuse-off.png)
+![ReSTIR-走廊放宽空间阈值](audit_artifacts/aaa/round2/restir/09-restir-fixes-corridor-spatial-loose.png)
+![ReSTIR-走廊动态光加权](audit_artifacts/aaa/round2/restir/11-restir-fixes-corridor-dynamic-quality-weighted.png)
+
+### 9.4 远景 LOD：Voxy 式多级 3D 体素八叉树重构
+
+提交：`888f6429`（多级 3D 体素层级/提取/缓存 v6）、`2c38d947`（八叉树网格化/邻接接缝/运行期开关）、`196305a0`（原子 tile 交换/步长迟滞/无闪烁加载）、`0623e9ee`（`lod-octree` 场景与文档）。
+
+- 数据层：`LodVoxelMaterial` + `LodMaterialPalette` + `LodVoxelHierarchy`，每区块保留 1..4 级（体素边长 2/4/8/16 格），自底向上 2×2×2 合并，烘焙平均 albedo/侧面/粗糙度/金属度/发光与 LAVA/EMISSIVE/WATER 标志；仅暴露体素存储稀疏调色板条目（`MAX_PALETTE=8192`、`MAX_SECTIONS=255`）。
+- 提取与缓存：`LodSummaryExtractor` 读取 `LevelChunkSection` 调色板，保留真实 3D 树冠、悬崖与悬挑；`LodDiskCodec.VERSION=6` 在原有 4120 字节列摘要后追加层级负载并纳入 CRC32，旧缓存自动失效重建。
+- 网格与 BLAS：`LodVoxelMesher` 按 tile 步长收集邻域 6×6 halo，对同/更粗邻居按重叠占用剔除面，对更细邻居细分边界；近景占有的列抑制面并把顶面在顶体素范围内与近景地表/水面衔接；贪心合并暴露面，产出实体几何 0 与水体几何 3，经现有 `LodTileBuilder` → `RtAccel.prepareLodBlas` → `LodSectionTable`/TLAS 管线接入，shader `LodSection`/`LodPrim` ABI 不变。
+- 接缝/加载：保留仍在窗口内的旧几何直到新 tile 原子发布，等待磁盘/提取数据的 tile 不丢几何；`LodTileLayout.sampleStrideWithHysteresis`（6 区块迟滞）消除玩家移动时的步长抖动；参考 Voxy 的多级降采样与 Distant Horizons 的邻接细节/原子交换策略（未复制代码）。
+- 配置：`terrain.lod.octree.enabled` / `caustica.rt.terrainLodOctree`（默认 `true`；`false` 回退到 2D 列式 mesher）；`terrain.lod.quality` 0/1/2 仍驱动步长带与迟滞。
+- 验收（`lod-octree`，日志 `audit_artifacts/aaa/round2/lod/round2-lod-octree.log`，FPS 241–256）：场景在 (88..112) 建草顶石崖与悬挑橡树冠，(x -20..20, z 88..96) 建带拱洞的石拱；`octreeTiles=0`（列式）与 `octreeTiles=80`（八叉树）运行期切换：
+  - 石崖/树冠视角列式 vs 八叉树：`meanAbs=12.90`、`diffPx>8=24.90%`、`diffPx>20=17.44%`、`max=158.7`。
+  - 石拱悬挑视角列式 vs 八叉树：`meanAbs=13.36`、`diffPx>8=25.34%`、`diffPx>20=16.84%`、`max=150.0`；八叉树保留拱洞下方镂空（差分显示 y360–810 区域），列式会填实拱洞。
+
+![LOD-石崖树冠列式](audit_artifacts/aaa/round2/lod/01-lod-octree-plateau-column.png)
+![LOD-石崖树冠八叉树](audit_artifacts/aaa/round2/lod/03-lod-octree-plateau-octree.png)
+![LOD-石拱列式](audit_artifacts/aaa/round2/lod/05-lod-octree-overhang-column.png)
+![LOD-石拱八叉树](audit_artifacts/aaa/round2/lod/07-lod-octree-overhang-octree.png)
+
+### 9.5 性能：半分辨率雾缓冲 + 云透射图与 High 云优化
+
+提交：`2fb12bdf`（半分辨率雾/光柱缓冲 + 深度感知双边上采样）、`a36f63fb`（云透射图 + High 云光照优化）。
+
+| 配置键 | 默认 | 说明 |
+| --- | --- | --- |
+| `fog.half-res.enabled` / `caustica.rt.weather.fogHalfResEnabled` | `false` | 相机段雾与丁达尔光柱在半分辨率缓冲计算；关闭为全分辨率。640×360 验收口径下实测 -11%（97→86 FPS），因此默认关闭（opt-in），开关与质量档保留 |
+| `fog.half-res.quality` / `caustica.rt.weather.fogHalfResQuality` | `1`（0 Low / 1 Medium / 2 High） | Low 降低采样档+2×2 双边；Medium 保持配置采样档+2×2；High 加 3×3 深度感知 tent |
+| `clouds.transmittance-map.enabled` / `caustica.rt.weather.cloudTransmittanceMapEnabled` | `true` | 每帧烘焙相机周围 512 格半径的 2D 顶视云透射图，供地形阴影、雾/光柱日照、云环境/自阴影复用 |
+| `clouds.transmittance-map.quality` / `caustica.rt.weather.cloudTransmittanceMapQuality` | `0`（0 Low / 1 Medium / 2 High） | Low 128×128/4 步（默认，烘焙始终使用二阶低噪密度）；Medium 256×256/8 步；High 256×256/12 步 |
+| `clouds.fast-high` / `caustica.rt.weather.cloudFastHigh` | `true` | High 云质量优化：High 主步进保持配置步数（不再翻倍）、光步上限 1.5×、地图辅助局部光步 3/2 步、2 阶低噪 FBM/Worley、垂直遮罩/光深提前退出、每光线着色参数外提 |
+
+- 半分辨率雾：新增 `fog_half_res` compute pass（`RtFogHalfResPipeline`）从 `gDepth` 重建主相机射线，复用共享 `godrays.slang` 高度雾/洞尘/遮蔽/闪电/光柱模型；`indirect.rgen.slang` 的 `sampleHalfResFogMedia` 做深度感知双边上采样（2×2/3×3），并与云层媒体合并避免重复积分；水下相机段保持全分辨率。`WORLD_FLAG_FOG_HALF_RES`（bit25）与 `weatherAdvection.z` 控制。雾/光柱主循环放入 `[noinline]` 辅助函数，pass 后用 compute→ray-tracing 作用域的 shader barrier 发布结果。
+- 云透射图：新增 `cloud_map` compute pass（`RtCloudMapPipeline`）在天空 LUT 烘焙后、主射线追踪前按主导天体光方向烘焙低/高云透射通道；`weatherCloudMapQuery`/`weatherCloudShadowTransmittanceAt` 被地形/粒子/SSS 天体 NEE、雾日照与光柱、低云光照与环境遮蔽消费；超出 512 格或位于云底之上时回退局部步进。`WORLD_FLAG_CLOUD_MAP`（bit26）、`WORLD_FLAG_CLOUD_FAST_HIGH`（bit27）与 `weatherAdvection.w` 控制；地图烘焙固定使用二阶低噪密度（默认 Low 128×128/4 步），pass 后用 compute→ray-tracing 作用域 barrier 发布。
+- 验收（`perf-fog-clouds` 场景，日志 `audit_artifacts/aaa/round2/perf/round2-perf-fog-clouds.log`，18 张主截图 + F3 调试截图）：
+  - 雾 A/B（树林浓雾 `fogDensity=0.012`，固定曝光 EV=-13.4，640×360→1080p）：关闭 97 FPS（debug 98）→ 开启 Medium 86 FPS（-11.3%），Low 87 FPS，High 87 FPS（debug 86）。半分辨率 pass + 作用域 barrier + 双边上采样的固定开销在 640×360 内部渲染下超过雾/光柱减少 3/4 像素带来的节省；已做两轮调优（`[noinline]` 分离 march/shaft、compute→RT 作用域 barrier 替换全量 barrier），仍为负收益，按约束记录并跳过；`fog.half-res.enabled` 默认改为 `false`（开关与三档质量保留，更高内部分辨率的收益未在本轮实测）。
+  - 云 High A/B（重云 `detail=4/steps=32/light-steps=6`，640×360→1080p）：baseline（云图关 / fast-high 关）54 FPS（debug 50）；仅云图（Low 128×128/4 步、二阶低噪烘焙）44 FPS（-10）；仅 fast-high 107 FPS（+98%）；云图+fast-high（新默认）104 FPS（+93%，仅比仅 fast-high 少 3 FPS）；云图 High 质量（256×256/12 步）+fast-high 102 FPS（debug 104）。调优前（归档 `audit_artifacts/aaa/round2/perf-v1/`）baseline 52 / map-only 44 / fast-high-only 75 / map+fast-high 73 / map-quality-high 73；调优（fast-high 下 High 主步进不再翻倍、云图烘焙固定二阶低噪+默认 Low、作用域 barrier）使 fast-high 组合从 73–75 提升到 102–107 FPS（约 +40%），但重云场景仍未达 120 FPS 预算；仅开云图在慢云路径下仍有约 10 FPS 开销（两轮调优未消除，配合 fast-high 默认开启时净开销 3 FPS）。
+  - 与首轮基线对比：`accept-forest` 浓雾基线 119 FPS（场景/雾密度与 `perf-fog-clouds` 不同）；`accept-clouds` 云 High 基线 54 FPS → 默认组合 104 FPS（+93%）。
+  - 每张对比图旁均有同名 `-debug` F3 调试界面截图（如 `02-perf-fog-clouds-fog-halfres-off-debug.png`、`10-perf-fog-clouds-clouds-high-baseline-debug.png`、`16-perf-fog-clouds-clouds-high-map-fast-high-debug.png`），记录配置开关、质量档、LOD/ReSTIR/雨/雾/云状态与 FPS。
+
+![雾-半分辨率关](audit_artifacts/aaa/round2/perf/01-perf-fog-clouds-fog-halfres-off.png)
+![雾-半分辨率中](audit_artifacts/aaa/round2/perf/03-perf-fog-clouds-fog-halfres-on.png)
+![雾-半分辨率低](audit_artifacts/aaa/round2/perf/05-perf-fog-clouds-fog-halfres-low.png)
+![雾-半分辨率高](audit_artifacts/aaa/round2/perf/07-perf-fog-clouds-fog-halfres-high.png)
+![云High-基线](audit_artifacts/aaa/round2/perf/09-perf-fog-clouds-clouds-high-baseline.png)
+![云High-仅透射图](audit_artifacts/aaa/round2/perf/11-perf-fog-clouds-clouds-high-map-only.png)
+![云High-仅快速High](audit_artifacts/aaa/round2/perf/13-perf-fog-clouds-clouds-high-fast-high-only.png)
+![云High-透射图+快速High](audit_artifacts/aaa/round2/perf/15-perf-fog-clouds-clouds-high-map-fast-high.png)
+![云High-地图质量High](audit_artifacts/aaa/round2/perf/17-perf-fog-clouds-clouds-high-map-quality-high.png)
