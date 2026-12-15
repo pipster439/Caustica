@@ -254,7 +254,7 @@ public bool weatherCloudsEnabled(WorldPush push) {
 }
 
 /**
- * Resolved cloud formation style: 1 cumulus, 2 stratus/overcast, 3 cumulonimbus. A non-zero
+ * Resolved discrete cloud formation style: 1 cumulus, 2 stratus/overcast, 3 cumulonimbus. A non-zero
  * weatherStorm.w selects the style explicitly; Auto derives it from the current storm intensity.
  */
 public int weatherCloudStyle(WorldPush push) {
@@ -270,6 +270,42 @@ public int weatherCloudStyle(WorldPush push) {
         return 2;
     }
     return 1;
+}
+
+float3 weatherCloudStyleOneHot(int style) {
+    if (style == 3) {
+        return float3(0.0, 0.0, 1.0);
+    }
+    if (style == 2) {
+        return float3(0.0, 1.0, 0.0);
+    }
+    return float3(1.0, 0.0, 0.0);
+}
+
+/**
+ * Normalized continuous style weights (x cumulus, y stratus, z cumulonimbus) carried by the push.
+ * Falls back to one-hot weights for the resolved discrete style when the push has no positive weights.
+ */
+public float3 weatherCloudStyleWeights(WorldPush push) {
+    float3 weights = max(float3(push.weatherCloudStyle.x, push.weatherCloudStyle.y,
+            push.weatherCloudStyle.z), float3(0.0));
+    float sum = weights.x + weights.y + weights.z;
+    if (sum > 1.0e-4) {
+        return weights / sum;
+    }
+    return weatherCloudStyleOneHot(weatherCloudStyle(push));
+}
+
+/**
+ * Style weights consumed by the density field. Continuous blending uses the normalized push weights;
+ * discrete mode uses one-hot weights for the resolved style so both paths share the same blended
+ * profile formulas for A/B comparison.
+ */
+public float3 weatherCloudStyleBlendWeights(WorldPush push) {
+    if (push.weatherCloudStyle.w > 0.5) {
+        return weatherCloudStyleWeights(push);
+    }
+    return weatherCloudStyleOneHot(weatherCloudStyle(push));
 }
 
 public bool weatherFogEnabled(WorldPush push) {
@@ -462,10 +498,11 @@ void weatherCloudDomainWarp(float2 domain, int period, int salt, out float2 warp
 
 /**
  * Low-deck cloud density. A broad weather map decides where cloud clusters exist; a 3D billow
- * field and a periodic Worley field shape their edges. Cumulus keeps billowy cauliflower towers,
- * stratus forms a flatter, broader overcast sheet with reduced Worley lobes, and cumulonimbus
- * builds a taller dense tower with an anvil widening near the top. Base and top noise move each
- * cloud independently inside the configured altitude envelope.
+ * field and a periodic Worley field shape their edges. Cloud style weights blend height profiles,
+ * noise frequencies, thresholds, and Worley strengths continuously across cumulus (billowy towers),
+ * stratus (flatter overcast sheet with damped Worley lobes), and cumulonimbus (taller dense tower
+ * with an anvil widening near the top). Base and top noise move each cloud independently inside the
+ * configured altitude envelope; one-hot weights reproduce each discrete style endpoint.
  */
 public float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
     float coverage = saturate(push.weatherClouds.x);
@@ -479,9 +516,7 @@ public float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
         return 0.0;
     }
 
-    int style = weatherCloudStyle(push);
-    bool stratus = style == 2;
-    bool cumulonimbus = style == 3;
+    float3 styleWeights = weatherCloudStyleBlendWeights(push);
 
     float detailScale = clamp(push.weatherLight.w, 0.05, 16.0);
     int period = weatherCloudDetailPeriod(detailScale, false);
@@ -494,14 +529,14 @@ public float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
     int topPeriod = max(period / 4, 2);
     float baseNoise = weatherNoise2Periodic(warped * 0.25 + float2(7.7, 3.1), basePeriod);
     float topNoise = weatherNoise2Periodic(warped * 0.25 + float2(-4.2, 9.3), topPeriod);
-    float baseOffset = stratus ? (0.012 + 0.04 * baseNoise)
-            : (cumulonimbus ? (0.015 + 0.10 * baseNoise) : (0.015 + 0.14 * baseNoise));
-    float topOffset = stratus ? (0.44 + 0.12 * topNoise)
-            : (cumulonimbus ? (0.84 + 0.18 * topNoise) : (0.62 + 0.35 * topNoise));
+    float baseOffset = dot(styleWeights, float3(0.015, 0.012, 0.015))
+            + dot(styleWeights, float3(0.14, 0.04, 0.10)) * baseNoise;
+    float topOffset = dot(styleWeights, float3(0.62, 0.44, 0.84))
+            + dot(styleWeights, float3(0.35, 0.12, 0.18)) * topNoise;
     float baseY = weatherLowCloudBaseY(push) + thickness * baseOffset;
     float topY = weatherLowCloudBaseY(push) + thickness * topOffset;
     if (topY <= baseY + 1.0e-3) {
-        topY = baseY + thickness * (stratus ? 0.14 : 0.18);
+        topY = baseY + thickness * dot(styleWeights, float3(0.18, 0.14, 0.18));
     }
     float h = (p.y - baseY) / (topY - baseY);
     if (h <= 0.0 || h >= 1.0) {
@@ -510,49 +545,33 @@ public float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
 
     float evolution = sin(push.weatherMotion.z * 0.013) * 0.55
             + sin(push.weatherMotion.z * 0.031 + 1.7) * 0.25;
-    float verticalFrequency = stratus ? 1.35 : (cumulonimbus ? 3.4 : 2.4);
-    float shapeEvolution = stratus ? evolution * 0.55 : evolution;
+    float verticalFrequency = dot(styleWeights, float3(2.4, 1.35, 3.4));
+    float shapeEvolution = evolution * dot(styleWeights, float3(1.0, 0.55, 1.0));
     float shape = weatherFbm3Periodic(
             float3(warped, h * verticalFrequency + 1.3 + shapeEvolution), period, period, 17);
     int clusterPeriod = max(period / 4, 2);
     float cluster = weatherFbm2Periodic(
             domain * 0.25 + float2(5.1, 9.7), clusterPeriod);
-    float weatherMap = stratus ? (shape * 0.46 + cluster * 0.64)
-            : (cumulonimbus ? (shape * 0.64 + cluster * 0.50) : (shape * 0.58 + cluster * 0.55));
+    float weatherMap = shape * dot(styleWeights, float3(0.58, 0.46, 0.64))
+            + cluster * dot(styleWeights, float3(0.55, 0.64, 0.50));
     float threshold = 1.0 - coverage;
-    if (stratus) {
-        threshold -= 0.16;
-    } else if (cumulonimbus) {
-        threshold -= 0.26 * smoothstep(0.56, 0.92, h);
-    }
-    float body = stratus
-            ? smoothstep(threshold - 0.05, threshold + 0.16, weatherMap)
-            : smoothstep(threshold - 0.04, threshold + 0.20, weatherMap);
+    threshold -= styleWeights.y * 0.16
+            + styleWeights.z * 0.26 * smoothstep(0.56, 0.92, h);
+    float body = smoothstep(threshold - dot(styleWeights, float3(0.04, 0.05, 0.04)),
+            threshold + dot(styleWeights, float3(0.20, 0.16, 0.20)), weatherMap);
     if (body <= 0.0) {
         return 0.0;
     }
 
-    float vertical;
-    if (stratus) {
-        // Flat overcast sheet: crisp stratified base and smooth top.
-        vertical = smoothstep(0.0, 0.08, h) * (1.0 - smoothstep(0.68, 1.0, h));
-    } else if (cumulonimbus) {
-        vertical = smoothstep(0.0, 0.10, h) * (1.0 - smoothstep(0.84, 1.0, h));
-    } else {
-        vertical = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.70, 1.0, h));
-    }
+    float vertical = smoothstep(0.0, dot(styleWeights, float3(0.12, 0.08, 0.10)), h)
+            * (1.0 - smoothstep(dot(styleWeights, float3(0.70, 0.68, 0.84)), 1.0, h));
     float billow = 0.5;
     if (detail) {
-        float billowFrequency = stratus ? 2.1 : (cumulonimbus ? 5.2 : 4.5);
+        float billowFrequency = dot(styleWeights, float3(4.5, 2.1, 5.2));
         float rawBillow = weatherNoise3Periodic(
                 float3(warped * 3.0, h * billowFrequency + 7.1), period * 3, period * 3, 41);
-        if (stratus) {
-            billow = lerp(0.5, rawBillow, 0.40);
-        } else if (cumulonimbus) {
-            billow = saturate(0.5 + (rawBillow - 0.5) * 1.20);
-        } else {
-            billow = rawBillow;
-        }
+        float billowContrast = dot(styleWeights, float3(1.0, 0.40, 1.20));
+        billow = saturate(0.5 + (rawBillow - 0.5) * billowContrast);
     }
     float worleyDetail = 0.5;
     float cavity = 0.0;
@@ -562,35 +581,27 @@ public float weatherLowCloudDensity(float3 p, WorldPush push, bool detail) {
         // style weights with the 0.5 fallback above to preserve mean density.
         float worley = weatherWorleyFbmPeriodic(
                 warped * 2.0 + float2(11.3, -7.9), period * 2, 73);
-        float topMask = stratus ? smoothstep(0.30, 0.92, h)
-                : (cumulonimbus ? smoothstep(0.12, 0.82, h) : smoothstep(0.18, 0.88, h));
+        float topMask = smoothstep(dot(styleWeights, float3(0.18, 0.30, 0.12)),
+                dot(styleWeights, float3(0.88, 0.92, 0.82)), h);
         float edgeMask = 1.0 - smoothstep(0.25, 0.78, body);
         float detailMask = max(topMask, edgeMask);
-        float worleyStrength = stratus ? 0.35 : 1.0;
+        float worleyStrength = dot(styleWeights, float3(1.0, 0.35, 1.0));
         worleyDetail = lerp(0.5, worley, detailMask * worleyStrength);
         cavity = (1.0 - worley) * detailMask * worleyStrength;
     }
-    float detailBody;
-    float cavityWeight;
-    if (stratus) {
-        detailBody = 0.70 + 0.38 * billow + 0.10 * worleyDetail;
-        cavityWeight = 0.05;
-    } else if (cumulonimbus) {
-        detailBody = 0.60 + 0.68 * billow + 0.24 * worleyDetail;
-        cavityWeight = 0.20;
-    } else {
-        detailBody = 0.62 + 0.55 * billow + 0.22 * worleyDetail;
-        cavityWeight = 0.16;
-    }
+    float detailBody = dot(styleWeights, float3(0.62, 0.70, 0.60))
+            + dot(styleWeights, float3(0.55, 0.38, 0.68)) * billow
+            + dot(styleWeights, float3(0.22, 0.10, 0.24)) * worleyDetail;
+    float cavityWeight = dot(styleWeights, float3(0.16, 0.05, 0.20));
     float densityValue = body * vertical * detailBody - cavity * cavityWeight;
     return saturate(max(densityValue, 0.0) * densityScale);
 }
 
 /**
- * High-deck cloud density. Cumulus keeps the horizontally stretched cirrus fibre field, stratus
- * turns the high deck into a broader, thicker altostratus sheet, and cumulonimbus boosts coverage
- * and fibre density for anvil outflow. All anisotropic magnifications are integer multiples so
- * the field remains exactly periodic.
+ * High-deck cloud density. Style weights blend coverage, density, height profile, noise frequency,
+ * and fibre shape continuously: cumulus keeps the stretched cirrus field, stratus forms a broader
+ * altostratus sheet, and cumulonimbus boosts coverage and fibre density for anvil outflow. One-hot
+ * weights reproduce each discrete style endpoint, including exact periodic wrap.
  */
 public float weatherHighCloudDensity(float3 p, WorldPush push, bool detail) {
     float coverage = saturate(push.weatherHighClouds.x);
@@ -604,16 +615,9 @@ public float weatherHighCloudDensity(float3 p, WorldPush push, bool detail) {
         return 0.0;
     }
 
-    int style = weatherCloudStyle(push);
-    bool stratus = style == 2;
-    bool cumulonimbus = style == 3;
-    if (stratus) {
-        coverage = saturate(coverage + 0.28);
-        densityScale = saturate(densityScale * 1.25);
-    } else if (cumulonimbus) {
-        coverage = saturate(coverage + 0.18);
-        densityScale = saturate(densityScale * 1.40);
-    }
+    float3 styleWeights = weatherCloudStyleBlendWeights(push);
+    coverage = saturate(coverage + dot(styleWeights, float3(0.0, 0.28, 0.18)));
+    densityScale = saturate(densityScale * dot(styleWeights, float3(1.0, 1.25, 1.40)));
 
     float detailScale = clamp(push.weatherStorm.z, 0.05, 16.0);
     int period = weatherCloudDetailPeriod(detailScale, true);
@@ -626,10 +630,9 @@ public float weatherHighCloudDensity(float3 p, WorldPush push, bool detail) {
     int topPeriod = max(period / 4, 2);
     float baseNoise = weatherNoise2Periodic(warped * 0.25 + float2(-4.7, 7.3), basePeriod);
     float topNoise = weatherNoise2Periodic(warped * 0.25 + float2(8.8, -2.1), topPeriod);
-    float baseOffset = stratus ? (0.01 + 0.04 * baseNoise)
-            : (cumulonimbus ? (0.01 + 0.06 * baseNoise) : (0.01 + 0.08 * baseNoise));
-    float topOffset = stratus ? (0.74 + 0.16 * topNoise)
-            : (cumulonimbus ? (0.68 + 0.26 * topNoise) : (0.58 + 0.34 * topNoise));
+    float baseOffset = 0.01 + dot(styleWeights, float3(0.08, 0.04, 0.06)) * baseNoise;
+    float topOffset = dot(styleWeights, float3(0.58, 0.74, 0.68))
+            + dot(styleWeights, float3(0.34, 0.16, 0.26)) * topNoise;
     float baseY = weatherHighCloudBaseY(push) + thickness * baseOffset;
     float topY = weatherHighCloudBaseY(push) + thickness * topOffset;
     if (topY <= baseY + 1.0e-3) {
@@ -642,54 +645,42 @@ public float weatherHighCloudDensity(float3 p, WorldPush push, bool detail) {
 
     float evolution = sin(push.weatherMotion.z * 0.009 + 0.7) * 0.45
             + sin(push.weatherMotion.z * 0.023 + 2.1) * 0.20;
-    // Integer X/Z magnification keeps the exact periodic wrap. Stratus drops the stretch for a
-    // broad sheet; cumulonimbus triples X for denser anvil fibres.
-    int fibreX = stratus ? 1 : (cumulonimbus ? 3 : 2);
-    int fibreZ = 1;
-    float2 fibre = float2(warped.x * float(fibreX), warped.y * float(fibreZ));
-    int fibrePeriodX = period * fibreX;
-    int fibrePeriodZ = period * fibreZ;
-    float verticalFrequency = stratus ? 2.2 : (cumulonimbus ? 4.4 : 3.8);
-    float shapeEvolution = stratus ? evolution * 0.60 : evolution;
+    // X stretch blends continuously across style weights; rounding the lattice period preserves
+    // exact periodic wrap at the one-hot cumulus/stratus/cumulonimbus endpoints.
+    float fibreX = dot(styleWeights, float3(2.0, 1.0, 3.0));
+    float fibreZ = 1.0;
+    float2 fibre = float2(warped.x * fibreX, warped.y * fibreZ);
+    int fibrePeriodX = max(1, int(round(float(period) * fibreX)));
+    int fibrePeriodZ = period;
+    float verticalFrequency = dot(styleWeights, float3(3.8, 2.2, 4.4));
+    float shapeEvolution = evolution * dot(styleWeights, float3(1.0, 0.60, 1.0));
     float shape = weatherFbm3Periodic(
             float3(fibre, h * verticalFrequency + 4.7 + shapeEvolution),
             fibrePeriodX, fibrePeriodZ, 47);
     int clusterPeriod = max(period / 4, 2);
     float cluster = weatherFbm2Periodic(
             domain * 0.25 + float2(-8.3, 3.9), clusterPeriod);
-    float weatherMap = stratus ? (shape * 0.50 + cluster * 0.62)
-            : (cumulonimbus ? (shape * 0.68 + cluster * 0.48) : (shape * 0.62 + cluster * 0.50));
+    float weatherMap = shape * dot(styleWeights, float3(0.62, 0.50, 0.68))
+            + cluster * dot(styleWeights, float3(0.50, 0.62, 0.48));
     float threshold = 1.0 - coverage;
-    float body = stratus
-            ? smoothstep(threshold - 0.06, threshold + 0.16, weatherMap)
-            : smoothstep(threshold - 0.03, threshold + 0.18, weatherMap);
+    float body = smoothstep(threshold - dot(styleWeights, float3(0.03, 0.06, 0.03)),
+            threshold + dot(styleWeights, float3(0.18, 0.16, 0.18)), weatherMap);
     if (body <= 0.0) {
         return 0.0;
     }
 
-    float vertical;
-    if (stratus) {
-        vertical = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.70, 1.0, h));
-    } else if (cumulonimbus) {
-        vertical = smoothstep(0.0, 0.14, h) * (1.0 - smoothstep(0.66, 1.0, h));
-    } else {
-        vertical = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.55, 1.0, h));
-    }
+    float vertical = smoothstep(0.0, dot(styleWeights, float3(0.18, 0.12, 0.14)), h)
+            * (1.0 - smoothstep(dot(styleWeights, float3(0.55, 0.70, 0.66)), 1.0, h));
     float fibreShape = 1.0;
     if (detail) {
         float wisp = weatherNoise3Periodic(
                 float3(fibre * 3.0, h * 5.5 + 2.7),
                 fibrePeriodX * 3, fibrePeriodZ * 3, 89);
         float filament = 1.0 - abs(2.0 * wisp - 1.0);
-        if (stratus) {
-            fibreShape = 0.72 + 0.56 * filament;
-        } else if (cumulonimbus) {
-            fibreShape = 0.30 + 0.90 * filament;
-        } else {
-            fibreShape = 0.28 + 0.72 * filament;
-        }
-    } else if (cumulonimbus) {
-        fibreShape = 0.75;
+        fibreShape = dot(styleWeights, float3(0.28, 0.72, 0.30))
+                + dot(styleWeights, float3(0.72, 0.56, 0.90)) * filament;
+    } else {
+        fibreShape = 1.0 - 0.25 * styleWeights.z;
     }
     float densityValue = body * vertical * fibreShape;
     return saturate(densityValue * densityScale);

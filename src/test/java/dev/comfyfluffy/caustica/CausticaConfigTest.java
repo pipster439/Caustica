@@ -226,6 +226,8 @@ final class CausticaConfigTest {
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("clouds.transition-seconds")));
         assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("clouds.blended-style")));
+        assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("weather.caustics.enabled")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("weather.caustics.quality")));
@@ -285,10 +287,13 @@ final class CausticaConfigTest {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting smooth = CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS;
         CausticaConfig.FloatSetting seconds = CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS;
+        CausticaConfig.BooleanSetting blended = CausticaConfig.Rt.Weather.CLOUD_BLENDED_STYLE;
         assertEquals(true, smooth.defaultValue());
         assertEquals(20.0f, seconds.defaultValue(), 1.0e-6f);
+        assertEquals(true, blended.defaultValue());
         boolean previousSmooth = smooth.value();
         float previousSeconds = seconds.value();
+        boolean previousBlended = blended.value();
         try {
             smooth.set(false);
             assertEquals(false, smooth.value());
@@ -298,9 +303,14 @@ final class CausticaConfigTest {
             assertEquals(0.0f, seconds.value(), 1.0e-6f);
             seconds.set(500.0f);
             assertEquals(120.0f, seconds.value(), 1.0e-6f);
+            blended.set(false);
+            assertEquals(false, blended.value());
+            blended.set(true);
+            assertEquals(true, blended.value());
         } finally {
             smooth.set(previousSmooth);
             seconds.set(previousSeconds);
+            blended.set(previousBlended);
         }
     }
 

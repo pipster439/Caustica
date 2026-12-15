@@ -87,6 +87,7 @@ public final class CausticaConfig {
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA, Rt.Sky.DIMENSION_SKY_ENABLED,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Weather.CLOUD_SMOOTH_TRANSITIONS, Rt.Weather.CLOUD_TRANSITION_SECONDS,
+            Rt.Weather.CLOUD_BLENDED_STYLE,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Terrain.LOD_DISK_CACHE, Rt.Terrain.LOD_DISK_CACHE_MAX_MIB,
             Rt.Terrain.LOD_QUALITY, Rt.Terrain.LOD_EMISSIVE, Rt.Terrain.LOD_SIDE_MATERIALS,
@@ -1018,6 +1019,9 @@ public final class CausticaConfig {
             public static final FloatSetting CLOUD_TRANSITION_SECONDS =
                     clampedFloat("caustica.rt.weather.cloudTransitionSeconds", "clouds.transition-seconds",
                             20.0f, 0.0f, 120.0f);
+            /** Blend cloud shape profiles continuously from the transition weights instead of switching discretely. */
+            public static final BooleanSetting CLOUD_BLENDED_STYLE =
+                    bool("caustica.rt.weather.cloudBlendedStyle", "clouds.blended-style", true);
             public static final IntSetting CLOUD_STEPS =
                     clampedInt("caustica.rt.weather.cloudSteps", "clouds.steps", 24, 8, 64);
             public static final IntSetting CLOUD_LIGHT_STEPS =
