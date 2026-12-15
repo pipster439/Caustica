@@ -10,3 +10,4 @@ import world_common;
 [[vk::binding(4, 0)]] public Sampler2D blockAlbedoAtlas;
 [[vk::binding(5, 0)]] public Sampler2D skyViewLut;
 [[vk::binding(6, 0)]] public Sampler2D transmittanceLut;
+[[vk::binding(7, 0)]] public Sampler2D cloudTransmittanceMap;

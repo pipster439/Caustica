@@ -175,6 +175,9 @@ public final class RtPipeline {
             binds.get(WORLD_FOG_HALF_RES_DEPTH).binding(WORLD_FOG_HALF_RES_DEPTH)
                     .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
                     .descriptorCount(1).stageFlags(VK_SHADER_STAGE_RAYGEN_BIT_KHR);
+            binds.get(WORLD_CLOUD_TRANSMITTANCE).binding(WORLD_CLOUD_TRANSMITTANCE)
+                    .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1).stageFlags(VK_SHADER_STAGE_RAYGEN_BIT_KHR);
             VkDescriptorSetLayoutCreateInfo dslci = VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default().pBindings(binds);
             LongBuffer p = stack.mallocLong(1);
             check(VK10.vkCreateDescriptorSetLayout(vk, dslci, null, p), "vkCreateDescriptorSetLayout");
@@ -463,6 +466,11 @@ public final class RtPipeline {
     public void setFogHalfResImages(long colorImageView, long depthImageView) {
         writeStorageImageBinding(WORLD_FOG_HALF_RES, colorImageView);
         writeStorageImageBinding(WORLD_FOG_HALF_RES_DEPTH, depthImageView);
+    }
+
+    /** Bind the per-frame top-down cloud transmittance map across every ring slot. */
+    public void setCloudTransmittanceMap(long imageView, long sampler) {
+        writeAtlasBinding(WORLD_CLOUD_TRANSMITTANCE, imageView, sampler);
     }
 
     private void writeStorageImageBinding(int binding, long imageView) {

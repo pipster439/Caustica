@@ -199,6 +199,12 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
         list.addBig(floatOption("caustica.options.clouds.detail", CausticaConfig.Rt.Weather.CLOUD_DETAIL,
                 25, 400, 100.0f, "%.2f", "caustica.options.unit.scale"));
         list.addBig(qualityOption("caustica.options.clouds.quality", CausticaConfig.Rt.Weather.CLOUD_QUALITY));
+        list.addBig(boolOption("caustica.options.clouds.transmittanceMapEnabled",
+                CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED));
+        list.addBig(qualityOption("caustica.options.clouds.transmittanceMapQuality",
+                CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY));
+        list.addBig(boolOption("caustica.options.clouds.fastHigh",
+                CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH));
         list.addBig(intOption("caustica.options.clouds.steps", CausticaConfig.Rt.Weather.CLOUD_STEPS,
                 8, 64, null));
         list.addBig(intOption("caustica.options.clouds.lightSteps", CausticaConfig.Rt.Weather.CLOUD_LIGHT_STEPS,

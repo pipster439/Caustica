@@ -132,7 +132,8 @@ public struct WorldWeatherShadowTracer : IWeatherShadowTracer {
 float3 weatherGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, SkyState sky,
                            CelestialLight light, bool allowShafts) {
     WorldWeatherShadowTracer tracer;
-    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, sky, light, allowShafts, -1, tracer);
+    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, sky, light, allowShafts, -1,
+            cloudTransmittanceMap, tracer);
 }
 
 // Depth-aware bilateral upsample of the half-resolution camera fog/god-ray buffer. Full-resolution
@@ -345,7 +346,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 WeatherMediaAces fog = sampleHalfResFogMedia(pix, segmentT);
                 WeatherMediaSample clouds = weatherCompositeSegmentCloudOnly(ro, rd, segmentT,
                         worldPush, pathSky, pathCelestialLight, rayConeSpread,
-                        skyViewLut, pc.dynamicLightAddr);
+                        skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap);
                 WeatherMediaAces merged = weatherMergeFogCloudsAces(fog.color, fog.transmittance,
                         clouds, ro, worldPush);
                 float3 weatherRadiance = merged.color;
@@ -359,7 +360,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             } else {
                 WeatherMediaSample weather = weatherCompositeSegment(
                         ro, rd, segmentT, worldPush, pathSky, pathCelestialLight, rayConeSpread,
-                        allowShafts, skyViewLut, pc.dynamicLightAddr);
+                        allowShafts, skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap);
                 float3 weatherRadiance = bt709ToAcesCg(weather.color
                         + weatherGodRayShafts(ro, rd, 0.0, segmentT, pathSky, pathCelestialLight,
                                 allowShafts));
@@ -574,7 +575,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                     }
                     vis *= exp(-medium.current.extinction * shadow.waterHitT);
                 }
-                vis *= weatherCelestialTransmittance(shadowOrigin, lightDir, worldPush);
+                vis *= weatherCelestialTransmittance(shadowOrigin, lightDir, worldPush,
+                        cloudTransmittanceMap);
                 vis *= radianceWeight;
                 if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
                     L += throughput * albedo * INV_PI * celestialLight.illuminance * ndl * vis;
@@ -719,7 +721,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             }
             // Cloud shadows belong only to the celestial NEE term. RIS/local emitters are sampled below
             // with their own visibility and are intentionally unaffected.
-            vis *= weatherCelestialTransmittance(p, lightDir, worldPush);
+            vis *= weatherCelestialTransmittance(p, lightDir, worldPush, cloudTransmittanceMap);
             vis *= radianceWeight;
             if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
                 float3 brdf = diffAlb * INV_PI; // Lambertian diffuse (f = albedo/PI)
@@ -817,7 +819,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                     }
                     visB *= exp(-medium.current.extinction * shadowBack.waterHitT);
                 }
-                visB *= weatherCelestialTransmittance(hitPos - n * SURF_BIAS, lightDir, worldPush);
+                visB *= weatherCelestialTransmittance(hitPos - n * SURF_BIAS, lightDir, worldPush,
+                        cloudTransmittanceMap);
                 visB *= radianceWeight;
                 if (max(visB.r, max(visB.g, visB.b)) > 0.0) {
                     float cosT = dot(lightDir, rd);
@@ -955,7 +958,8 @@ void main() {
                         WeatherMediaAces fog = sampleHalfResFogMedia(dispatchIndex, prefixDistance);
                         WeatherMediaSample clouds = weatherCompositeSegmentCloudOnly(camOrigin, camDir,
                                 prefixDistance, worldPush, pathSky, pathCelestialLight,
-                                segment.rayConeSpread, skyViewLut, pc.dynamicLightAddr);
+                                segment.rayConeSpread, skyViewLut, pc.dynamicLightAddr,
+                                cloudTransmittanceMap);
                         WeatherMediaAces merged = weatherMergeFogCloudsAces(fog.color, fog.transmittance,
                                 clouds, camOrigin, worldPush);
                         prefixRadiance = merged.color;
@@ -965,7 +969,7 @@ void main() {
                         WeatherMediaSample prefix = weatherCompositeSegment(
                                 camOrigin, camDir, prefixDistance, worldPush, pathSky,
                                 pathCelestialLight, segment.rayConeSpread, true,
-                                skyViewLut, pc.dynamicLightAddr);
+                                skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap);
                         prefixRadiance = bt709ToAcesCg(prefix.color
                                 + weatherGodRayShafts(camOrigin, camDir, 0.0, prefixDistance, pathSky,
                                         pathCelestialLight, true));

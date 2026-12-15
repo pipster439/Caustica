@@ -72,7 +72,9 @@ public final class RtFogHalfResPipeline {
     private long boundAtlasSampler;
     private long boundSkyViewLutView;
     private long boundTransmittanceView;
+    private long boundCloudTransmittanceView;
     private long boundLutSampler;
+    private long boundCloudMapSampler;
     private boolean destroyed;
 
     private RtFogHalfResPipeline(RtContext ctx, long descriptorSetLayout, long descriptorPool,
@@ -106,7 +108,7 @@ public final class RtFogHalfResPipeline {
                         .descriptorCount(1).stageFlags(VK10.VK_SHADER_STAGE_COMPUTE_BIT);
             }
             int[] samplerBindings = {FOG_HALF_RES_BLOCK_ALBEDO, FOG_HALF_RES_SKY_VIEW,
-                    FOG_HALF_RES_TRANSMITTANCE};
+                    FOG_HALF_RES_TRANSMITTANCE, FOG_HALF_RES_CLOUD_TRANSMITTANCE};
             for (int binding : samplerBindings) {
                 bindings.get(binding).binding(binding)
                         .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
@@ -217,24 +219,28 @@ public final class RtFogHalfResPipeline {
     }
 
     /**
-     * Bind the render-resolution depth guide, block atlas, sky LUTs, and samplers into every ring
-     * slot. Images only change on resize, quality change, or resource reload, so this drains the
-     * device when a handle actually changes.
+     * Bind the render-resolution depth guide, block atlas, sky LUTs, cloud transmittance map, and
+     * samplers into every ring slot. Images only change on resize, quality change, or resource
+     * reload, so this drains the device when a handle actually changes.
      */
     public void setImages(long gDepthView, long atlasView, long atlasSampler,
-                          long skyViewLutView, long transmittanceView, long lutSampler) {
+                          long skyViewLutView, long transmittanceView, long lutSampler,
+                          long cloudMapView, long cloudMapSampler) {
         if (color == null || depth == null) {
             throw new IllegalStateException("ensureResources must allocate the fog half-res images first");
         }
         if (gDepthView == 0L || atlasView == 0L || skyViewLutView == 0L
-                || transmittanceView == 0L || atlasSampler == 0L || lutSampler == 0L) {
+                || transmittanceView == 0L || atlasSampler == 0L || lutSampler == 0L
+                || cloudMapView == 0L || cloudMapSampler == 0L) {
             invalidateImageBindings();
             return;
         }
         if (boundColorView == color.view && boundDepthView == depth.view
                 && boundGDepthView == gDepthView && boundAtlasView == atlasView
                 && boundAtlasSampler == atlasSampler && boundSkyViewLutView == skyViewLutView
-                && boundTransmittanceView == transmittanceView && boundLutSampler == lutSampler) {
+                && boundTransmittanceView == transmittanceView && boundLutSampler == lutSampler
+                && boundCloudTransmittanceView == cloudMapView
+                && boundCloudMapSampler == cloudMapSampler) {
             return;
         }
         ctx.waitIdle();
@@ -260,9 +266,9 @@ public final class RtFogHalfResPipeline {
                     writeIndex++;
                 }
                 int[] samplerBindings = {FOG_HALF_RES_BLOCK_ALBEDO, FOG_HALF_RES_SKY_VIEW,
-                        FOG_HALF_RES_TRANSMITTANCE};
-                long[] samplerViews = {atlasView, skyViewLutView, transmittanceView};
-                long[] samplers = {atlasSampler, lutSampler, lutSampler};
+                        FOG_HALF_RES_TRANSMITTANCE, FOG_HALF_RES_CLOUD_TRANSMITTANCE};
+                long[] samplerViews = {atlasView, skyViewLutView, transmittanceView, cloudMapView};
+                long[] samplers = {atlasSampler, lutSampler, lutSampler, cloudMapSampler};
                 for (int i = 0; i < samplerBindings.length; i++) {
                     int binding = samplerBindings[i];
                     images.get(binding).imageView(samplerViews[i]).sampler(samplers[i])
@@ -283,7 +289,9 @@ public final class RtFogHalfResPipeline {
         boundAtlasSampler = atlasSampler;
         boundSkyViewLutView = skyViewLutView;
         boundTransmittanceView = transmittanceView;
+        boundCloudTransmittanceView = cloudMapView;
         boundLutSampler = lutSampler;
+        boundCloudMapSampler = cloudMapSampler;
     }
 
     /** Select the next descriptor ring slot and bind this frame's TLAS after its prior use completes. */
@@ -350,7 +358,9 @@ public final class RtFogHalfResPipeline {
         boundAtlasSampler = 0L;
         boundSkyViewLutView = 0L;
         boundTransmittanceView = 0L;
+        boundCloudTransmittanceView = 0L;
         boundLutSampler = 0L;
+        boundCloudMapSampler = 0L;
     }
 
     public void destroy() {

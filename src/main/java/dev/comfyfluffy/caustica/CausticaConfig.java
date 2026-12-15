@@ -92,6 +92,8 @@ public final class CausticaConfig {
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Weather.CLOUD_SMOOTH_TRANSITIONS, Rt.Weather.CLOUD_TRANSITION_SECONDS,
             Rt.Weather.CLOUD_BLENDED_STYLE,
+            Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED, Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY,
+            Rt.Weather.CLOUD_FAST_HIGH,
             Rt.Terrain.LOD_ENABLED, Rt.Terrain.LOD_FULL_DETAIL_CHUNKS, Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS,
             Rt.Terrain.LOD_DISK_CACHE, Rt.Terrain.LOD_DISK_CACHE_MAX_MIB,
             Rt.Terrain.LOD_QUALITY, Rt.Terrain.LOD_EMISSIVE, Rt.Terrain.LOD_SIDE_MATERIALS,
@@ -1061,6 +1063,17 @@ public final class CausticaConfig {
             public static final FloatSetting HIGH_CLOUD_DETAIL =
                     clampedFloat("caustica.rt.weather.highCloudDetail", "clouds.high.detail",
                             1.7f, 0.25f, 4.0f);
+            /** Per-frame 2D top-down cloud transmittance map for terrain shadows, fog sun lighting, and cloud lighting. */
+            public static final BooleanSetting CLOUD_TRANSMITTANCE_MAP_ENABLED =
+                    bool("caustica.rt.weather.cloudTransmittanceMapEnabled",
+                            "clouds.transmittance-map.enabled", true);
+            /** 0 = Low (128x128, 4 light steps), 1 = Medium (256x256, 8), 2 = High (256x256, 12). */
+            public static final IntSetting CLOUD_TRANSMITTANCE_MAP_QUALITY =
+                    intChoice("caustica.rt.weather.cloudTransmittanceMapQuality",
+                            "clouds.transmittance-map.quality", 1, List.of(0, 1, 2));
+            /** High-tier cloud lighting optimization: map-assisted shadowing, reduced light steps, and 2-octave detail noise. */
+            public static final BooleanSetting CLOUD_FAST_HIGH =
+                    bool("caustica.rt.weather.cloudFastHigh", "clouds.fast-high", true);
 
             public static final BooleanSetting FOG_ENABLED =
                     bool("caustica.rt.weather.fog.enabled", "fog.enabled", true);

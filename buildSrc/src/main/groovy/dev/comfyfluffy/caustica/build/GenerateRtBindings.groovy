@@ -33,6 +33,7 @@ abstract class GenerateRtBindings extends DefaultTask {
                     G_SPEC_ALBEDO: "gSpecAlbedo", G_SPEC_MOTION: "gSpecMotion",
                     CELESTIALS: "celestialsAtlas", SKY_VIEW: "skyViewLut", TRANSMITTANCE: "transmittanceLut",
                     FOG_HALF_RES: "fogHalfRes", FOG_HALF_RES_DEPTH: "fogHalfResDepth",
+                    CLOUD_TRANSMITTANCE: "cloudTransmittanceMap",
                     ENTITY_ALBEDO: "entityAlbedoTex", MATERIAL_SURFACE0: "materialSurface0Tex",
                     MATERIAL_NORMAL_AO: "materialNormalAoTex", MATERIAL_SURFACE1: "materialSurface1Tex"]],
             [prefix: "DISPLAY", source: "pipelines/display/main.comp.slang", resources: [
@@ -59,7 +60,9 @@ abstract class GenerateRtBindings extends DefaultTask {
             [prefix: "FOG_HALF_RES", source: "pipelines/fog_half_res/main.comp.slang", resources: [
                     TLAS: "topLevelAS", FOG_OUTPUT: "fogHalfRes", FOG_DEPTH: "fogHalfResDepth",
                     DEPTH: "gDepth", BLOCK_ALBEDO: "blockAlbedoAtlas", SKY_VIEW: "skyViewLut",
-                    TRANSMITTANCE: "transmittanceLut"]],
+                    TRANSMITTANCE: "transmittanceLut", CLOUD_TRANSMITTANCE: "cloudTransmittanceMap"]],
+            [prefix: "CLOUD_MAP", source: "pipelines/cloud_map/main.comp.slang", resources: [
+                    OUTPUT: "cloudMapOut", TRANSMITTANCE: "transmittanceLut"]],
             [prefix: "OVERLAY_IMAGE", source: "pipelines/overlay_composite/glow.frag.slang", resources: [VALUE: "sourceImage"]],
             [prefix: "OVERLAY_SAMPLER", source: "pipelines/name_tag/fragment.frag.slang", resources: [VALUE: "fontAtlas"]],
             [prefix: "OVERLAY_TLAS", source: "pipelines/block_outline/fragment.frag.slang", resources: [VALUE: "tlas"]]

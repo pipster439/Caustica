@@ -18,7 +18,8 @@ public interface IWeatherShadowTracer {
 
 public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
         float3 ro, float3 rd, float tMin, float tMax, SkyState sky,
-        CelestialLight light, bool allowShafts, int qualityOverride, T tracer) {
+        CelestialLight light, bool allowShafts, int qualityOverride,
+        Sampler2D cloudTransmittanceMap, T tracer) {
     if (!allowShafts || !weatherAnyFogEnabled(worldPush) || !weatherGodRaysEnabled(worldPush)
             || dot(light.illuminance, float3(0.2126, 0.7152, 0.0722)) <= 0.0) {
         return float3(0.0);
@@ -37,8 +38,10 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
     float densityBase = max(worldPush.weatherFog.x, 0.0);
     float falloff = max(worldPush.weatherFog.z, 0.0);
     float densityScale = weatherFogTimeScale(worldPush, sky);
+    float3 shaftMid = ro + rd * ((start + end) * 0.5);
     float3 shaftGain = light.illuminance * (weatherShaftPhase(dot(rd, light.dir)) * 0.42)
-            * weatherShaftTransmittance(worldPush) * max(worldPush.weatherGodRays.z, 0.0);
+            * weatherShaftTransmittanceAt(cloudTransmittanceMap, shaftMid, light.dir, worldPush)
+            * max(worldPush.weatherGodRays.z, 0.0);
     bool flashActive = weatherLightningActive(worldPush);
     float3 flashDir = flashActive ? weatherLightningDirection(worldPush) : float3(0.0, 1.0, 0.0);
     float3 flashGain = flashActive

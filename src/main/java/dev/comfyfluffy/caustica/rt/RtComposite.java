@@ -73,6 +73,7 @@ import dev.comfyfluffy.caustica.rt.pipeline.RtHdrCompositePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRainPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRisPoolPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtFogHalfResPipeline;
+import dev.comfyfluffy.caustica.rt.pipeline.RtCloudMapPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtSdrPresentPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtExposure;
 import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
@@ -301,6 +302,9 @@ public final class RtComposite {
     private RtFogHalfResPipeline fogHalfResPipeline;
     private long boundFogHalfResColorView;
     private long boundFogHalfResDepthView;
+    private RtCloudMapPipeline cloudMapPipeline;
+    private long boundCloudMapView;
+    private long boundCloudMapSampler;
     // The rain output is single-buffered. The rain dispatch and every downstream read are recorded
     // into the same frame command buffer, and encoder.execute() defers that buffer into the
     // graphics-queue submission. The next frame is submitted later on the same queue, after this
@@ -718,6 +722,9 @@ public final class RtComposite {
             if (fogHalfResPipeline == null) {
                 fogHalfResPipeline = RtFogHalfResPipeline.create(ctx);
             }
+            if (cloudMapPipeline == null) {
+                cloudMapPipeline = RtCloudMapPipeline.create(ctx);
+            }
             if (depthCopyPipeline == null) {
                 depthCopyPipeline = RtDepthCopyPipeline.create(ctx);
             }
@@ -774,10 +781,16 @@ public final class RtComposite {
             risPool.ensure(ctx, renderW, renderH, risPoolRequested());
             risPoolPipeline.setDepthImage(gDepth.view);
             fogHalfResPipeline.ensureResources(ctx, renderW, renderH);
+            cloudMapPipeline.ensureResources(ctx,
+                    CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.value());
+            cloudMapPipeline.setImages(skyLut != null ? skyLut.transmittanceView() : 0L,
+                    skyLut != null ? skyLut.sampler() : 0L);
+            bindCloudMapToWorld(ctx);
             fogHalfResPipeline.setImages(gDepth.view, blockAlbedoAtlasView(), atlasSampler(ctx),
                     skyLut != null ? skyLut.skyViewView() : 0L,
                     skyLut != null ? skyLut.transmittanceView() : 0L,
-                    skyLut != null ? skyLut.sampler() : 0L);
+                    skyLut != null ? skyLut.sampler() : 0L,
+                    cloudMapView(), cloudMapSampler());
             rainPipeline.ensureResources(ctx, width, height);
             // Both calls above invalidate the rain bindings when they replace a sampled image;
             // otherwise setImages is a no-op and leaves the descriptor set untouched.
@@ -936,6 +949,7 @@ public final class RtComposite {
             }
         }
         bindFogHalfResToWorld(ctx);
+        bindCloudMapToWorld(ctx);
         // Atlas UVs and material IDs are one resource epoch. Drop old terrain as a unit rather than
         // incrementally displaying old UVs/IDs against the new atlas/table.
         RtTerrain.requestFullClear();
@@ -989,8 +1003,13 @@ public final class RtComposite {
             }
             boundFogHalfResColorView = 0L;
             boundFogHalfResDepthView = 0L;
+            boundCloudMapView = 0L;
+            boundCloudMapSampler = 0L;
             if (fogHalfResPipeline != null) {
                 fogHalfResPipeline.invalidateImageBindings();
+            }
+            if (cloudMapPipeline != null) {
+                cloudMapPipeline.invalidateImageBindings();
             }
             RtMaterialRegistry.INSTANCE.destroy();
         }
@@ -1026,6 +1045,34 @@ public final class RtComposite {
         worldPipeline.setFogHalfResImages(color.view, depth.view);
         boundFogHalfResColorView = color.view;
         boundFogHalfResDepthView = depth.view;
+    }
+
+    private long cloudMapView() {
+        return cloudMapPipeline != null && cloudMapPipeline.image() != null
+                ? cloudMapPipeline.image().view : 0L;
+    }
+
+    private long cloudMapSampler() {
+        return skyLut != null ? skyLut.sampler() : 0L;
+    }
+
+    /** Bind the per-frame cloud transmittance map into the world pipeline. */
+    private void bindCloudMapToWorld(RtContext ctx) {
+        if (worldPipeline == null || cloudMapPipeline == null || ctx == null) {
+            return;
+        }
+        long view = cloudMapView();
+        long sampler = cloudMapSampler();
+        if (view == 0L || sampler == 0L) {
+            return;
+        }
+        if (boundCloudMapView == view && boundCloudMapSampler == sampler) {
+            return;
+        }
+        ctx.waitIdle();
+        worldPipeline.setCloudTransmittanceMap(view, sampler);
+        boundCloudMapView = view;
+        boundCloudMapSampler = sampler;
     }
 
     private void destroyGuideImages() {
@@ -1160,6 +1207,7 @@ public final class RtComposite {
             worldPipeline.setStorageImage(output.view);
             bindGuideImages();
             bindFogHalfResToWorld(ctx);
+            bindCloudMapToWorld(ctx);
         }
         RtToneLut boundLookLut = lookLut;
         displayPipeline.setImages(displayImage.view, rrOutput.view, exposure.image().view, hdrDisplayImage.view,
@@ -1512,6 +1560,18 @@ public final class RtComposite {
             float effectiveCloudDensity = lowCloudsActive ? weather.cloudDensity() : 0f;
             float effectiveHighCloudCoverage = highCloudsActive ? weather.highCloudCoverage() : 0f;
             float effectiveHighCloudDensity = highCloudsActive ? weather.highCloudDensity() : 0f;
+            boolean cloudMapActive = CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.value()
+                    && (lowCloudsActive || highCloudsActive)
+                    && weather.cloudLightSteps() > 0
+                    && cloudMapPipeline != null && cloudMapPipeline.ready();
+            if (cloudMapActive) {
+                flags |= 1 << 26;
+            }
+            if (CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.value()) {
+                flags |= 1 << 27;
+            }
+            float cloudMapPack = cloudMapActive
+                    ? 1f + CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.value() : 0f;
             float effectiveFogDensity = SkyEnvironment.effectiveFogDensity(skyMode, weather.fogDensity());
             float effectiveFogFalloff = SkyEnvironment.effectiveFogFalloff(skyMode, weather.fogFalloff());
             float effectiveFogOcclusion = SkyEnvironment.effectiveFogOcclusion(skyMode,
@@ -1612,7 +1672,8 @@ public final class RtComposite {
                             CausticaConfig.Rt.Weather.GODRAY_STRENGTH.value(),
                             CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.value()
                                     ? 1f + CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.value() : 0f),
-                    new Float4(weather.windOffsetX(), weather.windOffsetZ(), fogHalfResPack, 0f),
+                    new Float4(weather.windOffsetX(), weather.windOffsetZ(), fogHalfResPack,
+                            cloudMapPack),
                     new Float4(effectiveLightning, weather.lightningDirX(), weather.lightningDirZ(),
                             CausticaConfig.Rt.Weather.LIGHTNING_QUALITY.value()),
                     new Float4(wetnessDetail, weather.snowResidual(), rainRippleControl,
@@ -1684,6 +1745,13 @@ public final class RtComposite {
                 skyLut.record(cmd, pushBuf.deviceAddress);
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // sky LUT writes visible to raygen/miss
+
+            if (cloudMapActive) {
+                try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "cloud map");
+                     RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.cloudMap")) {
+                    cloudMapPipeline.dispatch(cmd, pushConstants);
+                }
+            }
 
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world primary trace");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.tracePrimary")) {
@@ -2114,6 +2182,12 @@ public final class RtComposite {
         }
         boundFogHalfResColorView = 0L;
         boundFogHalfResDepthView = 0L;
+        if (cloudMapPipeline != null) {
+            cloudMapPipeline.destroy();
+            cloudMapPipeline = null;
+        }
+        boundCloudMapView = 0L;
+        boundCloudMapSampler = 0L;
         if (depthCopyPipeline != null) {
             depthCopyPipeline.destroy();
             depthCopyPipeline = null;

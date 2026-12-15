@@ -69,7 +69,8 @@ public struct WorldPush {
     // bit16 analytic fog tail past weatherFog.w, bit17 underwater shafts/refraction blur/depth fill,
     // bit18 per-hit sky-visibility probe for secondary wetness, bit19 per-sprite tail mip atlas,
     // bit20 dielectric emission, bit21 dielectric GGX, bit22 water material page,
-    // bit23 cutout ray-cone LOD, bit24 AO separated from specular/emission.
+    // bit23 cutout ray-cone LOD, bit24 AO separated from specular/emission, bit25 half-res camera fog/god-rays,
+    // bit26 cloud transmittance map active, bit27 fast-high cloud lighting path.
     public uint     flags;
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
@@ -140,7 +141,8 @@ public struct WorldPush {
     public float4   weatherGodRays;
     // xy wrapped horizontal wind advection offset in blocks (folded modulo the 4096-block periodic
     // cloud domain in double precision on the CPU); z = fog half-res control (0 disables, else
-    // 1 + quality 0..2; see weatherFogHalfResQuality); w = cloud transmittance map control.
+    // 1 + quality 0..2; see weatherFogHalfResQuality); w = cloud transmittance map control (0
+    // disables, else 1 + quality 0..2; see weatherCloudMapQuality).
     public float4   weatherAdvection;
     // x lightning flash intensity 0..2, yz horizontal unit direction toward the strike, w quality 0..2.
     public float4   weatherLightning;
@@ -193,6 +195,8 @@ public static const uint WORLD_FLAG_WATER_MATERIAL = 1u << 22u;
 public static const uint WORLD_FLAG_CUTOUT_LOD = 1u << 23u;
 public static const uint WORLD_FLAG_AO_SEPARATION = 1u << 24u;
 public static const uint WORLD_FLAG_FOG_HALF_RES = 1u << 25u;
+public static const uint WORLD_FLAG_CLOUD_MAP = 1u << 26u;
+public static const uint WORLD_FLAG_CLOUD_FAST_HIGH = 1u << 27u;
 public static const uint WORLD_FLAG_SNOW = 1u << 10u;
 
 // Underwater light shafts, wave refraction blur, and depth-tinted water fill are enabled by the
@@ -231,6 +235,26 @@ public int weatherFogHalfResQuality(WorldPush push) {
 
 public bool weatherFogHalfResActive(WorldPush push) {
     return weatherFogHalfResQuality(push) >= 0;
+}
+
+// weatherAdvection.w: cloud transmittance map control. 0 disables the per-frame top-down map;
+// otherwise floor(w + 0.5) - 1 is the quality tier 0..2 (Low/Medium/High). Returns -1 when disabled.
+public int weatherCloudMapQuality(WorldPush push) {
+    if ((push.flags & WORLD_FLAG_CLOUD_MAP) == 0u) {
+        return -1;
+    }
+    int packed = int(push.weatherAdvection.w + 0.5);
+    return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
+}
+
+public bool weatherCloudMapActive(WorldPush push) {
+    return weatherCloudMapQuality(push) >= 0;
+}
+
+// High-tier cloud lighting optimization: capped High light-step growth, transmittance-map-assisted
+// reduced local light steps, and two-octave noise fields for cloud and light-march density.
+public bool weatherCloudFastHigh(WorldPush push) {
+    return (push.flags & WORLD_FLAG_CLOUD_FAST_HIGH) != 0u;
 }
 
 // materialParams.x: parallax control. 0 disables height-based parallax; otherwise

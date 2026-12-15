@@ -44,7 +44,7 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
         String skyMode = SkyEnvironment.skyModeName(SkyEnvironment.skyMode(
                 minecraft.level == null ? null : minecraft.level.dimension().identifier().toString()));
         displayer.addLine(String.format(java.util.Locale.ROOT,
-                "Caustica RT: %d fps | %dx%d | sky=%s weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f] fog=%s[q=%d tail=%s occ=%.0f%% halfRes=%s(q=%d)] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f] caustics=%s[q=%d] snow=%s precipQ=%d fg=%s",
+                "Caustica RT: %d fps | %dx%d | sky=%s weather=%s rain=%.2f clouds=%s[q=%d type=%d shadow=%.2f map=%s(q=%d) fastHigh=%s] fog=%s[q=%d tail=%s occ=%.0f%% halfRes=%s(q=%d)] caveDust=%s(%.4f) shafts=%s[q=%d %.2fx] sun=%.2fx[q=%d halo=%.2f] caustics=%s[q=%d] snow=%s precipQ=%d fg=%s",
                 minecraft.getFps(),
                 minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight(),
                 skyMode,
@@ -54,6 +54,9 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
                 CausticaConfig.Rt.Weather.CLOUD_QUALITY.get(),
                 CausticaConfig.Rt.Weather.CLOUD_TYPE.get(),
                 CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.get(),
+                CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_ENABLED.get() ? "on" : "off",
+                CausticaConfig.Rt.Weather.CLOUD_TRANSMITTANCE_MAP_QUALITY.get(),
+                CausticaConfig.Rt.Weather.CLOUD_FAST_HIGH.get() ? "on" : "off",
                 CausticaConfig.Rt.Weather.FOG_ENABLED.get() ? "on" : "off",
                 CausticaConfig.Rt.Weather.FOG_QUALITY.get(),
                 CausticaConfig.Rt.Weather.FOG_ANALYTIC_TAIL.get() ? "on" : "off",

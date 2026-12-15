@@ -165,10 +165,10 @@ void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
     WeatherFogSample fog = weatherMarchFogWithQuality(camOrigin, camDir, 0.0, fogLimit,
             worldPush, pathSky, pathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
-            effectiveFogQuality);
+            cloudTransmittanceMap, effectiveFogQuality);
     FogRayQueryShadowTracer tracer;
     float3 shafts = weatherGodRayShaftsImpl(camOrigin, camDir, 0.0, tScene, pathSky,
-            pathCelestialLight, allowShafts, effectiveGodQuality, tracer);
+            pathCelestialLight, allowShafts, effectiveGodQuality, cloudTransmittanceMap, tracer);
     float3 radianceAces = bt709ToAcesCg(fog.color + shafts);
     float preExposure = max(worldPush.preExposure, 1.0e-6);
     fogHalfRes[halfPix] = float4(
