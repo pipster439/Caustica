@@ -1724,6 +1724,20 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.set(1);
             CausticaConfig.Rt.Weather.PUDDLE_RIPPLE_STRENGTH.set(0.5f);
         });
+        command(client, "kill @e[type=minecraft:armor_stand]");
+        command(client, "summon minecraft:armor_stand 0.5 120.0 3.0");
+        step(client, 30, () -> CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.set(false));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "entity-wetness-continuous");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.set(true));
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "entity-shelter-legacy");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.set(false);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.65f);
+        });
     }
 
     private static long nextLightningPeakTick(Minecraft client, long startTick, int horizonTicks) {
@@ -2032,14 +2046,15 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.get(),
                 CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.get());
         CausticaMod.LOGGER.info(
-                "visual test {}: suppressVanillaParticles={} rainStreaks={} rainStreakDistance={} rainStreakQuality={} rainRipples={} rainRippleQuality={}",
+                "visual test {}: suppressVanillaParticles={} rainStreaks={} rainStreakDistance={} rainStreakQuality={} rainRipples={} rainRippleQuality={} rainEntityShelter={}",
                 label,
                 CausticaConfig.Rt.Weather.SUPPRESS_VANILLA_PARTICLES.get(),
                 CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.get(),
                 CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.get(),
                 CausticaConfig.Rt.Weather.RAIN_STREAK_QUALITY.get(),
                 CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.get(),
-                CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.get());
+                CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.get(),
+                CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.get());
     }
 
     private static void finish(Minecraft client) {

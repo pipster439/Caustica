@@ -72,6 +72,8 @@
 	"caustica.options.rain.ripplesEnabled.tooltip": "Draw multi-ring raindrop ripples and fine splash highlights where rain lands on wet surfaces and puddles. Puddles receive strong normal perturbation while wet surfaces get a lighter ripple film.",
 	"caustica.options.rain.ripplesQuality": "Raindrop Ripple Quality",
 	"caustica.options.rain.ripplesQuality.tooltip": "Ripple and splash detail: Low uses two concentric rings, Medium adds a third ring and fine splash detail, High adds a fourth ring and extra high-frequency micro-ripples.",
+	"caustica.options.rain.entityShelter": "Entities Block Rain Sky Probe",
+	"caustica.options.rain.entityShelter.tooltip": "Let entities block the upward rain sky-visibility probe. Disabled keeps ground wetness, puddles, and ripples continuous beneath mobs and the player instead of cutting a dry patch under them.",
 
 	"caustica.options.caustics.header": "Water Caustics",
 	"caustica.options.caustics.enabled": "Chromatic Water Caustics",

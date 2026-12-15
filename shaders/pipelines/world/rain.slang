@@ -131,6 +131,12 @@ public int rainRippleQuality(RainState rain) {
     return packed <= 0 ? -1 : clamp(packed - 1, 0, 2);
 }
 
+// rainExtra.w is the entity rain shelter toggle: 1 lets entities block the upward rain sky probe,
+// 0 ignores entities so ground wetness, puddles, and ripples continue beneath them.
+public bool rainEntityShelterEnabled(RainState rain) {
+    return rain.rainExtra.w > 0.5;
+}
+
 public float rainRippleCellSize(RainState rain) {
     return max(clamp(rain.limits.z, 0.05, 1.0) * 1.6, 0.45);
 }

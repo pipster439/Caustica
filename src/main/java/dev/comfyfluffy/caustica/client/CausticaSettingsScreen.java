@@ -113,6 +113,8 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED));
         list.addBig(qualityOption("caustica.options.rain.ripplesQuality",
                 CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY));
+        list.addBig(boolOption("caustica.options.rain.entityShelter",
+                CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER));
 
         list.addHeader(Component.translatable("caustica.options.caustics.header"));
         list.addBig(boolOption("caustica.options.caustics.enabled",

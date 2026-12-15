@@ -88,13 +88,18 @@ public final class RtEntities {
     public static final int IDX_MASK = 0x1FFFFF;
     // TLAS visibility-mask bits, ANDed against the per-ray cull mask in world.rgen. Bit 0 = secondary rays
     // other than held-light shadows (shadows / GI / reflections); bit 1 = the primary camera ray; bit 2 =
-    // the local first-person body. CULL_SECONDARY includes bits 0 and 2, while held-light shadows use bit 0
-    // alone so the local body cannot cast a circular shadow from a light held in front of the camera.
+    // the local first-person body; bit 3 = terrain-only rain sky probe. CULL_SECONDARY includes bits 0
+    // and 2, while held-light shadows use bit 0 alone so the local body cannot cast a circular shadow
+    // from a light held in front of the camera. Dynamic entities, block entities, particles, and the
+    // local body clear bit 3 so an upward rain sky probe from ground beneath them sees only terrain.
     private static final int MASK_SECONDARY = 0x01;
     private static final int MASK_PRIMARY = 0x02;
     private static final int MASK_SELF = 0x04;
-    /** Default mask: visible to every ray (terrain and ordinary entities use this). */
+    private static final int MASK_RAIN_SKY = 0x08;
+    /** Default mask for terrain: visible to every ray, including the terrain-only rain sky probe. */
     private static final int MASK_ALL = 0xFF;
+    /** Ordinary and block entities are visible to primary/secondary rays but do not block the rain sky probe. */
+    private static final int MASK_ENTITY = MASK_ALL & ~MASK_RAIN_SKY;
     /** Particles are primary-ray-only: visible/lit by the camera path, invisible to shadows/GI/reflections. */
     private static final int PARTICLE_MASK = MASK_PRIMARY;
     public static boolean particlesEnabled() {
@@ -701,7 +706,7 @@ public final class RtEntities {
                 continue;
             }
             boolean firstPersonSelf = entity == cameraEntity && firstPerson;
-            int mask = firstPersonSelf ? MASK_SELF : MASK_ALL;
+            int mask = firstPersonSelf ? MASK_SELF : MASK_ENTITY;
             float ix;
             float iy;
             float iz;
@@ -1274,7 +1279,7 @@ public final class RtEntities {
         // Block-local mesh placed by a translate-only instance transform (blockPos − rebase), like terrain.
         float[] xform = {1, 0, 0, e.bx - rbx, 0, 1, 0, e.by - rby, 0, 0, 1, e.bz - rbz};
         build.instances.add(new RtAccel.Instance(xform, e.accel.deviceAddress,
-                ENTITY_BIT | (build.count & IDX_MASK), 0xFF, RtAccel.SBT_ENTITY_OFFSET));
+                ENTITY_BIT | (build.count & IDX_MASK), MASK_ENTITY, RtAccel.SBT_ENTITY_OFFSET));
         build.count++;
         build.lists.usedBlockEntities.add(e);
         build.logicalCount++;

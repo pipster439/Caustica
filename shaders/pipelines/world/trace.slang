@@ -13,6 +13,11 @@ import rain;
 public static const uint CULL_SECONDARY = 0x05u;
 public static const uint CULL_PRIMARY = 0x02u;
 public static const uint CULL_SECONDARY_NO_SELF = 0x01u;
+// Terrain-only rain sky-visibility mask: bit 3 is set on terrain/LOD instances and cleared on
+// dynamic entities, block entities, particles, and the first-person body. An upward wetness probe
+// from ground beneath an entity therefore ignores the entity standing on it unless the
+// rain-entity-shelter toggle restores the legacy secondary-ray mask.
+public static const uint CULL_RAIN_SKY = 0x08u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
 public static const uint SBT_SHADOW = TERRAIN_BUCKETS;
@@ -55,8 +60,9 @@ public float rainSkyExposureFromPosition(float3 rebasedPosition) {
     if (!rainExposureActive(rain)) {
         return 1.0;
     }
+    uint cullMask = rainEntityShelterEnabled(rain) ? CULL_SECONDARY : CULL_RAIN_SKY;
     VisibilityResult sky = visibility(rebasedPosition + float3(0.0, RAIN_EXPOSURE_BIAS, 0.0),
-            float3(0.0, 1.0, 0.0), RAIN_EXPOSURE_MAX_DISTANCE);
+            float3(0.0, 1.0, 0.0), RAIN_EXPOSURE_MAX_DISTANCE, cullMask);
     // An upward probe that crosses a water surface means the receiver is submerged; neither rain
     // wetness nor snow accumulation applies under water.
     if (sky.waterHitT > 0.0) {

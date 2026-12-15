@@ -86,6 +86,7 @@ public final class CausticaConfig {
             Rt.Weather.UNDERWATER_GODRAYS_ENABLED, Rt.Weather.SUPPRESS_VANILLA_PARTICLES,
             Rt.Weather.RAIN_STREAKS_ENABLED, Rt.Weather.RAIN_STREAK_DISTANCE, Rt.Weather.RAIN_STREAK_QUALITY,
             Rt.Weather.RAIN_RIPPLES_ENABLED, Rt.Weather.RAIN_RIPPLES_QUALITY,
+            Rt.Weather.RAIN_ENTITY_SHELTER,
             Rt.Sky.SUN_SIZE, Rt.Sky.SUN_QUALITY, Rt.Sky.SUN_CORONA, Rt.Sky.DIMENSION_SKY_ENABLED,
             Rt.Weather.CLOUD_QUALITY, Rt.Weather.CLOUD_TYPE,
             Rt.Weather.CLOUD_SMOOTH_TRANSITIONS, Rt.Weather.CLOUD_TRANSITION_SECONDS,
@@ -1114,6 +1115,9 @@ public final class CausticaConfig {
             public static final IntSetting RAIN_RIPPLES_QUALITY =
                     intChoice("caustica.rt.weather.rainRipples.quality", "weather.rain-ripples.quality", 1,
                             List.of(0, 1, 2));
+            /** Let entities block the upward rain sky-visibility probe; disabled keeps wetness, puddles, and ripples continuous beneath mobs and the player. */
+            public static final BooleanSetting RAIN_ENTITY_SHELTER =
+                    bool("caustica.rt.weather.rainEntityShelter", "weather.rain-entity-shelter", false);
 
             private Weather() {
             }
