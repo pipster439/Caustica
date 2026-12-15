@@ -115,6 +115,7 @@ public final class VisualTestDriver {
             case "wetness-secondary-ab" -> buildWetnessSecondaryAb(client);
             case "underwater-shafts-ab" -> buildUnderwaterShaftsAb(client);
             case "weather-wrap-ab" -> buildWeatherWrapAb(client);
+            case "cloud-transition" -> buildCloudTransition(client);
             case "materials-ideas" -> buildMaterialsIdeas(client);
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
@@ -1518,6 +1519,88 @@ public final class VisualTestDriver {
         return bestTick >= 0L && best >= 0.35f ? bestTick : -1L;
     }
 
+    private static void buildCloudTransition(Minecraft client) {
+        prepareOverworld(client, "3000");
+        command(client, "gamemode spectator");
+        command(client, "forceload add 136 136 264 264");
+        command(client, "fill 140 150 140 260 150 260 stone");
+        command(client, "tp @s 200.5 151.0 200.5 0 -30");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUD_QUALITY.set(1);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(0);
+            CausticaConfig.Rt.Weather.CLOUD_COVERAGE.set(0.35f);
+            CausticaConfig.Rt.Weather.CLOUD_DENSITY.set(0.50f);
+            CausticaConfig.Rt.Weather.CLOUD_SHADOW_STRENGTH.set(0.65f);
+            CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.set(false);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS.set(2.0f);
+            CausticaConfig.Rt.Weather.CLOUD_BLENDED_STYLE.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+        });
+        step(client, 100, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "cloud-transition-baseline");
+
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.85f);
+        });
+        captureWithDebug(client, "cloud-transition-smoothing-off-jump");
+
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(0);
+        });
+        step(client, 20, () -> {
+        });
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_BLENDED_STYLE.set(true);
+        });
+        step(client, 10, () -> {
+        });
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.85f);
+        });
+        captureWithDebug(client, "cloud-transition-smoothing-on-early");
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "cloud-transition-smoothing-on-settled");
+
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.set(false);
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(1);
+        });
+        step(client, 20, () -> {
+        });
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(2);
+        });
+        captureWithDebug(client, "cloud-transition-type-on-early");
+        step(client, 100, () -> {
+        });
+        captureWithDebug(client, "cloud-transition-type-on-settled");
+        step(client, 0, () -> {
+            CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS.set(20.0f);
+            CausticaConfig.Rt.Weather.CLOUD_BLENDED_STYLE.set(true);
+            CausticaConfig.Rt.Weather.CLOUD_TYPE.set(0);
+        });
+    }
+
     private static void setGameTime(Minecraft client, long ticks) {
         if (client.level != null && client.level.getLevelData() instanceof ClientLevel.ClientLevelData data) {
             data.setGameTime(ticks);
@@ -1702,6 +1785,12 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.get(),
                 CausticaConfig.Rt.Materials.DIELECTRIC_GGX.get(),
                 CausticaConfig.Rt.Materials.WATER_PBR.get());
+        CausticaMod.LOGGER.info(
+                "visual test {}: cloudSmoothTransitions={} cloudTransitionSeconds={} cloudBlendedStyle={}",
+                label,
+                CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.get(),
+                CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS.get(),
+                CausticaConfig.Rt.Weather.CLOUD_BLENDED_STYLE.get());
     }
 
     private static void finish(Minecraft client) {
