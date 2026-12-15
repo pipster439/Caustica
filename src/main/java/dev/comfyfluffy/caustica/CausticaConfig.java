@@ -918,7 +918,7 @@ public final class CausticaConfig {
                             0.72f, 0.0f, 1.0f);
             public static final BooleanSetting REALISTIC_RAIN =
                     bool("caustica.rt.weather.realisticRain", "weather.realistic-rain", true);
-            /** Fold wind advection and animation time in double precision on the CPU; disabling reproduces legacy f32 accumulation. */
+            /** Fold wind advection and animation time in double precision on the CPU so long world times do not quantize clouds or rain. */
             public static final BooleanSetting PRECISION_WRAP =
                     bool("caustica.rt.weather.precisionWrap", "weather.precision-wrap", true);
             /** Transient lightning flashes during thunderstorms that light clouds, fog, terrain, rain, and puddles. */

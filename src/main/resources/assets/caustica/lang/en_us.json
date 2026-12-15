@@ -21,7 +21,7 @@
 	"caustica.options.weather.stormSkyDarkening": "Storm Sky Darkening",
 	"caustica.options.weather.stormSkyDarkening.tooltip": "How strongly rain and thunder darken the sky and cloud ambient light. Zero leaves the sky unchanged; 100% is the darkest overcast setting.",
 	"caustica.options.weather.precisionWrap": "Double-Precision Weather Wrap",
-	"caustica.options.weather.precisionWrap.tooltip": "Fold wind advection and weather animation time in double precision on the CPU so long world times do not quantize clouds or rain. Disabling reproduces the legacy f32 accumulation for diagnostics.",
+	"caustica.options.weather.precisionWrap.tooltip": "Fold wind advection and weather animation time in double precision on the CPU so long world times do not quantize clouds or rain.",
 	"caustica.options.weather.lightningEnabled": "Lightning Flashes",
 	"caustica.options.weather.lightningEnabled.tooltip": "Emit transient lightning flashes during thunderstorms that illuminate clouds, fog, terrain, rain particles, and puddle reflections.",
 	"caustica.options.weather.lightningStrength": "Lightning Strength",

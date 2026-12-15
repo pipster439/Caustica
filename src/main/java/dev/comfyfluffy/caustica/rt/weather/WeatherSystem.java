@@ -253,10 +253,10 @@ public final class WeatherSystem {
             windOffsetX = wrapPeriod((double) windX * elapsedSeconds, WIND_PERIOD_BLOCKS);
             windOffsetZ = wrapPeriod((double) windZ * elapsedSeconds, WIND_PERIOD_BLOCKS);
         } else {
-            float legacySeconds = (float) elapsedSeconds;
-            animationSeconds = legacySeconds;
-            windOffsetX = wrapPeriod((double) (windX * legacySeconds), WIND_PERIOD_BLOCKS);
-            windOffsetZ = wrapPeriod((double) (windZ * legacySeconds), WIND_PERIOD_BLOCKS);
+            float unwrappedSeconds = (float) elapsedSeconds;
+            animationSeconds = unwrappedSeconds;
+            windOffsetX = wrapPeriod((double) (windX * unwrappedSeconds), WIND_PERIOD_BLOCKS);
+            windOffsetZ = wrapPeriod((double) (windZ * unwrappedSeconds), WIND_PERIOD_BLOCKS);
         }
 
         return new WeatherState(
