@@ -520,7 +520,8 @@ public final class RtTerrain {
     /**
      * Re-extract nearby resident sections when the connected-texture switch or block pattern
      * list changes, so toggling the feature updates the visible mesh without waiting for a block
-     * edit or chunk reload.
+     * edit or chunk reload. Once the current generation is stable, a 32-frame periodic rescan
+     * catches sections built under an older generation as the player approaches them.
      */
     private void refreshConnectedTextureAudit(int pbx, int pby, int pbz) {
         int generation = ConnectedTextures.auditGeneration();
@@ -554,9 +555,11 @@ public final class RtTerrain {
     }
 
     /**
-     * Re-extract nearby resident sections once after the waving-foliage enable/radius configuration
+     * Re-extract nearby resident sections when the waving-foliage enable/radius configuration
      * changes so they pick up retained vertex buffers and update-capable BLASes. Sections without
-     * foliage are marked audited under the current generation and not re-queued.
+     * foliage are marked audited under the current generation and not re-queued. After the
+     * generation is stable, a 32-frame periodic rescan catches sections built under an older
+     * generation as they enter the audit radius.
      */
     private void refreshFoliageAudit(int pbx, int pby, int pbz) {
         if (!CausticaConfig.Rt.World.WavingFoliage.ENABLED.value()) {

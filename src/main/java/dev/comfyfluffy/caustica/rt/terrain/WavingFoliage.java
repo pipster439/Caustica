@@ -39,6 +39,7 @@ public final class WavingFoliage {
     public static final int DOUBLE_UPPER = 2;
 
     private static final ConcurrentHashMap<Block, Integer> KIND_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, Boolean> UPWARD_VINE_CACHE = new ConcurrentHashMap<>();
 
     private static boolean lastEnabled;
     private static int lastRadius = -1;
@@ -162,19 +163,33 @@ public final class WavingFoliage {
         return swayWeight(kind, blockLocalY, DOUBLE_SINGLE, -1.0f);
     }
 
+    /** True for vine registry paths that grow upward from a base block (twisting vines). */
+    public static boolean isUpwardGrowingVinePath(String path) {
+        return path != null && path.contains("twisting_vine");
+    }
+
+    /** True for vines that grow upward from a base block (twisting vines) rather than hanging. */
+    public static boolean isUpwardGrowingVine(Block block) {
+        if (block == null) {
+            return false;
+        }
+        return UPWARD_VINE_CACHE.computeIfAbsent(block, b -> isUpwardGrowingVinePath(pathOf(b)));
+    }
+
     /**
      * Base-to-tip sway weight with multi-block continuity.
      *
-     * @param doubleHalf       {@link #DOUBLE_SINGLE}, {@link #DOUBLE_LOWER}, or {@link #DOUBLE_UPPER}
-     * @param vineDepthFromTop continuous depth below the top of a hanging vine column, or negative to
-     *                         use the single-block fallback
+     * @param doubleHalf        {@link #DOUBLE_SINGLE}, {@link #DOUBLE_LOWER}, or {@link #DOUBLE_UPPER}
+     * @param vineAnchorDistance continuous distance from the vine's anchor (depth below the top for
+     *                           hanging vines, height above the base for upward twisting vines), or
+     *                           negative to use the single-block fallback
      */
-    public static float swayWeight(int kind, float blockLocalY, int doubleHalf, float vineDepthFromTop) {
+    public static float swayWeight(int kind, float blockLocalY, int doubleHalf, float vineAnchorDistance) {
         float y = clamp01(blockLocalY);
         return switch (kind) {
             case KIND_LEAVES -> 1.0f;
-            case KIND_VINE -> vineDepthFromTop >= 0.0f
-                    ? clamp01(vineDepthFromTop / VINE_SWAY_SPAN)
+            case KIND_VINE -> vineAnchorDistance >= 0.0f
+                    ? clamp01(vineAnchorDistance / VINE_SWAY_SPAN)
                     : 1.0f - y;
             case KIND_GRASS, KIND_FLOWER, KIND_CROP -> {
                 float height = doubleHalf == DOUBLE_SINGLE ? 1.0f : 2.0f;

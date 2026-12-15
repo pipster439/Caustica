@@ -71,6 +71,10 @@ final class WavingFoliageTest {
         assertEquals(WavingFoliage.KIND_NONE, WavingFoliage.classifyPath("stone"));
         assertEquals(WavingFoliage.KIND_NONE, WavingFoliage.classifyPath("grass_block"));
         assertEquals(WavingFoliage.KIND_NONE, WavingFoliage.classifyPath("potted_poppy"));
+        assertTrue(WavingFoliage.isUpwardGrowingVinePath("twisting_vines"));
+        assertTrue(WavingFoliage.isUpwardGrowingVinePath("twisting_vines_plant"));
+        assertTrue(!WavingFoliage.isUpwardGrowingVinePath("vine"));
+        assertTrue(!WavingFoliage.isUpwardGrowingVinePath("weeping_vines"));
     }
 
     @Test
@@ -109,6 +113,18 @@ final class WavingFoliageTest {
                 WavingFoliage.DOUBLE_SINGLE, 0.0f), 1.0e-6f);
         assertEquals(1.0f, WavingFoliage.swayWeight(WavingFoliage.KIND_VINE, 0.0f,
                 WavingFoliage.DOUBLE_SINGLE, WavingFoliage.VINE_SWAY_SPAN), 1.0e-6f);
+    }
+
+    @Test
+    void upwardTwistingVineWeightAnchorsAtBase() {
+        assertEquals(0.0f, WavingFoliage.swayWeight(WavingFoliage.KIND_VINE, 0.0f,
+                WavingFoliage.DOUBLE_SINGLE, 0.0f), 1.0e-6f);
+        float firstTop = WavingFoliage.swayWeight(WavingFoliage.KIND_VINE, 1.0f,
+                WavingFoliage.DOUBLE_SINGLE, 1.0f);
+        float secondBottom = WavingFoliage.swayWeight(WavingFoliage.KIND_VINE, 0.0f,
+                WavingFoliage.DOUBLE_SINGLE, 1.0f);
+        assertEquals(firstTop, secondBottom, 1.0e-6f);
+        assertTrue(firstTop > 0.0f);
     }
 
     @Test

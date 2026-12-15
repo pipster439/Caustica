@@ -1027,7 +1027,7 @@ public final class RtEntities {
             particleDisp.clear();
             throw new RuntimeException("RT particle capture failed", t); // propagate to composite() (see entity path)
         }
-        particlesCaptured += captureAmbientSprites(frustum, viewRotation, partial, rbx, rby, rbz, build);
+        particlesCaptured += captureAmbientSprites(frustum, viewRotation, rbx, rby, rbz, build);
         RtFrameStats.FRAME.count("particlesCaptured", particlesCaptured);
         RtFrameStats.FRAME.count("ambientSpritesCaptured", AmbientParticleSystem.INSTANCE.spriteCount());
         IdentityHashMap<Particle, ParticlePrev> oldPrev = particlePrev;
@@ -1047,14 +1047,13 @@ public final class RtEntities {
      * procedural cutout texture slot, per-sprite tint, optional HDR emission, and per-particle
      * world-space motion displacement computed from the simulation's previous position.
      */
-    private int captureAmbientSprites(Frustum frustum, Matrix4f viewRotation, float partial,
+    private int captureAmbientSprites(Frustum frustum, Matrix4f viewRotation,
                                       int rbx, int rby, int rbz, FrameBuild build) {
         AmbientParticleSystem ambient = AmbientParticleSystem.INSTANCE;
         int count = ambient.spriteCount();
         if (count == 0) {
             return 0;
         }
-        float alpha = Math.clamp(partial, 0.0f, 1.0f);
         float rx = viewRotation.m00();
         float ry = viewRotation.m01();
         float rz = viewRotation.m02();
@@ -1098,9 +1097,12 @@ public final class RtEntities {
                 break;
             }
             AmbientParticleSystem.Sprite s = ambient.sprite(i);
-            double px = s.prevX + (s.x - s.prevX) * alpha;
-            double py = s.prevY + (s.y - s.prevY) * alpha;
-            double pz = s.prevZ + (s.z - s.prevZ) * alpha;
+            // The simulation advances once per render frame, so sprites are already at their
+            // current-frame position; interpolating by the 20 Hz game-tick partial would lag and
+            // desynchronise the motion vector from the rendered position.
+            double px = s.x;
+            double py = s.y;
+            double pz = s.z;
             float margin = s.size * 1.5f + 0.05f;
             if (!(s.size > 0.0f) || !frustum.isVisible(new AABB(
                     px - margin, py - margin, pz - margin,

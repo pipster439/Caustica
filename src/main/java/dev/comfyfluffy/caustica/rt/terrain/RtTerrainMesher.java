@@ -513,7 +513,7 @@ final class RtTerrainMesher {
             q.materialId = materials.resolve(sprite, state, q.translucent);
             q.foliageKind = state != null ? WavingFoliage.classify(state.getBlock()) : WavingFoliage.KIND_NONE;
             q.foliageDoubleHalf = WavingFoliage.DOUBLE_SINGLE;
-            q.foliageVineTopDepth = 0.0f;
+            q.foliageVineAnchorCoord = 0.0f;
             if (q.foliageKind != WavingFoliage.KIND_NONE && state != null) {
                 if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
                     q.foliageDoubleHalf = state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF)
@@ -521,16 +521,30 @@ final class RtTerrainMesher {
                             ? WavingFoliage.DOUBLE_UPPER : WavingFoliage.DOUBLE_LOWER;
                 }
                 if (q.foliageKind == WavingFoliage.KIND_VINE && view != null && pos != null) {
-                    int up = 0;
-                    while (up < 16) {
-                        vinePos.set(pos.getX(), pos.getY() + up + 1, pos.getZ());
-                        if (WavingFoliage.classifyBlock(view.getBlockState(vinePos).getBlock())
-                                != WavingFoliage.KIND_VINE) {
-                            break;
+                    if (WavingFoliage.isUpwardGrowingVine(state.getBlock())) {
+                        int down = 0;
+                        while (down < 16) {
+                            vinePos.set(pos.getX(), pos.getY() - down - 1, pos.getZ());
+                            if (WavingFoliage.classifyBlock(view.getBlockState(vinePos).getBlock())
+                                    != WavingFoliage.KIND_VINE) {
+                                break;
+                            }
+                            down++;
                         }
-                        up++;
+                        // Negative value encodes a base-anchored upward column height offset.
+                        q.foliageVineAnchorCoord = -(down + 1.0f);
+                    } else {
+                        int up = 0;
+                        while (up < 16) {
+                            vinePos.set(pos.getX(), pos.getY() + up + 1, pos.getZ());
+                            if (WavingFoliage.classifyBlock(view.getBlockState(vinePos).getBlock())
+                                    != WavingFoliage.KIND_VINE) {
+                                break;
+                            }
+                            up++;
+                        }
+                        q.foliageVineAnchorCoord = up + 1.0f;
                     }
-                    q.foliageVineTopDepth = up + 1.0f;
                 }
             }
             applyConnectedTexture(quad, q);
@@ -737,11 +751,15 @@ final class RtTerrainMesher {
                 int meta = 0;
                 if (q.foliageKind != WavingFoliage.KIND_NONE) {
                     float localY = q.y[k] - originY;
-                    float vineDepth = q.foliageKind == WavingFoliage.KIND_VINE && q.foliageVineTopDepth > 0.0f
-                            ? q.foliageVineTopDepth - localY : -1.0f;
+                    float vineCoord = -1.0f;
+                    if (q.foliageKind == WavingFoliage.KIND_VINE && q.foliageVineAnchorCoord != 0.0f) {
+                        vineCoord = q.foliageVineAnchorCoord > 0.0f
+                                ? q.foliageVineAnchorCoord - localY
+                                : (-q.foliageVineAnchorCoord - 1.0f) + localY;
+                    }
                     meta = WavingFoliage.packMeta(q.foliageKind,
                             WavingFoliage.swayWeight(q.foliageKind, localY,
-                                    q.foliageDoubleHalf, vineDepth));
+                                    q.foliageDoubleHalf, vineCoord));
                 }
                 g.foliage.add(meta);
             }
@@ -788,7 +806,7 @@ final class RtTerrainMesher {
         int materialId;
         int foliageKind;
         int foliageDoubleHalf;
-        float foliageVineTopDepth;
+        float foliageVineAnchorCoord;
         TextureAtlasSprite sprite;
     }
 

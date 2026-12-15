@@ -789,7 +789,30 @@ public final class AmbientParticleSystem {
         int target = (int) Math.round(maxFireflies * Math.min(1.0f, night * 1.35f));
         double radiusSq = (double) radius * radius;
         double evictSq = (double) (radius + 8) * (radius + 8);
-        if (target > 0 && fireflies.size() < target && !fireflyAnchors.isEmpty()) {
+        if (target == 0) {
+            fireflies.clear();
+            return;
+        }
+        int visible = 0;
+        for (Firefly f : fireflies) {
+            if (distSq(f.x, f.y, f.z, camX, camY, camZ) <= radiusSq) {
+                visible++;
+            }
+        }
+        if (visible < target || fireflies.size() > target) {
+            // Free shell fireflies (outside the render radius) when visible capacity is needed;
+            // when the target is already met they stay until the radius+8 eviction boundary.
+            for (int i = fireflies.size() - 1; i >= 0; i--) {
+                Firefly f = fireflies.get(i);
+                if (distSq(f.x, f.y, f.z, camX, camY, camZ) > radiusSq) {
+                    fireflies.remove(i);
+                }
+            }
+        }
+        while (fireflies.size() > target) {
+            fireflies.remove(fireflies.size() - 1);
+        }
+        if (fireflies.size() < target && !fireflyAnchors.isEmpty()) {
             FireflyAnchor anchor = null;
             for (int attempt = 0; attempt < 6; attempt++) {
                 FireflyAnchor candidate = fireflyAnchors.get(rng.nextInt(fireflyAnchors.size()));
@@ -830,13 +853,6 @@ public final class AmbientParticleSystem {
                 f.slot = free ? slot : fireflies.size() % AmbientParticles.MAX_FIREFLIES;
                 fireflies.add(f);
             }
-        }
-        while (fireflies.size() > target) {
-            fireflies.remove(fireflies.size() - 1);
-        }
-        if (target == 0) {
-            fireflies.clear();
-            return;
         }
         float pulseScale = 0.85f * Math.clamp(amount, 0.25f, 1.6f);
         for (int i = fireflies.size() - 1; i >= 0; i--) {
