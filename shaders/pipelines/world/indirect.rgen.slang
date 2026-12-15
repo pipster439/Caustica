@@ -476,7 +476,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // highlight does not depend on which continuation was sampled. The finite GGX width
             // keeps a smooth water surface from producing a delta-light firefly. Far LOD water skips
             // this local-light pass and keeps only celestial/sky/weather lighting.
-            if (!farLod && dynamicLightsActive()) {
+            if ((!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u)
+                    && dynamicLightsActive()) {
                 float specularRoughness = max(payloadRoughness(), isWater ? 0.03 : 0.02);
                 L += throughput * shadeDynamicLightsNee(hitPos, n, -rd,
                         float3(0.0), float3(F), specularRoughness, false, seed);
@@ -820,7 +821,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         // Dynamic point lights use the same Cook–Torrance split as celestial NEE, with one uniformly
         // selected light per vertex and a finite support radius. Their shadow rays go through the same
         // TLAS, so held items and burning mobs cast real ray-traced shadows.
-        if (!skipDirectLighting && !farLod) {
+        if (!skipDirectLighting && (!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u)) {
             L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, v, diffAlb, F0, rough,
                     false, seed, medium.current.water, medium.current.extinction);
         }

@@ -552,25 +552,30 @@ final class CausticaConfigTest {
     }
 
     @Test
-    void restirGiSettingsHaveExpectedDefaultsAndRegistration() {
+    void restirGiAndLodDynamicLightSettingsHaveExpectedDefaultsAndRegistration() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting giEnabled = CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED;
         CausticaConfig.IntSetting giQuality = CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY;
         CausticaConfig.BooleanSetting giFullRes = CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES;
+        CausticaConfig.BooleanSetting lodDynamicLights = CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS;
 
         assertEquals(true, giEnabled.defaultValue());
         assertEquals(1, giQuality.defaultValue());
         assertEquals(false, giFullRes.defaultValue());
+        assertEquals(true, lodDynamicLights.defaultValue());
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.restir.gi.enabled")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.restir.gi.quality")));
         assertTrue(CausticaConfig.settings().stream()
                 .anyMatch(setting -> setting.tomlPath().equals("lights.restir.gi.full-res")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("terrain.lod.dynamic-lights")));
 
         boolean previousEnabled = giEnabled.value();
         int previousQuality = giQuality.value();
         boolean previousFullRes = giFullRes.value();
+        boolean previousLodDynamic = lodDynamicLights.value();
         try {
             giEnabled.set(false);
             assertEquals(false, giEnabled.value());
@@ -582,10 +587,15 @@ final class CausticaConfigTest {
             assertEquals(1, giQuality.value());
             giFullRes.set(true);
             assertEquals(true, giFullRes.value());
+            lodDynamicLights.set(false);
+            assertEquals(false, lodDynamicLights.value());
+            lodDynamicLights.set(true);
+            assertEquals(true, lodDynamicLights.value());
         } finally {
             giEnabled.set(previousEnabled);
             giQuality.set(previousQuality);
             giFullRes.set(previousFullRes);
+            lodDynamicLights.set(previousLodDynamic);
         }
     }
 }

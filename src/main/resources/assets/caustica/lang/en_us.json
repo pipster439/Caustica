@@ -156,6 +156,8 @@
 	"caustica.options.terrainLod.quality.tooltip": "Controls the far-terrain sampling stride bands: Low is coarser, Medium uses the default bands, and High keeps finer samples farther out.",
 	"caustica.options.terrainLod.octree": "Voxel Octree LOD",
 	"caustica.options.terrainLod.octree.tooltip": "Build distant terrain from multi-level 3D voxel octrees with averaged materials so trees, cliffs, and overhangs keep their silhouettes. Disable to use the 2D column LOD mesher.",
+	"caustica.options.terrainLod.dynamicLights": "LOD Dynamic Point Lights",
+	"caustica.options.terrainLod.dynamicLights.tooltip": "Light distant LOD terrain with the dynamic point-light buffer so far towns and buildings respond to nearby held, dropped, and emissive-entity lights at night.",
 	"caustica.options.terrainLod.diskCache": "LOD Disk Cache",
 	"caustica.options.terrainLod.diskCache.tooltip": "Persist coarsened terrain summaries so previously explored areas can remain visible after their full-detail chunks unload.",
 	"caustica.options.terrainLod.diskCacheMaxMiB": "LOD Disk Cache Limit",

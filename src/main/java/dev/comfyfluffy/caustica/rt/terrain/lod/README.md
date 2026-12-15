@@ -40,6 +40,8 @@ This package builds and manages distant far-terrain level-of-detail tiles. Each 
 
 ## Side Effects
 
+- `terrain.lod.dynamic-lights` (`LOD_DYNAMIC_LIGHTS`, default true) sets `WORLD_FLAG_LOD_DYNAMIC_LIGHTS` (bit 28) in `WorldPush.flags`; `indirect.rgen.slang` and `restir_gi.slang` then evaluate dynamic point-light NEE on far-LOD opaque/water hits using the global dynamic-light buffer.
+
 - `LodDiskCache` creates a daemon single-thread `ThreadPoolExecutor` (`caustica-lod-disk-*`), reads/writes/deletes `.lod` cache files under `gameDir/caustica/lod/`, prunes excess files, and shuts down the executor on close.
 - `LodDiskCodec.writeBytes` creates parent directories, writes synced temp files, atomically replaces target files, and deletes temp files.
 - `LodSectionTable` allocates host-visible storage `RtBuffer` generations via `RtContext.createBuffer`, writes mapped memory, flushes dirty ranges, and destroys retired buffers and `LodTileGeom` (`RtAccel` BLAS + prims buffer) in `destroyAfterIdle`/`LodTileGeom.destroy`.

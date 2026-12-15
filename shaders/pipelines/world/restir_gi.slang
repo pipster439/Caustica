@@ -347,7 +347,7 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
                 medium.water, medium.extinction);
     }
 
-    if (!farLod) {
+    if (!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u) {
         L += shadeDynamicLightsNeeUnderwater(hitPos, n, v, diffAlb, F0, rough, false, seed,
                 medium.water, medium.extinction);
     }

@@ -98,6 +98,7 @@ public final class CausticaConfig {
             Rt.Terrain.LOD_DISK_CACHE, Rt.Terrain.LOD_DISK_CACHE_MAX_MIB,
             Rt.Terrain.LOD_QUALITY, Rt.Terrain.LOD_EMISSIVE, Rt.Terrain.LOD_SIDE_MATERIALS,
             Rt.Terrain.LOD_SLOPE_NORMALS, Rt.Terrain.LOD_OCTREE_ENABLED,
+            Rt.Terrain.LOD_DYNAMIC_LIGHTS,
             Rt.Lights.RIS_CANDIDATES, Rt.Lights.DYNAMIC_LIGHTS, Rt.Lights.HELD_ITEM_LIGHTING,
             Rt.Lights.DYNAMIC_LIGHT_BRIGHTNESS,
             Rt.Lights.DYNAMIC_LIGHT_QUALITY,
@@ -881,6 +882,9 @@ public final class CausticaConfig {
             /** Build far-terrain tiles from the 3D voxel octree hierarchy; false uses the 2D column mesher. */
             public static final BooleanSetting LOD_OCTREE_ENABLED =
                     bool("caustica.rt.terrainLodOctree", "terrain.lod.octree.enabled", true);
+            /** Light far-LOD tiles with the global dynamic point-light buffer. */
+            public static final BooleanSetting LOD_DYNAMIC_LIGHTS =
+                    bool("caustica.rt.terrainLodDynamicLights", "terrain.lod.dynamic-lights", true);
             public static final IntSetting LOD_BUILD_BUDGET_PER_PASS =
                     clampedInt("caustica.rt.terrainLodBuildBudget", "terrain.lod.build-budget-per-pass", 4, 0, 64);
             public static final IntSetting LOD_MAX_INFLIGHT =

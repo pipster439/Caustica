@@ -1527,6 +1527,9 @@ public final class RtComposite {
             if (terrain.lodTableAddress() != 0L) {
                 flags |= 1 << 14;
             }
+            if (CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.value()) {
+                flags |= 1 << 28;
+            }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint
             // comes from the primitive; this is the fallback for a camera already inside the medium.

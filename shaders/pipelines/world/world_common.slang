@@ -76,7 +76,8 @@ public struct WorldPush {
     // bit18 per-hit sky-visibility probe for secondary wetness, bit19 per-sprite tail mip atlas,
     // bit20 dielectric emission, bit21 dielectric GGX, bit22 water material page,
     // bit23 cutout ray-cone LOD, bit24 AO separated from specular/emission, bit25 half-res camera fog/god-rays,
-    // bit26 cloud transmittance map active, bit27 fast-high cloud lighting path.
+    // bit26 cloud transmittance map active, bit27 fast-high cloud lighting path,
+    // bit28 far-LOD dynamic point-light NEE.
     public uint     flags;
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
@@ -203,6 +204,7 @@ public static const uint WORLD_FLAG_AO_SEPARATION = 1u << 24u;
 public static const uint WORLD_FLAG_FOG_HALF_RES = 1u << 25u;
 public static const uint WORLD_FLAG_CLOUD_MAP = 1u << 26u;
 public static const uint WORLD_FLAG_CLOUD_FAST_HIGH = 1u << 27u;
+public static const uint WORLD_FLAG_LOD_DYNAMIC_LIGHTS = 1u << 28u;
 public static const uint WORLD_FLAG_SNOW = 1u << 10u;
 
 // Underwater light shafts, wave refraction blur, and depth-tinted water fill are enabled by the

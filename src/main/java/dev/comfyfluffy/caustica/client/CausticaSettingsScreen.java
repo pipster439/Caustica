@@ -183,6 +183,8 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
                 CausticaConfig.Rt.Terrain.LOD_QUALITY));
         list.addBig(boolOption("caustica.options.terrainLod.octree",
                 CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED));
+        list.addBig(boolOption("caustica.options.terrainLod.dynamicLights",
+                CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS));
         list.addBig(boolOption("caustica.options.terrainLod.diskCache",
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE));
 

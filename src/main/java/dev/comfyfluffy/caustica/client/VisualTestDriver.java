@@ -132,6 +132,7 @@ public final class VisualTestDriver {
             case "restir-fixes" -> buildRestirFixes(client);
             case "restir-gi" -> buildRestirGi(client);
             case "caustics-water" -> buildCausticsWater(client);
+            case "lod-night-dynamic" -> buildLodNightDynamic(client);
             case "dynamic-light-quality" -> buildDynamicLightQuality(client);
             case "snow" -> buildSnow(client);
             case "cloud-motion" -> buildCloudMotion(client);
@@ -2245,6 +2246,67 @@ public final class VisualTestDriver {
         });
     }
 
+    private static void buildLodNightDynamic(Minecraft client) {
+        command(client, "gamemode spectator");
+        command(client, "gamerule advance_time false");
+        command(client, "time set 18000");
+        command(client, "weather clear");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "kill @e[type=minecraft:blaze]");
+        command(client, "kill @e[type=minecraft:magma_cube]");
+        command(client, "forceload add 32 -32 80 32");
+        // Distant non-emissive town beyond the full-detail radius, with emissive-entity dynamic lights
+        // (blazes) hovering over the streets so LOD dynamic-light NEE is the only night illumination.
+        command(client, "fill 44 100 -12 68 100 12 minecraft:smooth_quartz");
+        command(client, "fill 48 101 -8 54 107 -2 minecraft:stone");
+        command(client, "fill 56 101 -8 62 110 2 minecraft:stone");
+        command(client, "fill 64 101 -6 68 106 6 minecraft:stone");
+        command(client, "fill 49 108 -7 53 108 -3 minecraft:stone_slab");
+        command(client, "fill 57 111 -7 61 111 -3 minecraft:stone_slab");
+        command(client, "fill 65 107 -5 67 107 5 minecraft:stone_slab");
+        command(client, "summon minecraft:blaze 50 108 2");
+        command(client, "summon minecraft:blaze 58 111 -4");
+        command(client, "summon minecraft:blaze 64 108 2");
+        command(client, "tp @s 0.5 132.0 0.5 -90 12");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Terrain.LOD_ENABLED.set(true);
+            CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.set(1);
+            CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.set(32);
+            CausticaConfig.Rt.Terrain.LOD_QUALITY.set(1);
+            CausticaConfig.Rt.Terrain.LOD_OCTREE_ENABLED.set(true);
+            CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(false);
+            CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.set(false);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 420, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "lod-dynamic-off");
+        step(client, 1, () -> CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.set(true));
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "lod-dynamic-on");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.set(0);
+            CausticaConfig.Rt.Terrain.LOD_EMISSIVE.set(true);
+            CausticaConfig.Rt.Weather.FOG_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(true);
+        });
+    }
+
     private static void buildLightningAb(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "gamemode spectator");
@@ -2957,7 +3019,7 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Sky.SUN_QUALITY.get(),
                 CausticaConfig.Rt.Sky.SUN_CORONA.get());
         CausticaMod.LOGGER.info(
-                "visual test {}: lodEmissive={} lodSideMaterials={} lodSlopeNormals={} lodOctree={} lodQuality={} lodDiskCache={} lodCacheMaxMiB={} lodFullDetailChunks={} lodMaxDistanceChunks={}",
+                "visual test {}: lodEmissive={} lodSideMaterials={} lodSlopeNormals={} lodOctree={} lodQuality={} lodDiskCache={} lodCacheMaxMiB={} lodFullDetailChunks={} lodMaxDistanceChunks={} lodDynamicLights={}",
                 label,
                 CausticaConfig.Rt.Terrain.LOD_EMISSIVE.get(),
                 CausticaConfig.Rt.Terrain.LOD_SIDE_MATERIALS.get(),
@@ -2967,7 +3029,8 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE.get(),
                 CausticaConfig.Rt.Terrain.LOD_DISK_CACHE_MAX_MIB.get(),
                 CausticaConfig.Rt.Terrain.LOD_FULL_DETAIL_CHUNKS.get(),
-                CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.get());
+                CausticaConfig.Rt.Terrain.LOD_MAX_DISTANCE_CHUNKS.get(),
+                CausticaConfig.Rt.Terrain.LOD_DYNAMIC_LIGHTS.get());
         CausticaMod.LOGGER.info(
                 "visual test {}: risCandidates={} restirEnabled={} restirQuality={} restirTilePool={} dynamicLightQuality={} restirGiEnabled={} restirGiQuality={} restirGiFullRes={}",
                 label,
