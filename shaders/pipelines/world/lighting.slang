@@ -9,8 +9,6 @@ import bindings;
 import math;
 import rng;
 import light_sampling;
-import math;
-import rng;
 import trace;
 import water;
 import dynamic_lights;

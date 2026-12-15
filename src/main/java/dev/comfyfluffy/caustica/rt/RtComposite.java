@@ -1254,7 +1254,7 @@ public final class RtComposite {
             double dz = camZ - mvPrevCamZ;
             if (dx * dx + dy * dy + dz * dz > 16.0 * 16.0) {
                 reservoirs.resetHistory();
-        giReservoirs.resetHistory();
+                giReservoirs.resetHistory();
             }
             mvPushMatrix.set(mvPrevProjView);
             mvCamDeltaX = (float) dx;
