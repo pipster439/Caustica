@@ -39,6 +39,7 @@ public final class VisualTestDriver {
     private static int waitTicks;
     private static int screenshotSerial;
     private static int pendingScreenshots;
+    private static float restirSpinYawPerTick;
 
     private VisualTestDriver() {
     }
@@ -62,7 +63,12 @@ public final class VisualTestDriver {
         if (client.level == null || client.player == null || client.getConnection() == null) {
             initialized = false;
             waitTicks = 0;
+            restirSpinYawPerTick = 0.0f;
             return;
+        }
+        if (restirSpinYawPerTick != 0.0f) {
+            setPlayerRotation(client, client.player.getYRot() + restirSpinYawPerTick,
+                    client.player.getXRot());
         }
         if (!initialized) {
             initialized = true;
@@ -120,6 +126,7 @@ public final class VisualTestDriver {
             case "rain" -> buildRain(client);
             case "rain-ab" -> buildRainAb(client);
             case "restir-pool" -> buildRestirPool(client);
+            case "restir-fixes" -> buildRestirFixes(client);
             case "dynamic-light-quality" -> buildDynamicLightQuality(client);
             case "snow" -> buildSnow(client);
             case "cloud-motion" -> buildCloudMotion(client);
@@ -1176,6 +1183,114 @@ public final class VisualTestDriver {
         step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2));
     }
 
+    private static void buildRestirFixes(Minecraft client) {
+        command(client, "gamemode spectator");
+        command(client, "gamerule advance_time false");
+        command(client, "gamerule doFireTick false");
+        command(client, "time set midnight");
+        command(client, "weather clear");
+        command(client, "kill @e[type=minecraft:item]");
+        command(client, "kill @e[type=minecraft:blaze]");
+        command(client, "kill @e[type=minecraft:magma_cube]");
+        command(client, "forceload add -24 -24 24 24");
+        // Dark emitter room with a central pillar: rapid camera rotation exposes new wall regions
+        // with no temporal history, exercising the disocclusion candidate boost.
+        command(client, "fill -16 119 -12 -2 127 4 stone");
+        command(client, "fill -15 120 -11 -3 126 3 air");
+        command(client, "fill -15 120 -11 -3 120 3 smooth_quartz");
+        command(client, "fill -9 120 -6 -9 125 -6 stone");
+        command(client, "setblock -14 126 -10 minecraft:glowstone");
+        command(client, "setblock -4 126 2 minecraft:glowstone");
+        command(client, "setblock -14 125 2 minecraft:shroomlight");
+        command(client, "setblock -4 125 -10 minecraft:shroomlight");
+        command(client, "setblock -12 121 0 minecraft:torch");
+        command(client, "setblock -5 121 -10 minecraft:torch");
+        command(client, "setblock -13 121 2 minecraft:torch");
+        // Narrow corridor with multiple emitters, a doorway wall, and moving dynamic lights so
+        // spatial reuse crosses depth/normal discontinuities and occluded emitters.
+        command(client, "fill 2 119 -8 24 125 -4 stone");
+        command(client, "fill 3 120 -7 23 124 -5 air");
+        command(client, "fill 3 120 -7 23 120 -5 smooth_quartz");
+        command(client, "fill 12 120 -7 12 124 -5 stone");
+        command(client, "fill 12 121 -6 12 122 -6 air");
+        command(client, "setblock 5 124 -7 minecraft:glowstone");
+        command(client, "setblock 10 124 -5 minecraft:glowstone");
+        command(client, "setblock 15 124 -7 minecraft:shroomlight");
+        command(client, "setblock 20 124 -5 minecraft:glowstone");
+        command(client, "setblock 7 121 -6 minecraft:torch");
+        command(client, "setblock 18 121 -6 minecraft:torch");
+        command(client, "summon minecraft:blaze 9 121 -6");
+        command(client, "summon minecraft:blaze 16 121 -6");
+        command(client, "summon minecraft:magma_cube 20 121 -6");
+        command(client, "tp @s -8.5 121.0 1.5 180 8");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        step(client, 30, () -> {
+            CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(8);
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_QUALITY.set(1);
+            CausticaConfig.Rt.Lights.RESTIR_TILE_POOL.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD.set(0.9f);
+            CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.set(0.008f);
+            CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 160, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+
+        // Continuous rotation keeps freshly exposed pixels disoccluded through the capture window.
+        step(client, 0, () -> restirSpinYawPerTick = 3.0f);
+        captureWithDebug(client, "room-disocclusion-boost-on");
+        step(client, 0, () -> {
+            restirSpinYawPerTick = 0.0f;
+            setPlayerRotation(client, 180.0f, 8.0f);
+        });
+        step(client, 60, () -> {
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.set(false));
+        step(client, 0, () -> restirSpinYawPerTick = 3.0f);
+        captureWithDebug(client, "room-disocclusion-boost-off");
+        step(client, 0, () -> {
+            restirSpinYawPerTick = 0.0f;
+            setPlayerRotation(client, 180.0f, 8.0f);
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.set(true));
+
+        command(client, "tp @s 4.5 121.0 -6.0 -90 0");
+        step(client, 120, () -> {
+        });
+        captureWithDebug(client, "corridor-default");
+        step(client, 1, () -> CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.set(false));
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "corridor-visibility-reuse-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD.set(0.85f);
+            CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.set(0.015f);
+        });
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "corridor-spatial-loose");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD.set(0.9f);
+            CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.set(0.008f);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(1);
+        });
+        step(client, 60, () -> {
+        });
+        captureWithDebug(client, "corridor-dynamic-quality-weighted");
+        step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2));
+    }
+
     private static void buildLightningAb(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "gamemode spectator");
@@ -1617,6 +1732,14 @@ public final class VisualTestDriver {
                 state.animationSeconds(), state.rainTime());
     }
 
+    private static void setPlayerRotation(Minecraft client, float yaw, float pitch) {
+        client.player.setYRot(yaw);
+        client.player.setXRot(pitch);
+        client.player.setYHeadRot(yaw);
+        client.player.yRotO = yaw;
+        client.player.xRotO = pitch;
+    }
+
     private static void freezeExposure(Minecraft client) {
         if ("accept".equals(SCENARIO)) {
             return;
@@ -1791,6 +1914,13 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Weather.CLOUD_SMOOTH_TRANSITIONS.get(),
                 CausticaConfig.Rt.Weather.CLOUD_TRANSITION_SECONDS.get(),
                 CausticaConfig.Rt.Weather.CLOUD_BLENDED_STYLE.get());
+        CausticaMod.LOGGER.info(
+                "visual test {}: restirDisocclusionBoost={} restirSpatialNormalThreshold={} restirSpatialDepthThreshold={} restirVisibilityReuse={}",
+                label,
+                CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST.get(),
+                CausticaConfig.Rt.Lights.RESTIR_SPATIAL_NORMAL_THRESHOLD.get(),
+                CausticaConfig.Rt.Lights.RESTIR_SPATIAL_DEPTH_THRESHOLD.get(),
+                CausticaConfig.Rt.Lights.RESTIR_VISIBILITY_REUSE.get());
     }
 
     private static void finish(Minecraft client) {
