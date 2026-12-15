@@ -1344,7 +1344,7 @@ public final class VisualTestDriver {
         });
 
         // Outdoor rain: vanilla particles, RT rain streaks, and surface ripples.
-        command(client, "forceload add 496 -512 528 -480");
+        command(client, "forceload add 496 -504 536 -464");
         command(client, "fill 500 118 -500 532 118 -468 grass_block");
         command(client, "fill 504 118 -496 528 118 -472 stone");
         command(client, "fill 508 119 -476 524 121 -476 stone");
