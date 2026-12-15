@@ -205,11 +205,26 @@ final class RtSectionTable {
         final int sz;
         /** Packed section-local RIS light records (possibly empty); flattened at publish. */
         final float[] lights;
+        /** Retained geometry buffers for update-capable waving-foliage sections; null otherwise. */
+        final RtBuffer positions;
+        final RtBuffer indices;
+        final RtBuffer updateScratch;
+        final RtAccel.PreparedBlas refitTemplate;
+        final float[] cpuPositions;
+        final int[] foliageMeta;
+        final int[] foliageVertices;
+        final boolean foliageUpdatable;
+        final int foliageAuditGeneration;
+        boolean foliageDisplaced;
         int slot = -1;
         int instanceIndex = -1;
 
         SectionGeom(long key, RtBuffer uvs, RtBuffer material,
-                    RtAccel blas, int[] triBase, int sx, int sy, int sz, float[] lights) {
+                    RtAccel blas, int[] triBase, int sx, int sy, int sz, float[] lights,
+                    RtBuffer positions, RtBuffer indices, RtBuffer updateScratch,
+                    RtAccel.PreparedBlas refitTemplate, float[] cpuPositions,
+                    int[] foliageMeta, int[] foliageVertices,
+                    boolean foliageUpdatable, int foliageAuditGeneration) {
             this.key = key;
             this.uvs = uvs;
             this.material = material;
@@ -219,12 +234,30 @@ final class RtSectionTable {
             this.sy = sy;
             this.sz = sz;
             this.lights = lights;
+            this.positions = positions;
+            this.indices = indices;
+            this.updateScratch = updateScratch;
+            this.refitTemplate = refitTemplate;
+            this.cpuPositions = cpuPositions;
+            this.foliageMeta = foliageMeta;
+            this.foliageVertices = foliageVertices;
+            this.foliageUpdatable = foliageUpdatable;
+            this.foliageAuditGeneration = foliageAuditGeneration;
         }
 
         void destroy() {
             blas.destroy();
             material.destroy();
             uvs.destroy();
+            if (updateScratch != null) {
+                updateScratch.destroy();
+            }
+            if (indices != null) {
+                indices.destroy();
+            }
+            if (positions != null) {
+                positions.destroy();
+            }
         }
     }
 }

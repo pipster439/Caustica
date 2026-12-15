@@ -1715,6 +1715,10 @@ public final class RtComposite {
             pushBuf.flush(0L, WORLD_PUSH_SIZE);
             // Upload any entity textures registered this frame into the bindless set before the trace.
             RtEntityTextures.INSTANCE.uploadPending(active, atlasSampler(ctx));
+            try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("terrain.foliageRefit")) {
+                terrain.recordWavingFoliage(ctx, cmd, camX, camY, camZ, weather,
+                        graphicsUse, graphicsUseWaiter);
+            }
             // Build the entity BLAS, the TLAS that references it and the terrain BLAS, then the trace.
             // Barriers separate each stage; the graphics-use timeline guards resource reuse.
             if (!fe.blas().isEmpty()) {

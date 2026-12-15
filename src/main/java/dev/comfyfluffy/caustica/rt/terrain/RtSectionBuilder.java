@@ -28,9 +28,14 @@ final class RtSectionBuilder {
     static PreparedSection prepare(RtContext ctx, PackedSection packed,
                                    RtAccel.OpacityMicromapInput ommInput,
                                    boolean compactBlas,
+                                   boolean foliageCandidate,
+                                   int foliageAuditGeneration,
                                    long key, int sox, int soy, int soz) {
         RtMaterialAbi.requireTriangleParity(packed.material().length, packed.indices().length);
         int vertCount = packed.positions().length / 3;
+        boolean allowUpdate = foliageCandidate && packed.hasFoliage();
+        boolean effectiveCompact = compactBlas && !allowUpdate;
+        RtAccel.OpacityMicromapInput effectiveOmm = allowUpdate ? null : ommInput;
         int asInput = org.lwjgl.vulkan.KHRAccelerationStructure
                 .VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
         int storage = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -42,6 +47,7 @@ final class RtSectionBuilder {
         RtBuffer uvs = null;
         RtBuffer material = null;
         RtBuffer upload = null;
+        RtBuffer updateScratch = null;
         RtAccel.PreparedBlas blas = null;
         try {
             long positionsBytes = (long) packed.positions().length * Float.BYTES;
@@ -70,14 +76,24 @@ final class RtSectionBuilder {
             upload.flush();
 
             blas = RtAccel.prepareTerrainBlas(ctx, positions, vertCount, indices,
-                    packed.bucketTris(), ommInput, compactBlas, label + " BLAS");
+                    packed.bucketTris(), effectiveOmm, effectiveCompact, allowUpdate, label + " BLAS");
+            if (allowUpdate) {
+                updateScratch = RtAccel.allocateUpdateScratch(ctx, blas, label + " update scratch");
+            }
+            float[] cpuPositions = allowUpdate ? packed.positions() : null;
+            int[] foliageMeta = allowUpdate ? packed.foliage() : null;
+            int[] foliageVertices = allowUpdate ? foliageVertices(foliageMeta) : null;
             return new PreparedSection(key, positions, indices, uvs, material, upload, blas,
-                    packed.triBase(), sox, soy, soz, packed.lights());
+                    packed.triBase(), sox, soy, soz, packed.lights(),
+                    updateScratch, cpuPositions, foliageMeta, foliageVertices,
+                    allowUpdate, foliageAuditGeneration);
         } catch (Throwable t) {
             if (blas != null) {
                 destroy(new PreparedSection(key, positions, indices, uvs, material, upload, blas,
-                        packed.triBase(), sox, soy, soz, packed.lights()));
+                        packed.triBase(), sox, soy, soz, packed.lights(),
+                        updateScratch, null, null, null, false, foliageAuditGeneration));
             } else {
+                if (updateScratch != null) updateScratch.destroy();
                 if (upload != null) upload.destroy();
                 if (material != null) material.destroy();
                 if (uvs != null) uvs.destroy();
@@ -86,6 +102,26 @@ final class RtSectionBuilder {
             }
             throw t;
         }
+    }
+
+    private static int[] foliageVertices(int[] foliageMeta) {
+        int count = 0;
+        for (int meta : foliageMeta) {
+            if (WavingFoliage.metaKind(meta) != WavingFoliage.KIND_NONE) {
+                count++;
+            }
+        }
+        if (count == 0) {
+            return null;
+        }
+        int[] indices = new int[count];
+        int out = 0;
+        for (int i = 0; i < foliageMeta.length; i++) {
+            if (WavingFoliage.metaKind(foliageMeta[i]) != WavingFoliage.KIND_NONE) {
+                indices[out++] = i;
+            }
+        }
+        return indices;
     }
 
     /** Copy the packed staging allocation into device-local section buffers before the BLAS build. */
@@ -126,6 +162,9 @@ final class RtSectionBuilder {
         prepared.upload.destroy();
         prepared.material.destroy();
         prepared.uvs.destroy();
+        if (prepared.updateScratch != null) {
+            prepared.updateScratch.destroy();
+        }
         prepared.indices.destroy();
         prepared.positions.destroy();
     }
@@ -134,19 +173,25 @@ final class RtSectionBuilder {
      *  section-local RIS light records (CPU-side, flattened into the global buffer at publish). */
     record PreparedSection(long key, RtBuffer positions, RtBuffer indices, RtBuffer uvs,
                            RtBuffer material, RtBuffer upload, RtAccel.PreparedBlas blas, int[] triBase,
-                           int sx, int sy, int sz, float[] lights) {
+                           int sx, int sy, int sz, float[] lights,
+                           RtBuffer updateScratch, float[] cpuPositions, int[] foliageMeta,
+                           int[] foliageVertices, boolean foliageUpdatable, int foliageAuditGeneration) {
         void releaseUpload() {
             upload.destroy();
         }
 
         void releaseBuildInputs() {
+            if (foliageUpdatable) {
+                return;
+            }
             indices.destroy();
             positions.destroy();
         }
 
         PreparedSection withBlas(RtAccel.PreparedBlas replacement) {
             return new PreparedSection(key, positions, indices, uvs, material, upload, replacement,
-                    triBase, sx, sy, sz, lights);
+                    triBase, sx, sy, sz, lights, updateScratch, cpuPositions, foliageMeta,
+                    foliageVertices, foliageUpdatable, foliageAuditGeneration);
         }
     }
 }

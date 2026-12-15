@@ -154,6 +154,14 @@ public final class RtFeatureDebugEntry implements DebugScreenEntry {
             case 5 -> "DLAA";
             default -> "Unknown(" + quality + ")";
         };
+        displayer.addLine("Caustica World: foliage="
+                + (CausticaConfig.Rt.World.WavingFoliage.ENABLED.get() ? "on" : "off")
+                + " q=" + CausticaConfig.Rt.World.WavingFoliage.QUALITY.get()
+                + " r=" + CausticaConfig.Rt.World.WavingFoliage.RADIUS.get()
+                + " s=" + CausticaConfig.Rt.World.WavingFoliage.STRENGTH.get()
+                + " wind=" + CausticaConfig.Rt.Weather.WIND_SPEED.get()
+                + " storm=" + CausticaConfig.Rt.Weather.MANUAL_THUNDER.get()
+                + " " + (terrain == null ? "not-ready" : terrain.foliageDebugSummary()));
     }
 
     @Override

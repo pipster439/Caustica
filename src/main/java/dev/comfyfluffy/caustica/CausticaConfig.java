@@ -112,6 +112,8 @@ public final class CausticaConfig {
             Rt.Materials.PARALLAX_QUALITY, Rt.Materials.PARALLAX_DEPTH,
             Rt.Materials.DIELECTRIC_EMISSION,
             Rt.Materials.DIELECTRIC_GGX, Rt.Materials.WATER_PBR,
+            Rt.World.WavingFoliage.ENABLED, Rt.World.WavingFoliage.RADIUS,
+            Rt.World.WavingFoliage.STRENGTH, Rt.World.WavingFoliage.QUALITY,
             Rt.Overlay.BLOCK_OUTLINE_ENABLED, Rt.Diagnostics.HEAVY_CRASH_DIAGNOSTICS,
             Ngx.PATH,
         };
@@ -1170,6 +1172,37 @@ public final class CausticaConfig {
                     return "manual";
                 }
                 return "vanilla";
+            }
+        }
+
+        /** Ambient world detail controls. */
+        public static final class World {
+            /**
+             * Wind-driven vertex displacement for nearby leaves, grass, flowers, vines, and crops.
+             * Only sections within the configured radius around the player are refit; displacement
+             * fades smoothly to rest at the radius edge.
+             */
+            public static final class WavingFoliage {
+                public static final BooleanSetting ENABLED =
+                        bool("caustica.rt.world.wavingFoliage.enabled", "world.waving-foliage.enabled", true);
+                /** Radius in blocks around the camera where foliage waves; displacement fades to rest at the edge. */
+                public static final IntSetting RADIUS =
+                        clampedInt("caustica.rt.world.wavingFoliage.radius", "world.waving-foliage.radius",
+                                28, 8, 64);
+                /** Displacement amplitude multiplier. */
+                public static final FloatSetting STRENGTH =
+                        clampedFloat("caustica.rt.world.wavingFoliage.strength", "world.waving-foliage.strength",
+                                1.0f, 0.0f, 3.0f);
+                /** 0 = Low (one wave layer), 1 = Medium (two layers), 2 = High (three layers + fine flutter). */
+                public static final IntSetting QUALITY =
+                        intChoice("caustica.rt.world.wavingFoliage.quality", "world.waving-foliage.quality",
+                                1, List.of(0, 1, 2));
+
+                private WavingFoliage() {
+                }
+            }
+
+            private World() {
             }
         }
 

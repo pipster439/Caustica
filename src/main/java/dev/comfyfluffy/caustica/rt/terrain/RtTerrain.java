@@ -13,9 +13,24 @@ import dev.comfyfluffy.caustica.rt.RtDeviceBringup;
 import dev.comfyfluffy.caustica.rt.RtFrameStats;
 import dev.comfyfluffy.caustica.rt.RtGpuExecutor;
 import dev.comfyfluffy.caustica.rt.RtGpuExecutor.GraphicsUse;
+import dev.comfyfluffy.caustica.rt.RtGpuExecutor.GraphicsUseWaiter;
+import dev.comfyfluffy.caustica.rt.RtGpuExecutor.TrackedGraphicsUse;
 import dev.comfyfluffy.caustica.rt.accel.RtAccel;
 import dev.comfyfluffy.caustica.rt.accel.RtBuffer;
 import dev.comfyfluffy.caustica.rt.material.RtMaterialRegistry;
+import dev.comfyfluffy.caustica.rt.weather.WeatherState;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VkBufferCopy;
+import org.lwjgl.vulkan.VkCommandBuffer;
+import static org.lwjgl.vulkan.KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+import static org.lwjgl.vulkan.KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+import static org.lwjgl.vulkan.KHRSynchronization2.VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+import static org.lwjgl.vulkan.KHRSynchronization2.VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_READ_BIT;
+import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT;
+import static org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
@@ -119,6 +134,9 @@ public final class RtTerrain {
     // If no render frame has driven a streaming pass for this long, the 20 TPS tick takes over (loading
     // screens / hidden window — states where render-driven streaming has stopped).
     private static final long STREAM_FALLBACK_AFTER_NANOS = 200_000_000L;
+    private static final int FOLIAGE_STAGING_RING = 4;
+    private static final long FOLIAGE_STAGING_MIN_BYTES = 1L << 20;
+    private static final int FOLIAGE_AUDIT_ENQUEUE_BUDGET = 32;
     // Light edits and streaming completions can arrive every frame. Collapse them behind the currently
     // building generation and cap full hierarchy snapshots/uploads without adding noticeable edit latency.
     private static final long LIGHT_HIERARCHY_UPDATE_INTERVAL_NANOS = 50_000_000L;
@@ -172,6 +190,16 @@ public final class RtTerrain {
     private long dirtyGroupSeq;
     private final RtSectionTable table = new RtSectionTable();
     private final LodTerrain lodTerrain = new LodTerrain();
+    private final FoliageStagingSlot[] foliageStagingSlots = new FoliageStagingSlot[FOLIAGE_STAGING_RING];
+    private final ArrayList<SectionGeom> foliageCandidates = new ArrayList<>();
+    private final ArrayList<FoliageRefit> foliageRefits = new ArrayList<>();
+    private final ArrayList<RtAccel.PreparedBlas> foliageUpdateOps = new ArrayList<>();
+    private final LongOpenHashSet displacedFoliage = new LongOpenHashSet();
+    private final LongOpenHashSet foliageCandidateKeys = new LongOpenHashSet();
+    private final float[] foliageDispScratch = new float[3];
+    private int foliageStagingCursor;
+    private int foliageRefitSectionsLastFrame;
+    private int foliageDisplacedVerticesLastFrame;
     private boolean ready;
     // Full-residency invalidation requested off the render thread. Wired to Fabric's
     // InvalidateRenderStateCallback = vanilla LevelExtractor.allChanged() (dimension change via setLevel,
@@ -259,6 +287,13 @@ public final class RtTerrain {
     /** Current far-terrain LOD counters for diagnostics/frame statistics. */
     public LodTerrain.Stats lodStats() {
         return lodTerrain.stats();
+    }
+
+    /** Last frame's waving-foliage refit summary for diagnostics/F3 overlays. */
+    public String foliageDebugSummary() {
+        return "sections=" + foliageRefitSectionsLastFrame
+                + " displacedVerts=" + foliageDisplacedVerticesLastFrame
+                + " displacedSections=" + displacedFoliage.size();
     }
 
     /** RIS-sampled global light buffer device address, or 0 while no lights are published. */
@@ -473,7 +508,45 @@ public final class RtTerrain {
             return;
         }
         lastFrameStreamNanos = System.nanoTime();
+        refreshFoliageAudit(mc.player.getBlockX(), mc.player.getBlockY(), mc.player.getBlockZ());
         stream(ctx);
+    }
+
+    /**
+     * Re-extract nearby resident sections once after the waving-foliage enable/radius configuration
+     * changes so they pick up retained vertex buffers and update-capable BLASes. Sections without
+     * foliage are marked audited under the current generation and not re-queued.
+     */
+    private void refreshFoliageAudit(int pbx, int pby, int pbz) {
+        if (!CausticaConfig.Rt.World.WavingFoliage.ENABLED.value()) {
+            return;
+        }
+        int generation = WavingFoliage.auditGeneration();
+        double radius = WavingFoliage.auditRadius();
+        int minSx = (int) Math.floor((pbx - radius) / 16.0);
+        int maxSx = (int) Math.floor((pbx + radius) / 16.0);
+        int minSy = (int) Math.floor((pby - radius) / 16.0);
+        int maxSy = (int) Math.floor((pby + radius) / 16.0);
+        int minSz = (int) Math.floor((pbz - radius) / 16.0);
+        int maxSz = (int) Math.floor((pbz + radius) / 16.0);
+        int budget = FOLIAGE_AUDIT_ENQUEUE_BUDGET;
+        for (int sx = minSx; sx <= maxSx && budget > 0; sx++) {
+            for (int sz = minSz; sz <= maxSz && budget > 0; sz++) {
+                for (int sy = minSy; sy <= maxSy && budget > 0; sy++) {
+                    long key = sectionKey(sx, sy, sz);
+                    SectionGeom g = resident.get(key);
+                    if (g == null || g.foliageUpdatable || g.foliageAuditGeneration == generation
+                            || inFlight.containsKey(key) || queuedReextract.contains(key)) {
+                        continue;
+                    }
+                    if (!WavingFoliage.sectionWithinAuditRange(g.sx, g.sy, g.sz, pbx, pby, pbz)) {
+                        continue;
+                    }
+                    handleDirtySection(key, NO_DIRTY_GROUP);
+                    budget--;
+                }
+            }
+        }
     }
 
     /**
@@ -489,6 +562,222 @@ public final class RtTerrain {
         // changed this frame.
         lodTerrain.setRebase(blockX, blockY, blockZ);
         lodTerrain.frame(ctx, level);
+    }
+
+    /**
+     * Update waving-foliage vertex positions and refit only the update-capable section BLASes
+     * whose foliage lies within the configured camera radius. Sections that leave the radius (or
+     * when the feature/wind is disabled) are restored to their rest positions and refit once.
+     * Recorded into the frame command buffer before the TLAS build so tracing sees the new BLAS.
+     */
+    public void recordWavingFoliage(RtContext ctx, VkCommandBuffer cmd,
+                                    double camX, double camY, double camZ,
+                                    WeatherState weather,
+                                    GraphicsUse graphicsUse, GraphicsUseWaiter waiter) {
+        boolean enabled = CausticaConfig.Rt.World.WavingFoliage.ENABLED.value();
+        float strength = CausticaConfig.Rt.World.WavingFoliage.STRENGTH.value();
+        float radius = CausticaConfig.Rt.World.WavingFoliage.RADIUS.value();
+        int quality = CausticaConfig.Rt.World.WavingFoliage.QUALITY.value();
+        float windX = weather.windX();
+        float windZ = weather.windZ();
+        float thunder = weather.thunder();
+        float time = weather.animationSeconds();
+        boolean active = enabled && strength > 0.0f && radius > 0.0f
+                && Float.isFinite(windX) && Float.isFinite(windZ)
+                && Math.hypot(windX, windZ) > 1.0e-4f;
+
+        foliageCandidates.clear();
+        foliageCandidateKeys.clear();
+        foliageRefitSectionsLastFrame = 0;
+        foliageDisplacedVerticesLastFrame = 0;
+        if (active) {
+            double radiusSq = (double) radius * radius;
+            int minSx = (int) Math.floor((camX - radius) / 16.0);
+            int maxSx = (int) Math.floor((camX + radius) / 16.0);
+            int minSy = (int) Math.floor((camY - radius) / 16.0);
+            int maxSy = (int) Math.floor((camY + radius) / 16.0);
+            int minSz = (int) Math.floor((camZ - radius) / 16.0);
+            int maxSz = (int) Math.floor((camZ + radius) / 16.0);
+            for (int sx = minSx; sx <= maxSx; sx++) {
+                for (int sy = minSy; sy <= maxSy; sy++) {
+                    for (int sz = minSz; sz <= maxSz; sz++) {
+                        long key = sectionKey(sx, sy, sz);
+                        SectionGeom g = resident.get(key);
+                        if (g == null || !g.foliageUpdatable || g.foliageVertices == null
+                                || g.cpuPositions == null || g.foliageMeta == null) {
+                            continue;
+                        }
+                        if (WavingFoliage.aabbDistanceSquared(g.sx, g.sy, g.sz, camX, camY, camZ) > radiusSq) {
+                            continue;
+                        }
+                        if (foliageCandidateKeys.add(key)) {
+                            foliageCandidates.add(g);
+                        }
+                    }
+                }
+            }
+        }
+        for (LongIterator it = displacedFoliage.iterator(); it.hasNext(); ) {
+            long key = it.nextLong();
+            SectionGeom g = resident.get(key);
+            if (g == null || !g.foliageUpdatable || g.cpuPositions == null) {
+                it.remove();
+                continue;
+            }
+            if (foliageCandidateKeys.add(key)) {
+                foliageCandidates.add(g);
+            }
+        }
+        if (foliageCandidates.isEmpty()) {
+            return;
+        }
+
+        long totalBytes = 0L;
+        for (SectionGeom g : foliageCandidates) {
+            totalBytes += (long) g.cpuPositions.length * Float.BYTES;
+        }
+        if (totalBytes <= 0L) {
+            return;
+        }
+        FoliageStagingSlot slot = acquireFoliageStaging(ctx, graphicsUse, waiter, totalBytes);
+        long mappedBase = slot.buffer.mapped;
+        long writeOffset = 0L;
+        foliageRefits.clear();
+        for (SectionGeom g : foliageCandidates) {
+            long bytes = (long) g.cpuPositions.length * Float.BYTES;
+            long dstAddr = mappedBase + writeOffset;
+            java.nio.FloatBuffer fb = MemoryUtil.memFloatBuffer(dstAddr, g.cpuPositions.length);
+            fb.put(g.cpuPositions);
+            boolean anyDisplaced = false;
+            if (active) {
+                int[] vertices = g.foliageVertices;
+                int[] meta = g.foliageMeta;
+                float[] base = g.cpuPositions;
+                for (int i = 0; i < vertices.length; i++) {
+                    int vi = vertices[i];
+                    int p = vi * 3;
+                    float lx = base[p];
+                    float ly = base[p + 1];
+                    float lz = base[p + 2];
+                    WavingFoliage.displacement(g.sx + lx, g.sy + ly, g.sz + lz,
+                            WavingFoliage.metaKind(meta[vi]), WavingFoliage.metaWeight(meta[vi]),
+                            time, windX, windZ, thunder, strength, quality,
+                            (float) camX, (float) camY, (float) camZ, radius, foliageDispScratch);
+                    float dx = foliageDispScratch[0];
+                    float dy = foliageDispScratch[1];
+                    float dz = foliageDispScratch[2];
+                    if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
+                        fb.put(p, lx + dx);
+                        fb.put(p + 1, ly + dy);
+                        fb.put(p + 2, lz + dz);
+                        anyDisplaced = true;
+                        foliageDisplacedVerticesLastFrame++;
+                    }
+                }
+            }
+            if (!anyDisplaced && !g.foliageDisplaced) {
+                continue;
+            }
+            if (anyDisplaced) {
+                displacedFoliage.add(g.key);
+            } else {
+                displacedFoliage.remove(g.key);
+            }
+            g.foliageDisplaced = anyDisplaced;
+            foliageRefits.add(new FoliageRefit(g, writeOffset, bytes));
+            writeOffset += bytes;
+        }
+        if (foliageRefits.isEmpty()) {
+            return;
+        }
+        foliageRefitSectionsLastFrame = foliageRefits.size();
+        slot.buffer.flush(0L, writeOffset);
+
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            // Order the previous frame's trace/TLAS reads of these BLASes and the previous refit's
+            // vertex-buffer reads before overwriting positions and updating the acceleration structures.
+            RtAccel.recordPipelineBarrier(cmd, stack,
+                    VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR
+                            | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                    VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT
+                            | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+            VkBufferCopy.Buffer region = VkBufferCopy.calloc(1, stack);
+            for (FoliageRefit refit : foliageRefits) {
+                region.get(0).srcOffset(refit.stagingOffset).dstOffset(0L).size(refit.bytes);
+                VK10.vkCmdCopyBuffer(cmd, slot.buffer.handle, refit.geom.positions.handle, region);
+            }
+            RtAccel.recordPipelineBarrier(cmd, stack,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT);
+            foliageUpdateOps.clear();
+            for (FoliageRefit refit : foliageRefits) {
+                SectionGeom g = refit.geom;
+                foliageUpdateOps.add(RtAccel.prepareTerrainRefit(g.refitTemplate, g.updateScratch,
+                        "terrain foliage refit " + (g.sx >> 4) + "," + (g.sy >> 4) + "," + (g.sz >> 4)));
+            }
+            RtAccel.recordBlasBuilds(ctx, cmd, foliageUpdateOps);
+            RtAccel.recordPipelineBarrier(cmd, stack,
+                    VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                    VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+                    VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                    VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+        } finally {
+            foliageRefits.clear();
+            foliageUpdateOps.clear();
+        }
+    }
+
+    private FoliageStagingSlot acquireFoliageStaging(RtContext ctx, GraphicsUse graphicsUse,
+                                                     GraphicsUseWaiter waiter, long requiredBytes) {
+        int index = foliageStagingCursor;
+        foliageStagingCursor = (foliageStagingCursor + 1) % FOLIAGE_STAGING_RING;
+        FoliageStagingSlot slot = foliageStagingSlots[index];
+        if (slot == null) {
+            slot = new FoliageStagingSlot();
+            foliageStagingSlots[index] = slot;
+        }
+        if (slot.buffer != null) {
+            waiter.await(slot.graphicsUse);
+        }
+        if (slot.buffer == null || slot.buffer.size < requiredBytes) {
+            if (slot.buffer != null) {
+                slot.buffer.destroy();
+            }
+            long capacity = Math.max(FOLIAGE_STAGING_MIN_BYTES, requiredBytes);
+            slot.buffer = ctx.createBuffer(capacity, VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true,
+                    "foliage staging " + index);
+        }
+        slot.graphicsUse.mark(graphicsUse);
+        return slot;
+    }
+
+    private static final class FoliageStagingSlot {
+        RtBuffer buffer;
+        final TrackedGraphicsUse graphicsUse = new TrackedGraphicsUse();
+    }
+
+    private static final class FoliageRefit {
+        final SectionGeom geom;
+        final long stagingOffset;
+        final long bytes;
+
+        FoliageRefit(SectionGeom geom, long stagingOffset, long bytes) {
+            this.geom = geom;
+            this.stagingOffset = stagingOffset;
+            this.bytes = bytes;
+        }
+    }
+
+    private void destroyFoliageStaging() {
+        for (FoliageStagingSlot slot : foliageStagingSlots) {
+            if (slot != null && slot.buffer != null) {
+                slot.buffer.destroy();
+                slot.buffer = null;
+            }
+        }
+        foliageStagingCursor = 0;
     }
 
     /**
@@ -1128,8 +1417,16 @@ public final class RtTerrain {
             dirtyGroup = NO_DIRTY_GROUP;
         }
         RtMaterialRegistry.Snapshot materialSnapshot = RtMaterialRegistry.INSTANCE.requireSnapshot();
+        int foliageAuditGeneration = 0;
+        Minecraft mc = Minecraft.getInstance();
+        if (CausticaConfig.Rt.World.WavingFoliage.ENABLED.value() && mc.player != null
+                && WavingFoliage.sectionWithinAuditRange(sx << 4, sy << 4, sz << 4,
+                        mc.player.getBlockX(), mc.player.getBlockY(), mc.player.getBlockZ())) {
+            foliageAuditGeneration = WavingFoliage.auditGeneration();
+        }
+        boolean foliageCandidate = foliageAuditGeneration != 0;
         SectionTask task = new SectionTask(key, token, sx << 4, sy << 4, sz << 4, dirtyGroup,
-                terrainEpoch, materialSnapshot.epoch());
+                terrainEpoch, materialSnapshot.epoch(), foliageCandidate, foliageAuditGeneration);
         beginActiveTask();
         try {
             RtWorkerPool.INSTANCE.submit(() -> {
@@ -1143,7 +1440,8 @@ public final class RtTerrain {
                     FluidRenderer fluidRenderer = new FluidRenderer(dispatch.fluidModelSet());
                     CpuSection cpu = buildCpuSection(region, dispatch.modelSet(), ws.blockEmitter, ws.blockRandom,
                             ws.capture,
-                            fluidRenderer, ws.fluidCapture, ws.mesh, ws.pos, materialSnapshot, sx, sy, sz);
+                            fluidRenderer, ws.fluidCapture, ws.mesh, ws.pos, materialSnapshot, sx, sy, sz,
+                            task.foliageCandidate);
                     if (!isTaskCurrent(task)) {
                         completeTask(task, null, null, null);
                         return;
@@ -1154,6 +1452,7 @@ public final class RtTerrain {
                     } else {
                         PreparedSection prepared = RtSectionBuilder.prepare(dispatch.ctx(), packed,
                                 cpu.opacityMicromap(), CausticaConfig.Rt.Terrain.BLAS_COMPACTION.value(),
+                                task.foliageCandidate, task.foliageAuditGeneration,
                                 task.key, task.sox, task.soy, task.soz);
                         if (!isTaskCurrent(task)) {
                             destroyPreparedSection(prepared);
@@ -1497,8 +1796,11 @@ public final class RtTerrain {
         final long dirtyGroup;
         final long terrainEpoch;
         final long materialEpoch;
+        final boolean foliageCandidate;
+        final int foliageAuditGeneration;
         SectionTask(long key, long token, int sox, int soy, int soz, long dirtyGroup,
-                    long terrainEpoch, long materialEpoch) {
+                    long terrainEpoch, long materialEpoch,
+                    boolean foliageCandidate, int foliageAuditGeneration) {
             this.key = key;
             this.token = token;
             this.sox = sox;
@@ -1507,6 +1809,8 @@ public final class RtTerrain {
             this.dirtyGroup = dirtyGroup;
             this.terrainEpoch = terrainEpoch;
             this.materialEpoch = materialEpoch;
+            this.foliageCandidate = foliageCandidate;
+            this.foliageAuditGeneration = foliageAuditGeneration;
         }
     }
 
@@ -1538,6 +1842,7 @@ public final class RtTerrain {
             boolean removesPublishedLights = current == g && hasLights(g.lights);
             int removedLightSlot = removesPublishedLights ? g.slot : -1;
             table.removePublished(resident, published, g);
+            displacedFoliage.remove(g.key);
             lightsChanged |= removesPublishedLights;
             if (removedLightSlot >= 0) lightSections.remove(removedLightSlot);
         }
@@ -1553,8 +1858,18 @@ public final class RtTerrain {
         }
 
         for (PreparedSection ps : prepared) {
+            boolean foliageUpdatable = ps.foliageUpdatable();
             SectionGeom g = new SectionGeom(ps.key(), ps.uvs(), ps.material(),
-                    ps.blas().accel, ps.triBase(), ps.sx(), ps.sy(), ps.sz(), ps.lights());
+                    ps.blas().accel, ps.triBase(), ps.sx(), ps.sy(), ps.sz(), ps.lights(),
+                    foliageUpdatable ? ps.positions() : null,
+                    foliageUpdatable ? ps.indices() : null,
+                    foliageUpdatable ? ps.updateScratch() : null,
+                    foliageUpdatable ? ps.blas() : null,
+                    foliageUpdatable ? ps.cpuPositions() : null,
+                    foliageUpdatable ? ps.foliageMeta() : null,
+                    foliageUpdatable ? ps.foliageVertices() : null,
+                    foliageUpdatable, ps.foliageAuditGeneration());
+            displacedFoliage.remove(ps.key());
             if (!desired.contains(ps.key())) {
                 // Left the window while its batched BLAS build was in flight (window sync keeps running
                 // during builds). Never published — retire the fresh, unreferenced geometry.
@@ -1736,6 +2051,10 @@ public final class RtTerrain {
         cancelAllDirtyGroups();
         ctx.waitIdle();
         ctx.gpuExecutor().flushDestroysAfterDeviceIdle();
+        destroyFoliageStaging();
+        displacedFoliage.clear();
+        foliageCandidates.clear();
+        foliageCandidateKeys.clear();
         // LOD table generations retired through the executor are now in LodSectionTable's recycle queue;
         // destroyAfterIdle can release both that queue and the current table/geometry with the device idle.
         lodTerrain.destroyAfterIdle();
@@ -1859,6 +2178,9 @@ public final class RtTerrain {
         queuedReextract.clear();
         empty.clear();
         published.clear();
+        displacedFoliage.clear();
+        foliageCandidates.clear();
+        foliageCandidateKeys.clear();
         windowValid = false;
 
         table.capacity = 0;

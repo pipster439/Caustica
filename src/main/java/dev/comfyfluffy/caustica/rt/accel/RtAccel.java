@@ -280,17 +280,18 @@ public final class RtAccel {
         private final boolean entitySplit;
         private final int[] entityTris; // opaque/any-hit counts (null if !entitySplit)
         private final OpacityMicromap opacityMicromap; // optional, terrain cutout bucket only
+        private final long updateScratchSize;
 
         private PreparedBlas(RtAccel accel, RtBuffer scratch, RtBuffer externalBacking, long vertexAddr, long indexAddr,
                              int maxVertex, int triangleCount, boolean opaque, String label, boolean updatable, boolean update) {
             this(accel, scratch, externalBacking, vertexAddr, indexAddr, maxVertex, triangleCount, opaque, label,
-                    updatable, update, false, null, false, null, null);
+                    updatable, update, false, null, false, null, null, 0L);
         }
 
         private PreparedBlas(RtAccel accel, RtBuffer scratch, RtBuffer externalBacking, long vertexAddr, long indexAddr,
                              int maxVertex, int triangleCount, boolean opaque, String label, boolean updatable, boolean update,
                              boolean terrainSplit, int[] terrainTris, boolean entitySplit, int[] entityTris,
-                             OpacityMicromap opacityMicromap) {
+                             OpacityMicromap opacityMicromap, long updateScratchSize) {
             this.accel = accel;
             this.scratch = scratch;
             this.externalBacking = externalBacking;
@@ -307,17 +308,20 @@ public final class RtAccel {
             this.entitySplit = entitySplit;
             this.entityTris = entityTris;
             this.opacityMicromap = opacityMicromap;
+            this.updateScratchSize = updateScratchSize;
         }
 
         /** A terrain section BLAS split into fixed per-bucket geometries in {@link RtAccel#TERRAIN_BUCKETS} order. */
         static PreparedBlas terrain(RtAccel accel, RtBuffer scratch, RtBuffer externalBacking, long vertexAddr, long indexAddr, int maxVertex,
-                                    int[] terrainTris, OpacityMicromap opacityMicromap, String label) {
+                                    int[] terrainTris, OpacityMicromap opacityMicromap, String label,
+                                    boolean updatable, long updateScratchSize) {
             int total = 0;
             for (int t : terrainTris) {
                 total += t;
             }
             return new PreparedBlas(accel, scratch, externalBacking, vertexAddr, indexAddr, maxVertex,
-                    total, false, label, false, false, true, terrainTris, false, null, opacityMicromap);
+                    total, false, label, updatable, false, true, terrainTris, false, null, opacityMicromap,
+                    updateScratchSize);
         }
 
         static PreparedBlas entity(RtAccel accel, RtBuffer scratch, RtBuffer externalBacking, long vertexAddr,
@@ -326,11 +330,19 @@ public final class RtAccel {
             int total = 0;
             for (int t : entityTris) total += t;
             return new PreparedBlas(accel, scratch, externalBacking, vertexAddr, indexAddr, maxVertex,
-                    total, false, label, updatable, update, false, null, true, entityTris, null);
+                    total, false, label, updatable, update, false, null, true, entityTris, null, 0L);
         }
 
         public boolean requestsCompaction() {
             return accel.compactionQueryPool != 0L;
+        }
+
+        public boolean updatable() {
+            return updatable;
+        }
+
+        public long updateScratchSize() {
+            return updateScratchSize;
         }
 
         private void freeTransientBuildResources() {
@@ -413,13 +425,13 @@ public final class RtAccel {
         RtAccel accel = null;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkAccelerationStructureBuildSizesInfoKHR sizes = queryTerrainBlasSizes(vk, stack, positions,
-                    indices, vertexCount, bucketTris, null, false);
+                    indices, vertexCount, bucketTris, null, false, false);
             backing = ctx.createAsyncBuffer(sizes.accelerationStructureSize(),
                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false, debugLabel + " backing");
             scratch = createScratchBuffer(ctx, sizes.buildScratchSize(), debugLabel + " build scratch");
             accel = createBlasOn(ctx, stack, backing, sizes.accelerationStructureSize(), true, debugLabel);
             return PreparedBlas.terrain(accel, scratch, null, positions.deviceAddress,
-                    indices.deviceAddress, vertexCount - 1, bucketTris, null, debugLabel);
+                    indices.deviceAddress, vertexCount - 1, bucketTris, null, debugLabel, false, 0L);
         } catch (Throwable t) {
             if (scratch != null) scratch.destroy();
             if (accel != null) {
@@ -439,9 +451,10 @@ public final class RtAccel {
      */
     public static PreparedBlas prepareTerrainBlas(RtContext ctx, RtBuffer positions, int vertexCount,
                                                   RtBuffer indices, int[] bucketTris, OpacityMicromapInput opacityMicromapInput,
-                                                  boolean compact, String label) {
+                                                  boolean compact, boolean allowUpdate, String label) {
         VkDevice vk = ctx.vk();
         String debugLabel = labelOr(label, "terrain BLAS");
+        boolean effectiveCompact = compact && !allowUpdate;
         OpacityMicromap opacityMicromap = null;
         RtBuffer backing = null;
         RtBuffer scratch = null;
@@ -449,12 +462,12 @@ public final class RtAccel {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             opacityMicromap = prepareOpacityMicromap(ctx, opacityMicromapInput, debugLabel);
             VkAccelerationStructureBuildSizesInfoKHR sizes = queryTerrainBlasSizes(vk, stack, positions, indices,
-                    vertexCount, bucketTris, opacityMicromap, compact);
+                    vertexCount, bucketTris, opacityMicromap, effectiveCompact, allowUpdate);
             backing = ctx.createAsyncBuffer(sizes.accelerationStructureSize(), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false,
                     debugLabel + " backing");
             scratch = createScratchBuffer(ctx, sizes.buildScratchSize(), debugLabel + " build scratch");
             accel = createBlasOn(ctx, stack, backing, sizes.accelerationStructureSize(), true, debugLabel, opacityMicromap);
-            if (compact) {
+            if (effectiveCompact) {
                 VkQueryPoolCreateInfo queryCi = VkQueryPoolCreateInfo.calloc(stack).sType$Default()
                         .queryType(VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR).queryCount(1);
                 java.nio.LongBuffer pQueryPool = stack.mallocLong(1);
@@ -465,7 +478,8 @@ public final class RtAccel {
                         debugLabel + " compacted-size query");
             }
             return PreparedBlas.terrain(accel, scratch, null, positions.deviceAddress, indices.deviceAddress, vertexCount - 1,
-                    bucketTris, opacityMicromap, debugLabel);
+                    bucketTris, opacityMicromap, debugLabel, allowUpdate,
+                    allowUpdate ? sizes.updateScratchSize() : 0L);
         } catch (Throwable t) {
             if (accel != null) {
                 accel.destroy();
@@ -513,7 +527,7 @@ public final class RtAccel {
             compactedAccel.opacityMicromap = opacityMicromap;
             PreparedBlas compacted = PreparedBlas.terrain(compactedAccel, source.scratch, null,
                     source.vertexAddr, source.indexAddr, source.maxVertex, source.terrainTris,
-                    opacityMicromap, source.label);
+                    opacityMicromap, source.label, false, 0L);
             return new PreparedTerrainCompaction(source, compacted);
         } catch (Throwable t) {
             if (compactedAccel != null) {
@@ -921,12 +935,13 @@ public final class RtAccel {
 
     private static VkAccelerationStructureBuildSizesInfoKHR queryTerrainBlasSizes(VkDevice vk, MemoryStack stack, RtBuffer positions,
                                                                                   RtBuffer indices, int vertexCount, int[] bucketTris,
-                                                                                  OpacityMicromap opacityMicromap, boolean compact) {
+                                                                                  OpacityMicromap opacityMicromap, boolean compact,
+                                                                                  boolean allowUpdate) {
         VkAccelerationStructureGeometryKHR.Buffer geom = terrainGeometries(stack, positions.deviceAddress, indices.deviceAddress,
                 vertexCount, bucketTris, opacityMicromap);
         VkAccelerationStructureBuildGeometryInfoKHR.Buffer build = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
         build.sType$Default().type(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-                .flags(buildFlags(false) | (compact ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR : 0))
+                .flags(buildFlags(allowUpdate) | (compact ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR : 0))
                 .mode(VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR).geometryCount(geom.capacity()).pGeometries(geom);
         java.nio.IntBuffer maxPrims = stack.mallocInt(geom.capacity());
         for (int tris : bucketTris) {
@@ -1228,14 +1243,54 @@ public final class RtAccel {
         vkCmdBuildAccelerationStructuresKHR(cmd, build, ppRanges);
     }
 
-    /** Record a terrain section's two-geometry (opaque + alpha) BUILD. Always a fresh BUILD — terrain
-     *  sections are never refit in place (re-extraction allocates a new BLAS), so no UPDATE branch. */
+    /**
+     * Allocate the persistent scratch buffer used by later in-place terrain BLAS refits. The caller
+     * retains it for the lifetime of the updatable BLAS.
+     */
+    public static RtBuffer allocateUpdateScratch(RtContext ctx, PreparedBlas blas, String label) {
+        long required = blas.updateScratchSize;
+        if (required <= 0L) {
+            required = ctx.accelerationStructureScratchAlignment();
+        }
+        return createScratchBuffer(ctx, required, labelOr(label, "terrain BLAS update scratch"));
+    }
+
+    /**
+     * Prepare an in-place UPDATE of an updatable terrain BLAS whose retained vertex/index buffers
+     * have new positions at the same addresses. {@code updateScratch} is the persistent scratch
+     * allocated by {@link #allocateUpdateScratch}.
+     */
+    public static PreparedBlas prepareTerrainRefit(PreparedBlas built, RtBuffer updateScratch, String label) {
+        if (!built.terrainSplit || !built.updatable) {
+            throw new IllegalArgumentException("terrain BLAS is not updatable");
+        }
+        return new PreparedBlas(built.accel, updateScratch, null, built.vertexAddr, built.indexAddr,
+                built.maxVertex, built.triangleCount, built.opaque, labelOr(label, built.label + " refit"),
+                true, true, true, built.terrainTris, false, null, built.opacityMicromap,
+                built.updateScratchSize);
+    }
+
+    /** Record a generic pipeline memory barrier into a command buffer. */
+    public static void recordPipelineBarrier(VkCommandBuffer cmd, MemoryStack stack,
+                                             long srcStage, long srcAccess,
+                                             long dstStage, long dstAccess) {
+        VkMemoryBarrier2.Buffer barrier = VkMemoryBarrier2.calloc(1, stack);
+        barrier.get(0).sType$Default()
+                .srcStageMask(srcStage)
+                .srcAccessMask(srcAccess)
+                .dstStageMask(dstStage)
+                .dstAccessMask(dstAccess);
+        VkDependencyInfo dep = VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(barrier);
+        vkCmdPipelineBarrier2KHR(cmd, dep);
+    }
+
+    /** Record an in-place terrain section BLAS UPDATE (refit) with the same topology. */
     private static void recordTerrainBlasBuild(RtContext ctx, VkCommandBuffer cmd, MemoryStack stack, PreparedBlas b) {
-        boolean compact = b.requestsCompaction();
+        boolean compact = !b.update && b.requestsCompaction();
         if (compact) {
             VK10.vkCmdResetQueryPool(cmd, b.accel.compactionQueryPool, 0, 1);
         }
-        if (b.opacityMicromap != null) {
+        if (b.opacityMicromap != null && !b.update) {
             recordMicromapBuild(cmd, stack, b.opacityMicromap);
             micromapBuildBarrier(cmd, stack);
         }
@@ -1243,10 +1298,14 @@ public final class RtAccel {
                 b.maxVertex + 1, b.terrainTris, b.opacityMicromap);
         VkAccelerationStructureBuildGeometryInfoKHR.Buffer build = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
         build.sType$Default().type(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-                .flags(buildFlags(false) | (compact ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR : 0))
-                .mode(VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+                .flags(buildFlags(b.updatable) | (compact ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR : 0))
+                .mode(b.update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR
+                        : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
                 .geometryCount(geom.capacity()).pGeometries(geom)
                 .dstAccelerationStructure(b.accel.handle);
+        if (b.update) {
+            build.get(0).srcAccelerationStructure(b.accel.handle);
+        }
         build.get(0).scratchData().deviceAddress(scratchAddress(ctx, b.scratch));
         VkAccelerationStructureBuildRangeInfoKHR.Buffer range = terrainBuildRanges(stack, b.terrainTris);
         PointerBuffer ppRange = stack.mallocPointer(1).put(0, range.address());

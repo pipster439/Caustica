@@ -160,6 +160,7 @@ public final class VisualTestDriver {
             case "accept-nether" -> buildAcceptNether(client);
             case "accept-end" -> buildAcceptEnd(client);
             case "rain-fixes" -> buildRainFixes(client);
+            case "waving-foliage-ab" -> buildWavingFoliageAb(client);
             default -> {
             }
         }
@@ -2856,6 +2857,90 @@ public final class VisualTestDriver {
         captureWithDebug(client, "dielectric-emission-on");
     }
 
+    private static void buildWavingFoliageAb(Minecraft client) {
+        prepareOverworld(client, "6000");
+        command(client, "forceload add -16 -4 16 20");
+        command(client, "fill -10 118 -4 10 118 20 stone");
+        command(client, "fill -10 119 -4 10 119 20 grass_block");
+        // Oak and birch canopies close to the camera, plus a cherry canopy behind them.
+        command(client, "fill -6 120 10 -6 124 10 oak_log");
+        command(client, "fill -9 124 7 -3 128 13 oak_leaves");
+        command(client, "fill 6 120 10 6 124 10 birch_log");
+        command(client, "fill 3 124 7 9 128 13 birch_leaves");
+        command(client, "fill 0 120 15 0 123 15 cherry_log");
+        command(client, "fill -3 123 12 3 127 18 cherry_leaves");
+        // Foreground grass, flowers, crops, and a vine-covered pillar.
+        command(client, "fill -8 120 1 -4 120 4 short_grass");
+        command(client, "fill -3 120 1 0 120 4 tall_grass");
+        command(client, "setblock -6 120 2 minecraft:poppy");
+        command(client, "setblock -2 120 2 minecraft:dandelion");
+        command(client, "setblock -7 120 4 minecraft:cornflower");
+        command(client, "setblock -1 120 4 minecraft:allium");
+        command(client, "fill 2 120 1 6 120 5 farmland");
+        command(client, "fill 2 121 1 6 121 5 wheat[age=7]");
+        command(client, "fill 8 120 4 8 125 4 stone");
+        for (int y = 120; y <= 125; y++) {
+            command(client, "setblock 8 " + y + " 3 minecraft:vine[south=true]");
+        }
+        command(client, "tp @s 0.5 120.0 0.5 0 -10");
+        step(client, 220, () -> {
+            CausticaConfig.Rt.Weather.MODE.set("manual");
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.TRANSITION_SECONDS.set(0.0f);
+            CausticaConfig.Rt.Weather.WIND_SPEED.set(10.0f);
+            CausticaConfig.Rt.Weather.WIND_DIRECTION.set(45.0f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.World.WavingFoliage.ENABLED.set(true);
+            CausticaConfig.Rt.World.WavingFoliage.RADIUS.set(28);
+            CausticaConfig.Rt.World.WavingFoliage.STRENGTH.set(1.0f);
+            CausticaConfig.Rt.World.WavingFoliage.QUALITY.set(1);
+            if (!client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 60, () -> {
+        });
+        step(client, 0, () -> freezeExposure(client));
+        step(client, 5, () -> {
+        });
+        captureWithDebug(client, "waving-foliage-wind-a");
+        step(client, 20, () -> {
+        });
+        captureWithDebug(client, "waving-foliage-wind-b");
+        step(client, 1, () -> CausticaConfig.Rt.Weather.WIND_SPEED.set(0.0f));
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "waving-foliage-wind-off");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.WIND_SPEED.set(10.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.85f);
+        });
+        step(client, 30, () -> {
+        });
+        captureWithDebug(client, "waving-foliage-storm");
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.World.WavingFoliage.RADIUS.set(8);
+        });
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "waving-foliage-radius-8");
+        step(client, 1, () -> CausticaConfig.Rt.World.WavingFoliage.RADIUS.set(28));
+        step(client, 80, () -> {
+        });
+        captureWithDebug(client, "waving-foliage-radius-28");
+        step(client, 1, () -> CausticaConfig.Rt.World.WavingFoliage.ENABLED.set(false));
+        step(client, 25, () -> {
+        });
+        captureWithDebug(client, "waving-foliage-off");
+        step(client, 1, () -> CausticaConfig.Rt.World.WavingFoliage.ENABLED.set(true));
+        step(client, 25, () -> {
+        });
+        captureWithDebug(client, "waving-foliage-on-restored");
+    }
+
     private static void buildRainFixes(Minecraft client) {
         prepareOverworld(client, "6000");
         command(client, "forceload add -16 -16 16 16");
@@ -3342,6 +3427,14 @@ public final class VisualTestDriver {
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.get(),
                 CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.get(),
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_MAX_COUNT.get());
+        CausticaMod.LOGGER.info(
+                "visual test {}: wavingFoliage={} wavingFoliageRadius={} wavingFoliageStrength={} wavingFoliageQuality={} foliageStats={}",
+                label,
+                CausticaConfig.Rt.World.WavingFoliage.ENABLED.get(),
+                CausticaConfig.Rt.World.WavingFoliage.RADIUS.get(),
+                CausticaConfig.Rt.World.WavingFoliage.STRENGTH.get(),
+                CausticaConfig.Rt.World.WavingFoliage.QUALITY.get(),
+                terrain == null ? "not-ready" : terrain.foliageDebugSummary());
     }
 
     private static void finish(Minecraft client) {

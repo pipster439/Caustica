@@ -605,6 +605,54 @@ final class CausticaConfigTest {
     }
 
     @Test
+        void wavingFoliageSettingsExposeDefaultsAndClamps() {
+        CausticaConfig.ensureRegistered();
+        CausticaConfig.BooleanSetting enabled = CausticaConfig.Rt.World.WavingFoliage.ENABLED;
+        CausticaConfig.IntSetting radius = CausticaConfig.Rt.World.WavingFoliage.RADIUS;
+        CausticaConfig.FloatSetting strength = CausticaConfig.Rt.World.WavingFoliage.STRENGTH;
+        CausticaConfig.IntSetting quality = CausticaConfig.Rt.World.WavingFoliage.QUALITY;
+        assertEquals(true, enabled.defaultValue());
+        assertEquals(28, radius.defaultValue());
+        assertEquals(1.0f, strength.defaultValue(), 1.0e-6f);
+        assertEquals(1, quality.defaultValue());
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("world.waving-foliage.enabled")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("world.waving-foliage.radius")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("world.waving-foliage.strength")));
+        assertTrue(CausticaConfig.settings().stream()
+                .anyMatch(setting -> setting.tomlPath().equals("world.waving-foliage.quality")));
+        int previousRadius = radius.value();
+        float previousStrength = strength.value();
+        int previousQuality = quality.value();
+        boolean previousEnabled = enabled.value();
+        try {
+            radius.set(1);
+            assertEquals(8, radius.value());
+            radius.set(128);
+            assertEquals(64, radius.value());
+            radius.set(24);
+            assertEquals(24, radius.value());
+            strength.set(-1.0f);
+            assertEquals(0.0f, strength.value(), 1.0e-6f);
+            strength.set(9.0f);
+            assertEquals(3.0f, strength.value(), 1.0e-6f);
+            quality.set(2);
+            assertEquals(2, quality.value());
+            quality.set(9);
+            assertEquals(1, quality.value());
+            enabled.set(false);
+            assertEquals(false, enabled.value());
+        } finally {
+            radius.set(previousRadius);
+            strength.set(previousStrength);
+            quality.set(previousQuality);
+            enabled.set(previousEnabled);
+        }
+    }
+
+    @Test
     void causticsSnowAndPrecipitationSettingsHaveExpectedDefaultsAndChoices() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.BooleanSetting caustics = CausticaConfig.Rt.Weather.CAUSTICS_ENABLED;

@@ -95,7 +95,8 @@ final class RtTerrainMesher {
                                               FluidRenderer fluidRenderer, FluidCapture fluidCapture,
                                               SectionMesh mesh, BlockPos.MutableBlockPos m,
                                               RtMaterialRegistry.Snapshot materials,
-                                              int scx, int scy, int scz) {
+                                              int scx, int scy, int scz,
+                                              boolean foliageCandidate) {
         capture.materials = materials;
         fluidCapture.materials = materials;
         tessellate(region, modelSet, blockEmitter, blockRandom, capture,
@@ -118,8 +119,11 @@ final class RtTerrainMesher {
             }
         }
         Geom cutout = mesh.cutoutOrEmpty();
-        RtAccel.OpacityMicromapInput ommInput =
-                RtTerrainOmm.buildInput(cutout.triCount(), cutout.cornerUv.elements(),
+        // Sections that keep an update-capable BLAS for waving foliage omit the opacity micromap so
+        // in-place BLAS refits do not have to reattach or rebuild micromap state.
+        RtAccel.OpacityMicromapInput ommInput = foliageCandidate && mesh.hasFoliage()
+                ? null
+                : RtTerrainOmm.buildInput(cutout.triCount(), cutout.cornerUv.elements(),
                         cutout.ommSprites.elements(), cutout.ommSprites.size());
         return new CpuSection(packSection(mesh, lights), ommInput);
     }
@@ -152,8 +156,9 @@ final class RtTerrainMesher {
         int[] indices = new int[idxCount];
         float[] uvs = new float[uvFloats];
         float[] material = new float[primFloats];
+        int[] foliage = new int[vertFloats / 3];
         int[] triBase = new int[buckets.length];
-        int posOff = 0, idxOff = 0, uvOff = 0, matOff = 0, vertBase = 0, triAcc = 0;
+        int posOff = 0, idxOff = 0, uvOff = 0, matOff = 0, vertBase = 0, triAcc = 0, foliageOff = 0;
         for (int b = 0; b < buckets.length; b++) {
             Geom geom = buckets[b];
             triBase[b] = triAcc;
@@ -172,14 +177,17 @@ final class RtTerrainMesher {
             System.arraycopy(geom.cornerUv.elements(), 0, uvs, uvOff, uvSize);
             int matSize = geom.prim.size();
             System.arraycopy(geom.prim.elements(), 0, material, matOff, matSize);
+            int foliageSize = geom.foliage.size();
+            System.arraycopy(geom.foliage.elements(), 0, foliage, foliageOff, foliageSize);
             posOff += vertSize;
             idxOff += idxSize;
             uvOff += uvSize;
             matOff += matSize;
             vertBase += vertSize / 3;
+            foliageOff += foliageSize;
             triAcc += bucketTris[b];
         }
-        return new PackedSection(positions, indices, uvs, material, bucketTris, triBase, lights);
+        return new PackedSection(positions, indices, uvs, material, foliage, bucketTris, triBase, lights);
     }
 
     private static void tessellate(BlockAndTintGetter region, BlockStateModelSet modelSet,
@@ -239,8 +247,16 @@ final class RtTerrainMesher {
 
     /** Worker-packed terrain payload; native preparation allocates buffers and bulk-copies these arrays.
      *  {@code lights} = packed section-local RIS light records (possibly empty), CPU-side only. */
-    record PackedSection(float[] positions, int[] indices, float[] uvs, float[] material,
+    record PackedSection(float[] positions, int[] indices, float[] uvs, float[] material, int[] foliage,
                          int[] bucketTris, int[] triBase, float[] lights) {
+        boolean hasFoliage() {
+            for (int meta : foliage) {
+                if (WavingFoliage.metaKind(meta) != WavingFoliage.KIND_NONE) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
 
@@ -305,6 +321,18 @@ final class RtTerrainMesher {
                     && (water == null || water.idx.isEmpty());
         }
 
+        boolean hasFoliage() {
+            for (Geom geom : buckets()) {
+                IntArrayList foliage = geom.foliage;
+                for (int i = 0; i < foliage.size(); i++) {
+                    if (WavingFoliage.metaKind(foliage.getInt(i)) != WavingFoliage.KIND_NONE) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         /** Empty the buckets keeping their backing arrays — the mesh is reused across jobs per worker thread. */
         void reset() {
             resetGeom(opaque);
@@ -330,6 +358,8 @@ final class RtTerrainMesher {
         final FloatArrayList cornerUv;
         // 12 lanes/triangle: normal float4, tint float4, then TerrainPrim's uint material metadata.
         final FloatArrayList prim;
+        // One packed WavingFoliage metadata word per vertex (kind + quantized sway weight), parallel to verts.
+        final IntArrayList foliage;
         // One sprite per triangle for opacity micromap classification.
         final SpriteList ommSprites;
 
@@ -340,6 +370,7 @@ final class RtTerrainMesher {
             idx = new IntArrayList(cap * 3);
             cornerUv = new FloatArrayList(cap * 6);
             prim = new FloatArrayList(cap * 12);
+            foliage = new IntArrayList(quadCapacity * 4);
             ommSprites = new SpriteList(cap);
         }
 
@@ -352,6 +383,7 @@ final class RtTerrainMesher {
             idx.clear();
             cornerUv.clear();
             prim.clear();
+            foliage.clear();
             ommSprites.clear();
         }
     }
@@ -473,6 +505,7 @@ final class RtTerrainMesher {
             TextureAtlasSprite sprite = spriteFinder.find(quad);
             q.sprite = sprite;
             q.materialId = materials.resolve(sprite, state, q.translucent);
+            q.foliageKind = state != null ? WavingFoliage.classify(state.getBlock()) : WavingFoliage.KIND_NONE;
         }
 
         /** Fabric's cull predicate returns true when the nominal face should be discarded. */
@@ -605,6 +638,13 @@ final class RtTerrainMesher {
                 g.verts.add(q.x[k]);
                 g.verts.add(q.y[k]);
                 g.verts.add(q.z[k]);
+                int meta = 0;
+                if (q.foliageKind != WavingFoliage.KIND_NONE) {
+                    float localY = q.y[k] - originY;
+                    meta = WavingFoliage.packMeta(q.foliageKind,
+                            WavingFoliage.swayWeight(q.foliageKind, localY));
+                }
+                g.foliage.add(meta);
             }
             IntArrayList idx = g.idx;
             idx.add(base);
@@ -647,6 +687,7 @@ final class RtTerrainMesher {
         boolean tinted; // tintIndex >= 0 — the tinted member of a base+overlay pair
         float tr, tg, tb, emission;
         int materialId;
+        int foliageKind;
         TextureAtlasSprite sprite;
     }
 
@@ -727,6 +768,7 @@ final class RtTerrainMesher {
                 verts.add(qx[i]);
                 verts.add(qy[i]);
                 verts.add(qz[i]);
+                g.foliage.add(0);
             }
             idx.add(base);
             idx.add(base + 1);

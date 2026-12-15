@@ -122,6 +122,17 @@ public final class CausticaSettingsScreen extends OptionsSubScreen {
         list.addBig(qualityOption("caustica.options.caustics.quality",
                 CausticaConfig.Rt.Weather.CAUSTIC_QUALITY));
 
+        list.addHeader(Component.translatable("caustica.options.world.header"));
+        list.addBig(boolOption("caustica.options.world.wavingFoliage",
+                CausticaConfig.Rt.World.WavingFoliage.ENABLED));
+        list.addBig(intOption("caustica.options.world.wavingFoliageRadius",
+                CausticaConfig.Rt.World.WavingFoliage.RADIUS, 8, 64, "caustica.options.unit.blocks"));
+        list.addBig(floatOption("caustica.options.world.wavingFoliageStrength",
+                CausticaConfig.Rt.World.WavingFoliage.STRENGTH, 0, 300, 100.0f, "%.2f",
+                "caustica.options.unit.scale"));
+        list.addBig(qualityOption("caustica.options.world.wavingFoliageQuality",
+                CausticaConfig.Rt.World.WavingFoliage.QUALITY));
+
         list.addHeader(Component.translatable("caustica.options.lighting.header"));
         list.addBig(boolOption("caustica.options.lighting.dynamicLights",
                 CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS));
