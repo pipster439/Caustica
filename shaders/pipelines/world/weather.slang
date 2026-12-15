@@ -1811,8 +1811,9 @@ float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 m
 
 public static const int WEATHER_LOCAL_LIGHT_STATIC_MAX = 3;
 public static const int WEATHER_LOCAL_LIGHT_DYNAMIC_MAX = 5;
-public static const int WEATHER_LOCAL_LIGHT_SPAN_MAX = 12;
-public static const int WEATHER_LOCAL_LIGHT_QUERY_INTERVAL_MAX = 9;
+public static const int WEATHER_LOCAL_LIGHT_SPAN_MAX = 16;
+public static const int WEATHER_LOCAL_LIGHT_SPAN_PER_CELL = 2;
+public static const int WEATHER_LOCAL_LIGHT_QUERY_INTERVAL_MAX = 11;
 public static const float WEATHER_LOCAL_LIGHT_RADIUS = 20.0;
 public static const float WEATHER_LOCAL_LIGHT_QUERY_RADIUS = 36.0;
 
@@ -1910,9 +1911,11 @@ void weatherInsertDynamicLight(inout WeatherLocalLightSet set, WeatherLocalLight
 // at the query coordinate only covers sections within +/-2 sections, which misses lights in the
 // outer 32..36 block shell near a cell boundary; querying the 2x2x2 cells at offsets {-1,+1} on
 // each axis covers +/-3 sections in every direction. Section spans are de-duplicated by their
-// first light index and capped at WEATHER_LOCAL_LIGHT_SPAN_MAX unique spans, each inspecting up to
-// eight lights, so the per-query cost stays bounded. Selection weight uses distance to the fog ray
-// segment so multi-point queries remain comparable across the march.
+// first light index; each cell contributes at most WEATHER_LOCAL_LIGHT_SPAN_PER_CELL spans and the
+// total is capped at WEATHER_LOCAL_LIGHT_SPAN_MAX unique spans, each inspecting up to eight lights,
+// so one dense cell cannot starve the other neighbor cells and per-query cost stays bounded.
+// Selection weight uses distance to the fog ray segment so multi-point queries remain comparable
+// across the march.
 void weatherGatherStaticLightsAt(inout WeatherLocalLightSet set, float3 query, float3 ro, float3 rd,
                                  float start, float end, WorldPush push) {
     WeatherLocalLightBuffers buffers = weatherLocalLightBuffers;
@@ -1945,7 +1948,7 @@ void weatherGatherStaticLightsAt(inout WeatherLocalLightSet set, float3 query, f
                 if (cell.spanCount == 0u) {
                     continue;
                 }
-                uint spanLimit = min(cell.spanCount, uint(WEATHER_LOCAL_LIGHT_SPAN_MAX));
+                uint spanLimit = min(cell.spanCount, uint(WEATHER_LOCAL_LIGHT_SPAN_PER_CELL));
                 for (uint k = 0u; k < spanLimit; ++k) {
                     if (seenCount >= WEATHER_LOCAL_LIGHT_SPAN_MAX) {
                         break;
@@ -2061,20 +2064,22 @@ void weatherGatherDynamicLightsOnSegment(inout WeatherLocalLightSet set, float3 
     }
 }
 
-// Gathers static candidates evenly along the whole fog segment with query spacing at most twice the
-// query radius (10 query points cover up to 648 blocks, including the default 512-block fog range
-// and the segment end; longer configured ranges are capped at 10 points). Segments up to 32 blocks
-// use one midpoint query because half-span plus the 20-block local-light radius fits the query
-// radius. Dynamic lights are gathered once by distance to the full segment.
+// Gathers static candidates evenly along the whole fog segment with query spacing at most
+// 2 * sqrt(queryRadius^2 - lightRadius^2) (~59.9 blocks for a 36-block query radius and 20-block
+// light radius), so every light within range of the segment is covered by at least one query.
+// Twelve query points cover up to ~658 blocks, including the default 512-block fog range and the
+// 648-block range; longer configured ranges are capped at 12 points. Segments up to 32 blocks use
+// one midpoint query. Dynamic lights are gathered once by distance to the full segment.
 WeatherLocalLightSet weatherGatherLocalLights(float3 ro, float3 rd, float start, float end,
                                               WorldPush push, uint64_t dynamicLightAddr) {
     WeatherLocalLightSet set;
     set.staticCount = 0;
     set.dynamicCount = 0;
     float span = max(end - start, 0.0);
+    float spacing = 2.0 * sqrt(max(WEATHER_LOCAL_LIGHT_QUERY_RADIUS * WEATHER_LOCAL_LIGHT_QUERY_RADIUS
+            - WEATHER_LOCAL_LIGHT_RADIUS * WEATHER_LOCAL_LIGHT_RADIUS, 1.0));
     int intervals = span <= 32.0 ? 0
-            : min(int(ceil(span / (2.0 * WEATHER_LOCAL_LIGHT_QUERY_RADIUS))),
-                    WEATHER_LOCAL_LIGHT_QUERY_INTERVAL_MAX);
+            : min(int(ceil(span / spacing)), WEATHER_LOCAL_LIGHT_QUERY_INTERVAL_MAX);
     if (intervals <= 0) {
         weatherGatherStaticLightsAt(set, ro + rd * (start + span * 0.5), ro, rd, start, end, push);
     } else {
@@ -2278,7 +2283,7 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
     if (mistOn) {
         float3 baseMist = surfaceOn ? fogSource
                 : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, fogMid);
-        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, !localLightActive) * 0.65,
+        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, !localDynamicActive) * 0.65,
                 float3(HALF_MAX));
     }
 
