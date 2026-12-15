@@ -35,14 +35,20 @@ public final class LodChunkSummary {
     private final int chunkX;
     private final int chunkZ;
     private final int[] columns;
+    private final LodVoxelHierarchy octree;
 
     public LodChunkSummary(int chunkX, int chunkZ, int[] columns) {
+        this(chunkX, chunkZ, columns, null);
+    }
+
+    public LodChunkSummary(int chunkX, int chunkZ, int[] columns, LodVoxelHierarchy octree) {
         if (columns.length != WORD_COUNT) {
             throw new IllegalArgumentException("Expected " + WORD_COUNT + " column words, got " + columns.length);
         }
         this.chunkX = chunkX;
         this.chunkZ = chunkZ;
         this.columns = columns.clone();
+        this.octree = octree;
     }
 
     public int chunkX() {
@@ -51,6 +57,15 @@ public final class LodChunkSummary {
 
     public int chunkZ() {
         return chunkZ;
+    }
+
+    /** Multi-level 3D voxel hierarchy for this chunk, or {@code null} for column-only summaries. */
+    public LodVoxelHierarchy octree() {
+        return octree;
+    }
+
+    public boolean hasOctree() {
+        return octree != null;
     }
 
     public int surfaceYQ(int column) {
@@ -256,7 +271,7 @@ public final class LodChunkSummary {
         return (quantized & EMISSION_MASK) * (MAX_EMISSION / (float) MAX_EMISSION_Q);
     }
 
-    private static int quantizeUnit(float value) {
+    public static int quantizeUnit(float value) {
         if (!Float.isFinite(value) || value <= 0.0f) {
             return 0;
         }
@@ -287,12 +302,14 @@ public final class LodChunkSummary {
             return false;
         }
         return chunkX == summary.chunkX && chunkZ == summary.chunkZ
-                && Arrays.equals(columns, summary.columns);
+                && Arrays.equals(columns, summary.columns)
+                && java.util.Objects.equals(octree, summary.octree);
     }
 
     @Override
     public int hashCode() {
-        return 31 * (31 * chunkX + chunkZ) + Arrays.hashCode(columns);
+        return 31 * (31 * (31 * chunkX + chunkZ) + Arrays.hashCode(columns))
+                + java.util.Objects.hashCode(octree);
     }
 
     /** Mutable extractor-side accumulator; values are quantized exactly once when written. */
@@ -300,6 +317,7 @@ public final class LodChunkSummary {
         private final int chunkX;
         private final int chunkZ;
         private final int[] columns = new int[WORD_COUNT];
+        private LodVoxelHierarchy octree;
 
         public Builder(int chunkX, int chunkZ) {
             this.chunkX = chunkX;
@@ -356,8 +374,12 @@ public final class LodChunkSummary {
             columns[base + 3] = (columns[base + 3] & 0x0000_FFFF) | (packed << 16);
         }
 
+        public void setOctree(LodVoxelHierarchy octree) {
+            this.octree = octree;
+        }
+
         public LodChunkSummary build() {
-            return new LodChunkSummary(chunkX, chunkZ, columns);
+            return new LodChunkSummary(chunkX, chunkZ, columns, octree);
         }
     }
 }

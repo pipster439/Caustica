@@ -163,8 +163,10 @@ final class LodDiskCache implements AutoCloseable {
                     failure = t;
                     try {
                         synchronized (publicationLock) {
-                            if (!closed && Files.deleteIfExists(fileFor(chunkX, chunkZ))) {
-                                noteDeletedLocked();
+                            Path file = fileFor(chunkX, chunkZ);
+                            long size = Files.isRegularFile(file) ? Files.size(file) : 0L;
+                            if (!closed && Files.deleteIfExists(file)) {
+                                noteDeletedLocked(size);
                             }
                         }
                     } catch (Throwable ignored) {
@@ -209,10 +211,10 @@ final class LodDiskCache implements AutoCloseable {
                         if (!closed) {
                             Path file = fileFor(summary.chunkX(), summary.chunkZ());
                             boolean existed = Files.isRegularFile(file);
+                            long previousSize = existed ? Files.size(file) : 0L;
                             LodDiskCodec.write(file, summary);
-                            if (!existed) {
-                                noteWrittenLocked();
-                            }
+                            long newSize = Files.size(file);
+                            noteWrittenLocked(existed, previousSize, newSize);
                             success = true;
                             if (writesUntilPrune.decrementAndGet() <= 0) {
                                 writesUntilPrune.set(PRUNE_INTERVAL_WRITES);
@@ -268,8 +270,10 @@ final class LodDiskCache implements AutoCloseable {
                 try {
                     synchronized (publicationLock) {
                         if (!closed) {
-                            if (Files.deleteIfExists(fileFor(chunkX, chunkZ))) {
-                                noteDeletedLocked();
+                            Path file = fileFor(chunkX, chunkZ);
+                            long size = Files.isRegularFile(file) ? Files.size(file) : 0L;
+                            if (Files.deleteIfExists(file)) {
+                                noteDeletedLocked(size);
                             }
                             success = true;
                         }
@@ -365,17 +369,21 @@ final class LodDiskCache implements AutoCloseable {
         knownBytes = totalBytes;
     }
 
-    private void noteWrittenLocked() {
+    private void noteWrittenLocked(boolean existed, long previousSize, long newSize) {
         if (knownFiles >= 0L) {
-            knownFiles++;
-            knownBytes += LodDiskCodec.FILE_BYTES;
+            if (!existed) {
+                knownFiles++;
+            }
+            knownBytes = Math.max(0L, knownBytes + newSize - previousSize);
         }
     }
 
-    private void noteDeletedLocked() {
+    private void noteDeletedLocked(long size) {
         if (knownFiles > 0L) {
             knownFiles--;
-            knownBytes = Math.max(0L, knownBytes - LodDiskCodec.FILE_BYTES);
+        }
+        if (knownBytes >= 0L) {
+            knownBytes = Math.max(0L, knownBytes - size);
         }
     }
 
@@ -419,8 +427,10 @@ final class LodDiskCache implements AutoCloseable {
                 int chunkX = (int) (key >> 32);
                 int chunkZ = (int) (long) key;
                 try {
-                    if (Files.deleteIfExists(fileFor(chunkX, chunkZ))) {
-                        noteDeletedLocked();
+                    Path file = fileFor(chunkX, chunkZ);
+                    long size = Files.isRegularFile(file) ? Files.size(file) : 0L;
+                    if (Files.deleteIfExists(file)) {
+                        noteDeletedLocked(size);
                     }
                     pendingInvalidationKeys.remove(key);
                 } catch (Throwable ignored) {

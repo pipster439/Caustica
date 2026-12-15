@@ -27,6 +27,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.MapColor;
@@ -186,7 +188,177 @@ public final class LodSummaryExtractor {
                 }
             }
         }
+        LevelChunkSection[] sections = chunk.getSections();
+        LodVoxelHierarchy.Builder octree = new LodVoxelHierarchy.Builder(
+                Math.clamp(sections.length, 1, LodVoxelHierarchy.MAX_SECTIONS));
+        extractOctree(level, chunk, chunkX, chunkZ, blockColors, octree);
+        builder.setOctree(octree.build());
         return builder.build();
+    }
+
+    private static void extractOctree(ClientLevel level, LevelChunk chunk, int chunkX, int chunkZ,
+                                      BlockColors blockColors, LodVoxelHierarchy.Builder builder) {
+        LevelChunkSection[] sections = chunk.getSections();
+        int minY = level.getMinY();
+        int maxYExclusive = level.getMaxY() + 1;
+        IdentityHashMap<BlockState, BaseMaterial> baseCache = new IdentityHashMap<>();
+        IdentityHashMap<BlockState, Integer> untintedIds = new IdentityHashMap<>();
+        IdentityHashMap<BlockState, int[]> tintedIds = new IdentityHashMap<>();
+        int[] waterIds = new int[LodChunkSummary.COLUMNS];
+        int waterRoughnessQ = LodChunkSummary.quantizeUnit(RtMaterials.WATER_ROUGH);
+        int lavaId = 0;
+        int lavaRoughnessQ = LodChunkSummary.quantizeUnit(RtMaterials.LAVA_ROUGH);
+        int lavaEmissionQ = LodChunkSummary.quantizeEmission(emissionForLight(15));
+        int lavaFlags = LodChunkSummary.FLAG_LAVA
+                | (lavaEmissionQ > 0 ? LodChunkSummary.FLAG_EMISSIVE : 0);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
+            LevelChunkSection section = sections[sectionIndex];
+            if (section == null || section.hasOnlyAir()) {
+                continue;
+            }
+            int sectionBaseY = sectionIndex * 16;
+            int worldSectionBaseY = minY + sectionBaseY;
+            PalettedContainer<BlockState> states = section.getStates();
+            for (int localY = 0; localY < 16; localY++) {
+                int worldY = worldSectionBaseY + localY;
+                if (worldY < minY || worldY >= maxYExclusive) {
+                    continue;
+                }
+                int blockY = sectionBaseY + localY;
+                for (int localZ = 0; localZ < 16; localZ++) {
+                    int worldZ = (chunkZ << 4) + localZ;
+                    for (int localX = 0; localX < 16; localX++) {
+                        BlockState state = states.get(localX, localY, localZ);
+                        if (state.isAir()) {
+                            continue;
+                        }
+                        if (state.isSolid()) {
+                            BaseMaterial base = baseCache.get(state);
+                            if (base == null) {
+                                base = resolveBaseMaterial(state);
+                                baseCache.put(state, base);
+                            }
+                            if (!base.tinted) {
+                                Integer id = untintedIds.get(state);
+                                if (id == null) {
+                                    id = builder.intern(base.meta, base.shade);
+                                    untintedIds.put(state, id);
+                                }
+                                builder.setBlockId(localX, blockY, localZ, id);
+                            } else {
+                                int column = LodChunkSummary.columnIndex(localX, localZ);
+                                int[] columnIds = tintedIds.get(state);
+                                if (columnIds == null) {
+                                    columnIds = new int[LodChunkSummary.COLUMNS];
+                                    tintedIds.put(state, columnIds);
+                                }
+                                int id = columnIds[column];
+                                if (id == 0) {
+                                    int worldX = (chunkX << 4) + localX;
+                                    pos.set(worldX, worldY, worldZ);
+                                    long meta = solidMeta(level, pos, state, blockColors, base);
+                                    id = builder.intern(meta, base.shade);
+                                    columnIds[column] = id;
+                                }
+                                builder.setBlockId(localX, blockY, localZ, id);
+                            }
+                        } else {
+                            FluidState fluid = state.getFluidState();
+                            if (fluid.is(FluidTags.WATER)) {
+                                int column = LodChunkSummary.columnIndex(localX, localZ);
+                                int id = waterIds[column];
+                                if (id == 0) {
+                                    int worldX = (chunkX << 4) + localX;
+                                    pos.set(worldX, worldY, worldZ);
+                                    int waterRgb = BiomeColors.getAverageWaterColor(level, pos);
+                                    int albedo = LodChunkSummary.linearRgbFromSrgb(waterRgb);
+                                    long meta = LodVoxelMaterial.packMeta(albedo, albedo,
+                                            LodChunkSummary.FLAG_WATER, waterRoughnessQ);
+                                    id = builder.intern(meta, 0);
+                                    waterIds[column] = id;
+                                }
+                                builder.setBlockId(localX, blockY, localZ, id);
+                            } else if (fluid.is(FluidTags.LAVA)) {
+                                if (lavaId == 0) {
+                                    int worldX = (chunkX << 4) + localX;
+                                    pos.set(worldX, worldY, worldZ);
+                                    int albedo = lavaAlbedo(level, pos);
+                                    long meta = LodVoxelMaterial.packMeta(albedo, albedo,
+                                            lavaFlags, lavaRoughnessQ);
+                                    int shade = LodVoxelMaterial.packShade(0, lavaEmissionQ);
+                                    lavaId = builder.intern(meta, shade);
+                                }
+                                builder.setBlockId(localX, blockY, localZ, lavaId);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static BaseMaterial resolveBaseMaterial(BlockState state) {
+        Face topFace = topFace(state);
+        Face sideFace = sideFace(state);
+        float[] topAverage = topFace != null ? spriteAverage(topFace.sprite) : null;
+        float[] sideAverage = sideFace != null ? spriteAverage(sideFace.sprite) : null;
+        boolean hasSideMaterial = sideFace != null && !sideFace.equals(topFace);
+        int roughnessQ = LodChunkSummary.quantizeUnit(RtMaterials.roughness(state));
+        int metalnessQ = LodChunkSummary.quantizeUnit(RtMaterials.metalness(state));
+        int emissionQ = LodChunkSummary.quantizeEmission(solidEmission(state, topFace));
+        int flags = emissionQ > 0 ? LodChunkSummary.FLAG_EMISSIVE : 0;
+        boolean tinted = topAverage == null
+                || (topFace != null && topFace.tintIndex >= 0)
+                || (hasSideMaterial && (sideAverage == null || sideFace.tintIndex >= 0));
+        long meta = 0L;
+        int shade = LodVoxelMaterial.packShade(metalnessQ, emissionQ);
+        if (!tinted) {
+            int topAlbedo = LodChunkSummary.packLinear(topAverage[0], topAverage[1], topAverage[2]);
+            int sideAlbedo = hasSideMaterial
+                    ? LodChunkSummary.packLinear(sideAverage[0], sideAverage[1], sideAverage[2])
+                    : topAlbedo;
+            meta = LodVoxelMaterial.packMeta(topAlbedo, sideAlbedo, flags, roughnessQ);
+        }
+        return new BaseMaterial(topFace, sideFace, topAverage, sideAverage, roughnessQ, flags,
+                hasSideMaterial, tinted, meta, shade);
+    }
+
+    private static long solidMeta(ClientLevel level, BlockPos pos, BlockState state,
+                                  BlockColors blockColors, BaseMaterial base) {
+        int topAlbedo = faceAlbedo(level, pos, state, blockColors, base.topFace, base.topAverage);
+        int sideAlbedo = base.hasSideMaterial
+                ? faceAlbedo(level, pos, state, blockColors, base.sideFace, base.sideAverage)
+                : topAlbedo;
+        return LodVoxelMaterial.packMeta(topAlbedo, sideAlbedo, base.flags, base.roughnessQ);
+    }
+
+    private static final class BaseMaterial {
+        final Face topFace;
+        final Face sideFace;
+        final float[] topAverage;
+        final float[] sideAverage;
+        final int roughnessQ;
+        final int flags;
+        final boolean hasSideMaterial;
+        final boolean tinted;
+        final long meta;
+        final int shade;
+
+        BaseMaterial(Face topFace, Face sideFace, float[] topAverage, float[] sideAverage,
+                     int roughnessQ, int flags, boolean hasSideMaterial, boolean tinted,
+                     long meta, int shade) {
+            this.topFace = topFace;
+            this.sideFace = sideFace;
+            this.topAverage = topAverage;
+            this.sideAverage = sideAverage;
+            this.roughnessQ = roughnessQ;
+            this.flags = flags;
+            this.hasSideMaterial = hasSideMaterial;
+            this.tinted = tinted;
+            this.meta = meta;
+            this.shade = shade;
+        }
     }
 
     private static boolean isTerrainSolid(BlockState state) {
@@ -200,22 +372,27 @@ public final class LodSummaryExtractor {
     private static int solidAlbedo(ClientLevel level, BlockPos pos, BlockState state, BlockColors blockColors,
                                    Face face) {
         float[] average = face != null ? spriteAverage(face.sprite) : null;
+        return faceAlbedo(level, pos, state, blockColors, face, average);
+    }
+
+    private static int faceAlbedo(ClientLevel level, BlockPos pos, BlockState state, BlockColors blockColors,
+                                  Face face, float[] average) {
         if (average != null) {
-            float tintR = 1.0f;
-            float tintG = 1.0f;
-            float tintB = 1.0f;
-            if (face.tintIndex >= 0 && blockColors != null) {
+            float r = average[0];
+            float g = average[1];
+            float b = average[2];
+            if (face != null && face.tintIndex >= 0 && blockColors != null) {
                 BlockTintSource source = blockColors.getTintSource(state, face.tintIndex);
                 if (source != null) {
                     int tint = source.colorInWorld(state, level, pos);
                     if ((tint >>> 24) != 0) {
-                        tintR = linearChannel((tint >> 16) & 0xFF);
-                        tintG = linearChannel((tint >> 8) & 0xFF);
-                        tintB = linearChannel(tint & 0xFF);
+                        r *= linearChannel((tint >> 16) & 0xFF);
+                        g *= linearChannel((tint >> 8) & 0xFF);
+                        b *= linearChannel(tint & 0xFF);
                     }
                 }
             }
-            return LodChunkSummary.packLinear(average[0] * tintR, average[1] * tintG, average[2] * tintB);
+            return LodChunkSummary.packLinear(r, g, b);
         }
         int rgb = 0;
         if (blockColors != null) {

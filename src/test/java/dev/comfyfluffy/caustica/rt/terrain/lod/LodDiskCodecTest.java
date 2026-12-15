@@ -48,6 +48,57 @@ final class LodDiskCodecTest {
     }
 
     @Test
+    void octreeHierarchyRoundTripsThroughTheCodec() throws IOException {
+        LodVoxelHierarchy.Builder hierarchyBuilder = new LodVoxelHierarchy.Builder(2);
+        LodVoxelMaterial stone = LodVoxelMaterial.of(0x808080, 0x707070, 0, 200, 0, 0);
+        LodVoxelMaterial water = LodVoxelMaterial.of(0x204080, 0x204080,
+                LodVoxelMaterial.FLAG_WATER, 10, 0, 0);
+        LodVoxelMaterial lava = LodVoxelMaterial.of(0xD94A00, 0xD94A00,
+                LodVoxelMaterial.FLAG_LAVA | LodVoxelMaterial.FLAG_EMISSIVE, 100, 0, 2000);
+        hierarchyBuilder.fill(0, 0, 0, 15, 1, 15, stone);
+        hierarchyBuilder.fill(2, 2, 2, 5, 3, 5, water);
+        hierarchyBuilder.fill(8, 4, 8, 9, 5, 9, lava);
+        hierarchyBuilder.fill(12, 6, 12, 13, 7, 13,
+                LodVoxelMaterial.of(0x205010, 0x205010, 0, 240, 0, 0));
+        LodVoxelHierarchy hierarchy = hierarchyBuilder.build();
+
+        LodChunkSummary.Builder summaryBuilder = new LodChunkSummary.Builder(-4, 9);
+        for (int column = 0; column < LodChunkSummary.COLUMNS; column++) {
+            summaryBuilder.setSurfaceYQ(column, LodChunkSummary.quantizeHeight(64.0f));
+            summaryBuilder.setMaterial(column, 0x234567, 0.6f, 0.1f, 0);
+        }
+        summaryBuilder.setOctree(hierarchy);
+        LodChunkSummary summary = summaryBuilder.build();
+
+        byte[] encoded = LodDiskCodec.encode(summary);
+        assertTrue(encoded.length > LodDiskCodec.FILE_BYTES);
+        LodChunkSummary decoded = LodDiskCodec.decode(encoded);
+        assertEquals(summary, decoded);
+        assertNotNull(decoded.octree());
+        assertEquals(hierarchy, decoded.octree());
+        assertEquals(LodVoxelHierarchy.KIND_WATER, decoded.octree().kindAt(1, 1, 1, 1));
+        assertEquals(LodVoxelHierarchy.KIND_LAVA, decoded.octree().kindAt(1, 4, 2, 4));
+    }
+
+    @Test
+    void corruptOctreeLengthAndPayloadAreRejected() throws IOException {
+        LodVoxelHierarchy.Builder hierarchyBuilder = new LodVoxelHierarchy.Builder(1);
+        hierarchyBuilder.fill(0, 0, 0, 1, 1, 1,
+                LodVoxelMaterial.of(0x808080, 0x707070, 0, 200, 0, 0));
+        LodChunkSummary.Builder summaryBuilder = new LodChunkSummary.Builder(1, 1);
+        summaryBuilder.setOctree(hierarchyBuilder.build());
+        byte[] encoded = LodDiskCodec.encode(summaryBuilder.build());
+
+        byte[] badLength = encoded.clone();
+        badLength[LodDiskCodec.FILE_BYTES] = 0x7F;
+        assertThrows(IOException.class, () -> LodDiskCodec.decode(badLength));
+
+        byte[] badPayload = encoded.clone();
+        badPayload[LodDiskCodec.FILE_BYTES + LodDiskCodec.OCTREE_LENGTH_BYTES + 4] ^= 0x20;
+        assertThrows(IOException.class, () -> LodDiskCodec.decode(badPayload));
+    }
+
+    @Test
     void corruptPayloadMagicVersionAndLengthAreRejected() throws IOException {
         byte[] encoded = LodDiskCodec.encode(summary(0, 0));
 
