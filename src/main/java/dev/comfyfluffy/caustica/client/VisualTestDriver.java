@@ -1271,12 +1271,13 @@ public final class VisualTestDriver {
         prepareOverworld(client, "6000");
         command(client, "gamemode spectator");
         command(client, "forceload add -16 -16 16 16");
-        command(client, "fill -12 119 -12 12 119 12 stone");
+        command(client, "fill -12 119 -28 12 119 12 stone");
         command(client, "fill -8 125 2 8 125 10 stone");
-        command(client, "fill -8 120 10 8 124 10 stone");
+        command(client, "fill -8 120 10 8 124 10 white_wool");
         command(client, "fill -8 120 2 -8 124 10 stone");
         command(client, "fill 8 120 2 8 124 10 stone");
-        command(client, "tp @s 0.5 120.8 -6.5 0 18");
+        command(client, "setblock 0 124 6 minecraft:glowstone");
+        command(client, "tp @s 0.5 120.2 -20.5 0 6");
         step(client, 30, () -> {
             CausticaConfig.Rt.Weather.MODE.set("manual");
             CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
@@ -1285,6 +1286,8 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
             CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
             CausticaConfig.Rt.Weather.WETNESS_BUILD_SECONDS.set(1.0f);
+            CausticaConfig.Rt.Weather.WETNESS_STRENGTH.set(1.0f);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(1.0f);
             CausticaConfig.Rt.Weather.WETNESS_SECONDARY_PROBE.set(false);
             CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(false);
             CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.set(false);
@@ -1394,6 +1397,7 @@ public final class VisualTestDriver {
         command(client, "fill 504 119 -3 508 119 3 water");
         command(client, "fill 510 120 -7 510 124 7 glass");
         command(client, "fill 513 120 2 515 123 4 ice");
+        command(client, "tp @s 502.5 121.3 -6.0 -105 12");
         step(client, 30, () -> {
             CausticaConfig.Rt.Weather.MODE.set("manual");
             CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
@@ -1417,7 +1421,7 @@ public final class VisualTestDriver {
         step(client, 5, () -> {
         });
 
-        command(client, "tp @s 502.5 121.3 -6.0 -75 12");
+        command(client, "tp @s 502.5 121.3 -6.0 -105 12");
         step(client, 30, () -> {
         });
         step(client, 0, () -> CausticaConfig.Rt.Materials.PARALLAX_ENABLED.set(false));
@@ -1446,7 +1450,7 @@ public final class VisualTestDriver {
         });
         captureWithDebug(client, "tail-mips-on");
 
-        command(client, "tp @s 503.5 120.9 -5.5 -65 18");
+        command(client, "tp @s 503.0 120.2 -4.5 -42 18");
         step(client, 30, () -> {
         });
         step(client, 0, () -> CausticaConfig.Rt.Materials.WATER_PBR.set(false));
@@ -1466,7 +1470,7 @@ public final class VisualTestDriver {
         });
         captureWithDebug(client, "dielectric-ggx-on");
 
-        command(client, "tp @s 506.5 121.5 0.5 -90 0");
+        command(client, "tp @s 507.5 121.3 0.5 -90 0");
         step(client, 30, () -> {
         });
         step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_GGX.set(false));
@@ -1481,16 +1485,13 @@ public final class VisualTestDriver {
         command(client, "time set 18000");
         command(client, "tp @s 511.5 121.5 3.5 -90 0");
         step(client, 0, () -> {
-            CausticaConfig.Rt.Exposure.MODE.set("auto");
-            CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.set(true);
+            CausticaConfig.Rt.Exposure.MODE.set("manual");
+            CausticaConfig.Rt.Exposure.MANUAL_EV.set(-13.0f);
+            CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.set(false);
         });
-        step(client, 180, () -> {
+        step(client, 30, () -> {
         });
-        step(client, 0, () -> freezeExposure(client));
         step(client, 5, () -> {
-        });
-        step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.set(false));
-        step(client, 15, () -> {
         });
         captureWithDebug(client, "dielectric-emission-off");
         step(client, 0, () -> CausticaConfig.Rt.Materials.DIELECTRIC_EMISSION.set(true));
