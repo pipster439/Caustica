@@ -16,6 +16,8 @@ public final class LodTileLayout {
     public static final int TILE_BLOCKS = TILE_CHUNKS * 16;
     public static final int NEAR_BAND_CHUNKS = 24;
     public static final int MID_BAND_CHUNKS = 64;
+    /** Distance margin in chunks that keeps a tile on its current stride band while the player moves. */
+    public static final int STRIDE_HYSTERESIS_CHUNKS = 6;
     public static final int QUALITY_LOW = 0;
     public static final int QUALITY_MEDIUM = 1;
     public static final int QUALITY_HIGH = 2;
@@ -67,6 +69,31 @@ public final class LodTileLayout {
             return 4;
         }
         return 8;
+    }
+
+    public static boolean isSupportedStride(int stride) {
+        return stride == 2 || stride == 4 || stride == 8 || stride == 16;
+    }
+
+    /**
+     * Stride selection with distance hysteresis for an existing tile. A resident tile keeps its
+     * current stride while the nearest-chunk distance stays within {@link #STRIDE_HYSTERESIS_CHUNKS}
+     * of the band boundary that separates it from the newly desired stride, preventing repeated
+     * rebuild churn when the player moves back and forth across a band edge. Explicit quality
+     * changes bypass hysteresis by passing {@code currentStride <= 0} or a mismatched quality.
+     */
+    public static int sampleStrideWithHysteresis(int nearestChunkDistance, int nearRadius,
+                                                 int quality, int currentStride) {
+        int desired = sampleStride(nearestChunkDistance, nearRadius, quality);
+        if (currentStride <= 0 || currentStride == desired || !isSupportedStride(currentStride)) {
+            return desired;
+        }
+        if (currentStride < desired) {
+            int shifted = Math.max(0, nearestChunkDistance - STRIDE_HYSTERESIS_CHUNKS);
+            return sampleStride(shifted, nearRadius, quality) <= currentStride ? currentStride : desired;
+        }
+        int shifted = nearestChunkDistance + STRIDE_HYSTERESIS_CHUNKS;
+        return sampleStride(shifted, nearRadius, quality) >= currentStride ? currentStride : desired;
     }
 
     public static int sampleCells(int stride) {

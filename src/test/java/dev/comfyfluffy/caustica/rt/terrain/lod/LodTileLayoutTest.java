@@ -46,6 +46,38 @@ final class LodTileLayoutTest {
     }
 
     @Test
+    void strideHysteresisKeepsResidentBandWithinTheMargin() {
+        int near = 4;
+        assertEquals(2, LodTileLayout.sampleStrideWithHysteresis(near + 25, near,
+                LodTileLayout.QUALITY_MEDIUM, 2));
+        assertEquals(2, LodTileLayout.sampleStrideWithHysteresis(near + 30, near,
+                LodTileLayout.QUALITY_MEDIUM, 2));
+        assertEquals(4, LodTileLayout.sampleStrideWithHysteresis(near + 31, near,
+                LodTileLayout.QUALITY_MEDIUM, 2));
+
+        assertEquals(4, LodTileLayout.sampleStrideWithHysteresis(near + 23, near,
+                LodTileLayout.QUALITY_MEDIUM, 4));
+        assertEquals(4, LodTileLayout.sampleStrideWithHysteresis(near + 19, near,
+                LodTileLayout.QUALITY_MEDIUM, 4));
+        assertEquals(2, LodTileLayout.sampleStrideWithHysteresis(near + 18, near,
+                LodTileLayout.QUALITY_MEDIUM, 4));
+
+        assertEquals(8, LodTileLayout.sampleStrideWithHysteresis(near + 64, near,
+                LodTileLayout.QUALITY_MEDIUM, 8));
+        assertEquals(8, LodTileLayout.sampleStrideWithHysteresis(near + 59, near,
+                LodTileLayout.QUALITY_MEDIUM, 8));
+        assertEquals(4, LodTileLayout.sampleStrideWithHysteresis(near + 58, near,
+                LodTileLayout.QUALITY_MEDIUM, 8));
+        assertEquals(4, LodTileLayout.sampleStrideWithHysteresis(near + 25, near,
+                LodTileLayout.QUALITY_MEDIUM, 0));
+        assertEquals(4, LodTileLayout.sampleStrideWithHysteresis(near + 25, near,
+                LodTileLayout.QUALITY_MEDIUM, 3));
+        assertTrue(LodTileLayout.isSupportedStride(2));
+        assertTrue(LodTileLayout.isSupportedStride(16));
+        assertFalse(LodTileLayout.isSupportedStride(1));
+    }
+
+    @Test
     void sampleCellCountsMatchTheFixedTileSize() {
         assertEquals(32, LodTileLayout.sampleCells(2));
         assertEquals(16, LodTileLayout.sampleCells(4));

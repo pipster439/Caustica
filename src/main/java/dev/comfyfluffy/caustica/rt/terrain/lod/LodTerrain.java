@@ -32,19 +32,25 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * Asynchronous far-terrain LOD manager.
  *
  * <p>Summaries are extracted only on the render thread from loaded client chunks. Coarse tile meshes
- * are built on {@link RtWorkerPool}; their uploads and BLAS builds are submitted to
+ * are built on {@link RtWorkerPool} using the 3D voxel octree mesher when
+ * {@code terrain.lod.octree.enabled} is true (falling back to the column mesher when disabled or
+ * when summaries lack a hierarchy); their uploads and BLAS builds are submitted to
  * {@link RtGpuExecutor}. Completed tiles are published on the render thread into a copy-on-write
- * {@link LodSectionTable}, and the TLAS instance list is rebuilt from that table when ownership or the
- * near rebase changes. Disk loads are strictly asynchronous; a far chunk with neither a loaded column
- * nor a cached summary is a hole until the player visits it or a cache entry becomes available.
- * A tile with any available summaries is meshed with its missing cells left open. Tiles with summary,
- * resident, partial, empty, disk-backed, or in-flight state are tracked for chunk-load transitions;
- * loading a chunk supersedes a disk summary with a live extraction, while unloading removes live
- * summaries. Both transitions invalidate the tile revision so a stale in-flight build cannot publish.
+ * {@link LodSectionTable}, and the TLAS instance list is rebuilt from that table when ownership or
+ * the near rebase changes. Disk loads are strictly asynchronous; a far chunk with neither a loaded
+ * column nor a cached summary is a hole until the player visits it or a cache entry becomes
+ * available. A tile with any available summaries is meshed with its missing cells left open.
+ *
+ * <p>Tile rebuilds keep previous resident geometry visible until the replacement publishes, so
+ * stride changes, chunk load/unload supersessions, edits, and octree toggles swap atomically instead
+ * of leaving holes. Desired tiles are processed nearest-first; moving players keep a resident tile's
+ * current stride while within the distance hysteresis margin, while explicit quality changes bypass
+ * hysteresis. Loading a chunk supersedes a disk summary with a live extraction, while unloading
+ * removes live summaries and waits for disk-cache or extraction results before replacing geometry.
  *
  * <p>Near full-detail terrain always owns the square of chunks returned by
  * {@link LodTileLayout#fullDetailRadius}; LOD tiles start outside that square. A tile that straddles
- * the boundary is kept, and {@link LodMesher} skips the cells overlapping the near-owned chunks. Tile
+ * the boundary is kept, and the mesher skips the cells overlapping the near-owned chunks. Tile
  * geometry is tile-local and the TLAS instance carries only {@code tileOrigin - rebase}, so a rebase
  * never rebuilds a mesh.
  */
@@ -105,6 +111,7 @@ public final class LodTerrain {
     private int activeTasks;
     private volatile long epoch = 1L;
     private long dispatchPass;
+    private boolean hysteresisActive = true;
     private long buildToken;
     private long diskLoadToken;
     private long diskWriteToken;
@@ -165,6 +172,7 @@ public final class LodTerrain {
                 && (!nextNamespace.equals(namespace) || !nextDimension.equals(dimension));
         boolean settingsChanged = !next.equals(settings);
         boolean enabledChanged = next.enabled() != settings.enabled();
+        boolean qualityChanged = next.quality() != settings.quality();
         boolean diskConfigChanged = next.diskCache() != settings.diskCache()
                 || next.diskCacheMaxMiB() != settings.diskCacheMaxMiB();
         boolean meshSettingsChanged = false;
@@ -176,7 +184,8 @@ public final class LodTerrain {
         } else if (settingsChanged) {
             meshSettingsChanged = next.quality() != settings.quality()
                     || next.fullDetailChunks() != settings.fullDetailChunks()
-                    || next.maxDistanceChunks() != settings.maxDistanceChunks();
+                    || next.maxDistanceChunks() != settings.maxDistanceChunks()
+                    || next.octreeEnabled() != settings.octreeEnabled();
             boolean visualSettingsChanged = next.emissive() != settings.emissive()
                     || next.sideMaterials() != settings.sideMaterials()
                     || next.slopeNormals() != settings.slopeNormals()
@@ -191,6 +200,7 @@ public final class LodTerrain {
                 invalidateAllTilesForVisualChange(ctx);
             }
         }
+        hysteresisActive = !qualityChanged;
         if (settings.enabled && settings.diskCache && diskCache == null) {
             long maxBytes = (long) Math.max(1, settings.diskCacheMaxMiB()) * 1024L * 1024L;
             diskCache = new LodDiskCache(FabricLoader.getInstance().getGameDir(), namespace, dimension,
@@ -424,12 +434,18 @@ public final class LodTerrain {
                     LodChunkSummary.keyX(chunkKey), LodChunkSummary.keyZ(chunkKey)).packed());
         }
 
-        LongOpenHashSet staleTiles = new LongOpenHashSet();
+        LongOpenHashSet removedTiles = new LongOpenHashSet();
+        LongOpenHashSet rebuildTiles = new LongOpenHashSet();
         int quality = settings.quality();
         for (LodSectionTable.LodTileGeom geom : resident.values()) {
             LodTileLayout.DesiredTile desired = desiredByKey.get(geom.key.packed());
-            if (desired == null
-                    || desired.sampleStride(near, quality) != geom.stride
+            if (desired == null) {
+                removedTiles.add(geom.key.packed());
+                continue;
+            }
+            int planned = plannedStride(desired, near, quality, geom.stride, geom.quality,
+                    hysteresisActive);
+            if (planned != geom.stride
                     || (ownershipChanged && (maxChanged
                     || (playerMoved || nearChanged)
                     && (LodTileLayout.tileIntersectsNearSquare(geom.key, previousPlayerChunkX,
@@ -439,7 +455,7 @@ public final class LodTerrain {
                     && (LodTileLayout.tileMayBeDistanceClipped(geom.key, previousPlayerChunkX,
                     previousPlayerChunkZ, previousMaxDistance)
                     || LodTileLayout.tileMayBeDistanceClipped(geom.key, pcx, pcz, max)))))) {
-                staleTiles.add(geom.key.packed());
+                rebuildTiles.add(geom.key.packed());
             }
         }
 
@@ -447,8 +463,14 @@ public final class LodTerrain {
             long tileKey = it.nextLong();
             BuildTask task = inFlightTasks.get(tileKey);
             LodTileLayout.DesiredTile desired = desiredByKey.get(tileKey);
-            if (desired == null || task == null
-                    || desired.sampleStride(near, quality) != task.stride
+            if (desired == null || task == null) {
+                removedTiles.add(tileKey);
+                continue;
+            }
+            int planned = plannedStride(desired, near, quality, task.stride, task.quality,
+                    hysteresisActive);
+            if (planned != task.stride
+                    || task.octree != settings.octreeEnabled()
                     || (ownershipChanged && (maxChanged || task.maxDistance != max
                     || (playerMoved || nearChanged)
                     && (LodTileLayout.tileIntersectsNearSquare(task.tile, task.playerChunkX,
@@ -458,11 +480,14 @@ public final class LodTerrain {
                     && (LodTileLayout.tileMayBeDistanceClipped(task.tile, task.playerChunkX,
                     task.playerChunkZ, task.maxDistance)
                     || LodTileLayout.tileMayBeDistanceClipped(task.tile, pcx, pcz, max)))))) {
-                staleTiles.add(tileKey);
+                rebuildTiles.add(tileKey);
             }
         }
-        for (LongIterator it = staleTiles.iterator(); it.hasNext(); ) {
+        for (LongIterator it = removedTiles.iterator(); it.hasNext(); ) {
             invalidateTile(ctx, it.nextLong());
+        }
+        for (LongIterator it = rebuildTiles.iterator(); it.hasNext(); ) {
+            scheduleRebuild(ctx, it.nextLong());
         }
         if (ownershipChanged) {
             emptyTiles.clear();
@@ -598,7 +623,7 @@ public final class LodTerrain {
             pendingDiskWrites.remove(chunkKey);
             int cx = LodChunkSummary.keyX(chunkKey);
             int cz = LodChunkSummary.keyZ(chunkKey);
-            invalidateTile(ctx, LodTileKey.containingChunk(cx, cz).packed());
+            scheduleRebuild(ctx, LodTileKey.containingChunk(cx, cz).packed());
             queueInvalidation(chunkKey);
         }
     }
@@ -695,7 +720,7 @@ public final class LodTerrain {
             LodSectionTable.LodTileGeom geom = new LodSectionTable.LodTileGeom(task.tile,
                     result.prepared.blas.accel, result.prepared.prims,
                     result.prepared.baseX, result.prepared.baseY, result.prepared.baseZ, task.stride,
-                    result.prepared.waterTriBase, task.octree);
+                    result.prepared.waterTriBase, task.octree, task.quality);
             geom.slot = table.allocateSlot();
             table.addInstance(geom, rebaseX, rebaseY, rebaseZ);
             resident.put(tileKey, geom);
@@ -779,6 +804,11 @@ public final class LodTerrain {
                 continue;
             }
             int stride = desired.sampleStride(near, quality);
+            LodSectionTable.LodTileGeom existingGeom = resident.get(tileKey);
+            if (existingGeom != null) {
+                stride = plannedStride(desired, near, quality, existingGeom.stride,
+                        existingGeom.quality, hysteresisActive);
+            }
             LodChunkSummary[] tileSummaries = new LodChunkSummary[16];
             int available = 0;
             for (int localZ = 0; localZ < 4; localZ++) {
@@ -794,13 +824,25 @@ public final class LodTerrain {
                 }
             }
             if (available == 0) {
-                pendingSummaryRebuilds.remove(tileKey);
+                if (hasResident && dirtyPending) {
+                    if (tileAwaitingData(tileKey)) {
+                        continue;
+                    }
+                    invalidateTile(ctx, tileKey);
+                    emptyTiles.add(tileKey);
+                    trackedTiles.add(tileKey);
+                } else {
+                    pendingSummaryRebuilds.remove(tileKey);
+                }
                 continue;
             }
             trackedTiles.add(tileKey);
             boolean partial = available < LodTileLayout.TILE_CHUNKS * LodTileLayout.TILE_CHUNKS;
             if (partial) {
                 partialTiles.add(tileKey);
+                if (hasResident && dirtyPending && tileAwaitingData(tileKey)) {
+                    continue;
+                }
                 if (lastPartialDispatchPass.containsKey(tileKey)
                         && dispatchPass - lastPartialDispatchPass.get(tileKey)
                         < PARTIAL_REBUILD_INTERVAL_PASSES) {
@@ -816,7 +858,7 @@ public final class LodTerrain {
                     neighborStride(desired.key(), -1, 0, near, quality),
                     neighborStride(desired.key(), 0, 1, near, quality),
                     neighborStride(desired.key(), 0, -1, near, quality));
-            dispatchBuild(ctx, desired, stride, tileSummaries, boundary, meshOptions,
+            dispatchBuild(ctx, desired, stride, quality, tileSummaries, boundary, meshOptions,
                     pcx, pcz, near, max, worldMinY, worldHeight,
                     octreeEnabled && tileSupportsOctree(tileSummaries));
             if (partial) {
@@ -867,7 +909,44 @@ public final class LodTerrain {
     private int neighborStride(LodTileKey tile, int deltaX, int deltaZ, int near, int quality) {
         LodTileLayout.DesiredTile neighbor = desiredByKey.get(
                 new LodTileKey(tile.x() + deltaX, tile.z() + deltaZ).packed());
-        return neighbor == null ? 0 : neighbor.sampleStride(near, quality);
+        if (neighbor == null) {
+            return 0;
+        }
+        LodSectionTable.LodTileGeom geom = resident.get(neighbor.key().packed());
+        if (geom != null) {
+            return plannedStride(neighbor, near, quality, geom.stride, geom.quality,
+                    hysteresisActive);
+        }
+        BuildTask task = inFlightTasks.get(neighbor.key().packed());
+        if (task != null) {
+            return plannedStride(neighbor, near, quality, task.stride, task.quality,
+                    hysteresisActive);
+        }
+        return neighbor.sampleStride(near, quality);
+    }
+
+    /** True while any chunk of the tile is still awaiting an extraction or disk-cache result. */
+    private boolean tileAwaitingData(long tileKey) {
+        LodTileKey tile = LodTileKey.fromPacked(tileKey);
+        int firstChunkX = tile.x() * LodTileLayout.TILE_CHUNKS;
+        int firstChunkZ = tile.z() * LodTileLayout.TILE_CHUNKS;
+        for (int localZ = 0; localZ < LodTileLayout.TILE_CHUNKS; localZ++) {
+            for (int localX = 0; localX < LodTileLayout.TILE_CHUNKS; localX++) {
+                long chunkKey = LodChunkSummary.key(firstChunkX + localX, firstChunkZ + localZ);
+                if (pendingExtractions.contains(chunkKey) || diskLoading.contains(chunkKey)) {
+                    return true;
+                }
+                if (diskCache != null && !diskMisses.contains(chunkKey)
+                        && !pendingInvalidations.contains(chunkKey)
+                        && !scheduledInvalidations.contains(chunkKey)
+                        && !pendingDiskWrites.containsKey(chunkKey)
+                        && !diskWritesInFlight.contains(chunkKey)
+                        && !loadedChunks.contains(chunkKey)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private LodChunkSummary summaryFor(RtContext ctx, ClientLevel level, ClientChunkCache chunkSource,
@@ -929,7 +1008,8 @@ public final class LodTerrain {
     }
 
     private void dispatchBuild(RtContext ctx, LodTileLayout.DesiredTile desired, int stride,
-                               LodChunkSummary[] summaries, LodMesher.BoundaryContext boundary,
+                               int quality, LodChunkSummary[] summaries,
+                               LodMesher.BoundaryContext boundary,
                                LodMesher.Options meshOptions,
                                int pcx, int pcz, int near, int max, int worldMinY,
                                int worldHeight, boolean octree) {
@@ -938,7 +1018,7 @@ public final class LodTerrain {
         trackedTiles.add(tileKey);
         long tileRevision = currentTileRevision(tileKey);
         BuildTask task = new BuildTask(desired.key(), token, tileRevision, epoch, stride,
-                pcx, pcz, near, max, ctx, octree);
+                pcx, pcz, near, max, ctx, octree, quality);
         inFlight.put(tileKey, token);
         inFlightTasks.put(tileKey, task);
         beginActiveTask(tileKey);
@@ -1087,6 +1167,40 @@ public final class LodTerrain {
 
     private void bumpTileRevision(long tileKey) {
         tileRevisions.merge(tileKey, 1L, Long::sum);
+    }
+
+    private int plannedStride(LodTileLayout.DesiredTile desired, int near, int quality,
+                              int currentStride, int currentQuality, boolean allowHysteresis) {
+        if (currentStride <= 0 || currentQuality != quality || !allowHysteresis) {
+            return desired.sampleStride(near, quality);
+        }
+        return LodTileLayout.sampleStrideWithHysteresis(
+                desired.nearestChunkDistance(), near, quality, currentStride);
+    }
+
+    /**
+     * Keep visible geometry in place while scheduling a replacement build. In-flight work for the
+     * tile is cancelled through the revision bump; the resident geometry is retired atomically when
+     * the replacement publishes.
+     */
+    private void scheduleRebuild(RtContext ctx, long tileKey) {
+        if (!desiredKeys.contains(tileKey)) {
+            invalidateTile(ctx, tileKey);
+            return;
+        }
+        bumpTileRevision(tileKey);
+        inFlight.remove(tileKey);
+        inFlightTasks.remove(tileKey);
+        emptyTiles.remove(tileKey);
+        partialTiles.remove(tileKey);
+        lastPartialDispatchPass.remove(tileKey);
+        lastPartialAvailable.remove(tileKey);
+        if (resident.containsKey(tileKey)) {
+            pendingSummaryRebuilds.add(tileKey);
+            trackedTiles.add(tileKey);
+        } else {
+            pendingSummaryRebuilds.remove(tileKey);
+        }
     }
 
     /**
@@ -1244,7 +1358,7 @@ public final class LodTerrain {
             }
             clearDiskMissIfSafe(chunkKey);
             if (hadSummary || tileHasLoadSensitiveState(tileKey)) {
-                invalidateTile(ctx, tileKey);
+                scheduleRebuild(ctx, tileKey);
                 trackedTiles.add(tileKey);
             }
         } else {
@@ -1258,7 +1372,7 @@ public final class LodTerrain {
             }
             if (hadLiveSummary || diskSummaries.contains(chunkKey)
                     || tileHasLoadSensitiveState(tileKey)) {
-                invalidateTile(ctx, tileKey);
+                scheduleRebuild(ctx, tileKey);
                 trackedTiles.add(tileKey);
             }
         }
@@ -1623,6 +1737,7 @@ public final class LodTerrain {
         nearRadius = -1;
         maxDistance = -1;
         instanceRevision++;
+        hysteresisActive = true;
         tileRevisions.clear();
         if (preserveDiskState) {
             synchronized (dirtyLock) {
@@ -1648,7 +1763,7 @@ public final class LodTerrain {
 
     private record BuildTask(LodTileKey tile, long token, long tileRevision, long epoch, int stride,
                              int playerChunkX, int playerChunkZ, int nearRadius, int maxDistance,
-                             RtContext ctx, boolean octree) {
+                             RtContext ctx, boolean octree, int quality) {
     }
 
     private record BuildResult(BuildTask task, LodTileBuilder.PreparedTile prepared,
