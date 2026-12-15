@@ -1173,7 +1173,7 @@ public final class VisualTestDriver {
         step(client, 40, () -> {
         });
         captureWithDebug(client, "dynamic-quality-weighted-ris");
-        step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(1));
+        step(client, 1, () -> CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY.set(2));
     }
 
     private static void buildLightningAb(Minecraft client) {

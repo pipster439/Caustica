@@ -30,9 +30,9 @@ final class RtReservoirBufferTest {
         assertEquals(0.5f, RtReservoirBuffer.reuseStrength(RtReservoirBuffer.QUALITY_LOW));
         assertEquals(0.75f, RtReservoirBuffer.reuseStrength(RtReservoirBuffer.QUALITY_MEDIUM));
         assertEquals(1.0f, RtReservoirBuffer.reuseStrength(RtReservoirBuffer.QUALITY_HIGH));
-        assertEquals(16.0f, RtReservoirBuffer.maxSampleCount(RtReservoirBuffer.QUALITY_LOW));
-        assertEquals(32.0f, RtReservoirBuffer.maxSampleCount(RtReservoirBuffer.QUALITY_MEDIUM));
-        assertEquals(64.0f, RtReservoirBuffer.maxSampleCount(RtReservoirBuffer.QUALITY_HIGH));
+        assertEquals(10.0f, RtReservoirBuffer.maxSampleCount(RtReservoirBuffer.QUALITY_LOW));
+        assertEquals(16.0f, RtReservoirBuffer.maxSampleCount(RtReservoirBuffer.QUALITY_MEDIUM));
+        assertEquals(20.0f, RtReservoirBuffer.maxSampleCount(RtReservoirBuffer.QUALITY_HIGH));
     }
 
     @Test

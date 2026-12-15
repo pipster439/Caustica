@@ -1185,9 +1185,10 @@ public final class CausticaConfig {
             /**
              * 0 = Uniform 1-of-N selection, 1 = intensity/range-weighted Vose alias proposal (one
              * sample), 2 = weighted alias RIS over four candidates with one shadow ray on the winner.
+             * Defaults to 2 (Weighted RIS) to reduce moving-light noise and flicker.
              */
             public static final IntSetting DYNAMIC_LIGHT_QUALITY =
-                    intChoice("caustica.rt.dynamicLightQuality", "lights.dynamic.quality", 1,
+                    intChoice("caustica.rt.dynamicLightQuality", "lights.dynamic.quality", 2,
                             List.of(0, 1, 2));
             public static final FloatSetting DYNAMIC_LIGHT_BRIGHTNESS =
                     clampedFloat("caustica.rt.dynamicLightBrightness",

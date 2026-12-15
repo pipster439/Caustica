@@ -99,7 +99,8 @@ public bool restirActive() {
 }
 
 // Quality tiers mirror RtReservoirBuffer: Low = 4 cardinal taps, Medium = 8 taps at radius 1,
-// High = 8 taps at radius 2; reuse strength and effective-M cap grow with quality.
+// High = 8 taps at radius 2; reuse strength and effective-M cap grow with quality. The effective-M
+// cap stays in the 10-20 range so temporal history cannot ghost moving lights or stale visibility.
 public RestirSettings restirSettings() {
     RestirSettings s;
     uint config = pc.restirConfig;
@@ -116,17 +117,17 @@ public RestirSettings restirSettings() {
         s.spatialRadius = 1u;
         s.spatialSamples = 4u;
         s.reuseStrength = 0.5;
-        s.maxM = 16.0;
+        s.maxM = 10.0;
     } else if (s.quality == 1u) {
         s.spatialRadius = 1u;
         s.spatialSamples = 8u;
         s.reuseStrength = 0.75;
-        s.maxM = 32.0;
+        s.maxM = 16.0;
     } else {
         s.spatialRadius = 2u;
         s.spatialSamples = 8u;
         s.reuseStrength = 1.0;
-        s.maxM = 64.0;
+        s.maxM = 20.0;
     }
     return s;
 }

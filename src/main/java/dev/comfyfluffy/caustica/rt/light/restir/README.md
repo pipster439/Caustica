@@ -16,7 +16,7 @@ GPU ping-pong storage for primary-hit ReSTIR DI emitter reservoirs, one 64-byte 
 
 - Record layout and bytes match `RestirReservoir` in `shaders/pipelines/world/lighting.slang`.
 - `packConfig` bit layout matches `WorldPushConstants.restirConfig` and `lighting.slang`'s `RESTIR_CONFIG_*` constants.
-- Quality tiers match `restirSettings()` in `lighting.slang`: Low = 4 spatial taps at radius 1 (`reuseStrength 0.5`, `maxM 16`), Medium = 8 taps at radius 1 (`0.75`, `32`), High = 8 taps at radius 2 (`1.0`, `64`).
+- Quality tiers match `restirSettings()` in `lighting.slang`: Low = 4 spatial taps at radius 1 (`reuseStrength 0.5`, `maxM 10`), Medium = 8 taps at radius 1 (`0.75`, `16`), High = 8 taps at radius 2 (`1.0`, `20`).
 - Each slot's `TrackedGraphicsUse` records the latest frame referencing it; replacement slots are retired with `retireAfterGraphics` so earlier frames never observe freed storage.
 
 ## Side Effects

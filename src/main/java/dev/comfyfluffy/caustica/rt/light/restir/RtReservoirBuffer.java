@@ -73,7 +73,7 @@ public final class RtReservoirBuffer {
 
     public static float maxSampleCount(int quality) {
         int q = Math.clamp(quality, QUALITY_LOW, QUALITY_HIGH);
-        return q == QUALITY_LOW ? 16.0f : (q == QUALITY_MEDIUM ? 32.0f : 64.0f);
+        return q == QUALITY_LOW ? 10.0f : (q == QUALITY_MEDIUM ? 16.0f : 20.0f);
     }
 
     /**

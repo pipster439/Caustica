@@ -476,17 +476,19 @@ final class CausticaConfigTest {
     void dynamicLightQualityAcceptsConfiguredTiersAndClampsInvalidValues() {
         CausticaConfig.ensureRegistered();
         CausticaConfig.IntSetting quality = CausticaConfig.Rt.Lights.DYNAMIC_LIGHT_QUALITY;
-        assertEquals(1, quality.defaultValue());
+        assertEquals(2, quality.defaultValue());
         int previous = quality.value();
         try {
             quality.set(0);
             assertEquals(0, quality.value());
+            quality.set(1);
+            assertEquals(1, quality.value());
             quality.set(2);
             assertEquals(2, quality.value());
             quality.set(7);
-            assertEquals(1, quality.value());
+            assertEquals(2, quality.value());
             quality.set(-3);
-            assertEquals(1, quality.value());
+            assertEquals(2, quality.value());
         } finally {
             quality.set(previous);
         }

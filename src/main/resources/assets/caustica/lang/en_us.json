@@ -88,7 +88,7 @@
 	"caustica.options.lighting.heldItemLighting": "Held Item Lighting",
 	"caustica.options.lighting.heldItemLighting.tooltip": "Light the first-person held item from its own emission and nearby dynamic lights instead of only static block light.",
 	"caustica.options.lighting.dynamicLightQuality": "Dynamic Light Sampling",
-	"caustica.options.lighting.dynamicLightQuality.tooltip": "How dynamic lights are proposed for direct lighting. Uniform samples one light uniformly. Weighted samples one light from an intensity and range weighted alias table. Weighted RIS resamples four weighted candidates and traces one shadow ray for the winner, reducing noise with many lights.",
+	"caustica.options.lighting.dynamicLightQuality.tooltip": "How dynamic lights are proposed for direct lighting. Uniform samples one light uniformly. Weighted samples one light from an intensity and range weighted alias table. Weighted RIS resamples four weighted candidates and traces one shadow ray for the winner, reducing noise and flicker with many lights; it is the default.",
 	"caustica.options.lighting.dynamicLightQuality.uniform": "Uniform",
 	"caustica.options.lighting.dynamicLightQuality.weighted": "Weighted",
 	"caustica.options.lighting.dynamicLightQuality.weightedRis": "Weighted RIS",
