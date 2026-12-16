@@ -404,6 +404,7 @@ public struct RainSurface {
     public float snow;
 };
 
+[noinline]
 public RainSurface rainApplySurfaceWetness(
         RainState rain,
         uint material,

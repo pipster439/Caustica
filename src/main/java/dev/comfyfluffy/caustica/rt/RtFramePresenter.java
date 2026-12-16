@@ -126,7 +126,7 @@ public final class RtFramePresenter {
             if (capacityLimitedCount <= 0) {
                 return;
             }
-            ensureCapacity(device, swapchainImages.size() + 1, capacityLimitedCount);
+            ensureCapacity(device, Math.max(16, swapchainImages.size() * 3), capacityLimitedCount);
             for (int i = 0; i < capacityLimitedCount; i++) {
                 // null = no captured RT frame this tick (menu/loading/transition — routine, not a bug): fall
                 // back to duplicating the real frame for just this one frame. A genuine FG failure instead

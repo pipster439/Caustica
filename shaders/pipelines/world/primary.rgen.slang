@@ -28,6 +28,23 @@ import rain;
 // Primary dielectric interface emission consumed by Pass A and handed to Pass B through outImage's
 // rgba16f scratch slot (Pass B reads it before overwriting outImage with the final pixel radiance).
 public static float3 gv_primaryInterfaceEmission = float3(0.0, 0.0, 0.0);
+// When an air primary camera ray misses geometry, Pass A preserves the evaluated sky.rmiss radiance
+// directly in outImage so Pass B can composite cameraMedia without tracing the same sky ray again.
+public static bool gv_primarySkyMiss = false;
+public static float3 gv_primarySkyRadiance = float3(0.0, 0.0, 0.0);
+// True when bounce 0 reached an eligible near opaque surface for the dedicated ReSTIR GI pass.
+public static bool gv_primaryGiEligible = false;
+// Cached air primary opaque hit handed to Pass B via PackedPathSegment + guide images so Pass B
+// does not re-trace bounce 0 or re-run rain wetness.
+public static bool gv_primaryOpaqueCached = false;
+public static float3 gv_primaryHitPos = float3(0.0, 0.0, 0.0);
+public static float3 gv_primaryF0 = float3(0.04, 0.04, 0.04);
+public static float3 gv_primaryAlbedo = float3(0.0, 0.0, 0.0);
+public static float gv_primaryEmission = 0.0;
+public static float gv_primarySss = 0.0;
+public static float gv_primaryHitT = 0.0;
+public static bool gv_primaryFarLod = false;
+public static bool gv_primaryEmitterInList = false;
 
 // Pass A only needs the primary hit for guides. Closest-hit leaves the raw material in the payload;
 // this stage applies the wet response exactly once after it knows the hit position and can cast the
@@ -77,6 +94,10 @@ public PathSegment tracePrimary(PathSegment seg,
                 gv_isSky = true;
                 gv_motionObjDisp = float3(0.0, 0.0, 0.0);
                 gv_spec = makeSpecSurface(gv_hitCamRel, gv_normal, 1.0, SKY_SPEC_ALBEDO);
+                if (!medium.current.water) {
+                    gv_primarySkyMiss = true;
+                    gv_primarySkyRadiance = payloadSky();
+                }
             }
             return terminal;
         }
@@ -143,6 +164,21 @@ public PathSegment tracePrimary(PathSegment seg,
                             float3(payload.motionPrev), guideRoughness,
                             rrSpecularAlbedo(rainSurface.f0, guideRoughness,
                                     dot(rainSurface.normal, v)));
+                    if (material == MATERIAL_OPAQUE && !payloadFarLod()
+                            && luminance(diffAlb) > 1.0e-4 && !exactSpecular) {
+                        gv_primaryGiEligible = true;
+                    }
+                    if (material == MATERIAL_OPAQUE && !medium.current.water) {
+                        gv_primaryOpaqueCached = true;
+                        gv_primaryHitPos = hitPos;
+                        gv_primaryF0 = rainSurface.f0;
+                        gv_primaryAlbedo = rainSurface.albedo;
+                        gv_primaryEmission = payloadEmission();
+                        gv_primarySss = payloadSss();
+                        gv_primaryHitT = payload.hitT;
+                        gv_primaryFarLod = payloadFarLod();
+                        gv_primaryEmitterInList = payloadEmitterInList();
+                    }
                 }
             }
 
@@ -338,10 +374,51 @@ void main() {
             cameraMedium, 0.0, rayConeSpread, seed, 0, true);
     uint nextRecord;
     gv_primaryInterfaceEmission = float3(0.0, 0.0, 0.0);
+    gv_primarySkyMiss = false;
+    gv_primarySkyRadiance = float3(0.0, 0.0, 0.0);
+    gv_primaryGiEligible = false;
+    gv_primaryOpaqueCached = false;
+    gv_primaryHitPos = float3(0.0, 0.0, 0.0);
+    gv_primaryF0 = float3(0.04, 0.04, 0.04);
+    gv_primaryAlbedo = float3(0.0, 0.0, 0.0);
+    gv_primaryEmission = 0.0;
+    gv_primarySss = 0.0;
+    gv_primaryHitT = 0.0;
+    gv_primaryFarLod = false;
+    gv_primaryEmitterInList = false;
     PathSegment terminal = tracePrimary(
             current, queue, splitRecord, nextRecord);
-    queue[pixelIndex] = packPathSegment(terminal, nextRecord);
-    outImage[dispatchIndex] = float4(gv_primaryInterfaceEmission, 1.0);
+    PackedPathSegment packedTerminal = packPathSegment(terminal, nextRecord);
+    if (gv_primaryGiEligible) {
+        packedTerminal.pathFlags |= PATH_FLAG_PRIMARY_OPAQUE_GI_ELIGIBLE;
+    }
+    if (gv_primaryOpaqueCached && nextRecord == PATH_NO_NEXT) {
+        packedTerminal.ro = gv_primaryHitPos;
+        packedTerminal.throughput = packRgb9e5(gv_primaryF0);
+        packedTerminal.currentExtinction = packHalf2(float2(gv_primarySss, gv_primaryHitT));
+        packedTerminal.outerExtinction = packRgb9e5(gv_primaryAlbedo);
+        packedTerminal.mediumIors = asuint(gv_primaryEmission);
+        float hitConeWidth = max(terminal.rayConeWidth
+                + max(terminal.rayConeSpread, RAY_CONE_MIN_SPREAD) * max(gv_primaryHitT, 0.0),
+                RAY_CONE_MIN_WIDTH);
+        packedTerminal.rayCone = packHalf2(float2(hitConeWidth, terminal.rayConeSpread));
+        packedTerminal.pathFlags |= PATH_FLAG_PRIMARY_OPAQUE_CACHED;
+        if (gv_primaryFarLod) {
+            packedTerminal.pathFlags |= PATH_FLAG_PRIMARY_FAR_LOD;
+        }
+        if (gv_primaryEmitterInList) {
+            packedTerminal.pathFlags |= PATH_FLAG_PRIMARY_EMITTER_IN_LIST;
+        }
+    }
+    if (gv_primarySkyMiss) {
+        packedTerminal.pathFlags |= PATH_FLAG_PRIMARY_SKY_MISS;
+        float preExposure = max(worldPush.preExposure, 1.0e-6);
+        outImage[dispatchIndex] = float4(
+                clamp(gv_primarySkyRadiance * preExposure, float3(0.0), float3(HALF_MAX)), 1.0);
+    } else {
+        outImage[dispatchIndex] = float4(gv_primaryInterfaceEmission, 1.0);
+    }
+    queue[pixelIndex] = packedTerminal;
 
     writeGuides(pix, dir, jndc, size, rayConeSpread, cameraMedium.current.water);
 }

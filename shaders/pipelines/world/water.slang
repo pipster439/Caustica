@@ -70,8 +70,6 @@ public float waterWaveLodWeight(float wavelength, float footprint) {
 // gradient — the trigonometry is shared, but the chain-rule work is not free.
 public void waterWaveSpectrum<let WITH_DT : int>(float2 p, float t, float footprint,
                                           out float2 grad, out float2 gradDt) {
-    // Per-wave steepness a·k: gentle in the long swell, concentrated in the mid/short chop.
-    const float Q[WAVE_COUNT] = { 0.030, 0.035, 0.042, 0.050, 0.060, 0.065, 0.065, 0.058, 0.048, 0.038 };
     t *= WAVE_SPEED;
     grad = float2(0.0, 0.0);
     gradDt = float2(0.0, 0.0);
@@ -80,13 +78,16 @@ public void waterWaveSpectrum<let WITH_DT : int>(float2 p, float t, float footpr
     for (int i = 0; i < WAVE_COUNT; i++) {
         float lodWeight = waterWaveLodWeight(lambda, footprint);
         if (lodWeight <= 0.0) break;
+        float fi = float(i);
+        // Analytic per-wave steepness a*k: gentle in the long swell, peaked in mid/short chop.
+        float qSteepness = 0.028 + 0.038 * exp(-0.095 * (fi - 5.4) * (fi - 5.4));
         float k = 2.0 * PI / lambda;
         float w = sqrt(WAVE_G * k);   // deep-water dispersion: phase speed √(g/k)
         // Heading: deterministic irregular spread about the wind, widening down the spectrum.
-        float spread = (0.15 + 0.11 * float(i)) * sin(float(i) * 2.4 + 1.3);
+        float spread = (0.15 + 0.11 * fi) * sin(fi * 2.4 + 1.3);
         float cs = cos(spread), sn = sin(spread);
         float2 d = float2(WAVE_WIND.x * cs - WAVE_WIND.y * sn, WAVE_WIND.x * sn + WAVE_WIND.y * cs);
-        float ph = k * dot(d, p) - w * t + 1.7 * float(i) * float(i);
+        float ph = k * dot(d, p) - w * t + 1.7 * fi * fi;
         float2 dph = k * d;
         float phDt = -w;                      // ∂φ/∂t
         float2 dphDt = float2(0.0, 0.0);      // ∂(∇φ)/∂t
@@ -101,12 +102,12 @@ public void waterWaveSpectrum<let WITH_DT : int>(float2 p, float t, float footpr
                 dphDt = (-WAVE_MEANDER * sin(wph) * wphDt * 0.4 * k) * pd;
             }
         }
-        float S = 1.2 + 0.12 * float(i); // crest sharpness: the short chop is choppier
+        float S = 1.2 + 0.12 * fi; // crest sharpness: the short chop is choppier
         float sinPh = sin(ph);
         float cosPh = cos(ph);
         float e = exp(S * (sinPh - 1.0));
         // a = Q/k; ∇h = a·S·cos φ·e^{S(sin φ−1)}·∇φ
-        float amplitude = lodWeight * (Q[i] / k) * S;
+        float amplitude = lodWeight * (qSteepness / k) * S;
         grad += amplitude * cosPh * e * dph;
         if (WITH_DT != 0) {
             // ∂/∂t of the term above, chain-ruled through φ and ∇φ.
@@ -119,13 +120,16 @@ public void waterWaveSpectrum<let WITH_DT : int>(float2 p, float t, float footpr
     gradDt *= WATER_WAVE_STRENGTH;
 }
 
-public float2 waterWaveGrad(float2 p, float t, float footprint) {
+public float2 waterWaveGradPush(float2 p, float t, float footprint,
+                                uint worldFlags, uint64_t ambientEffectsAddr) {
     float2 grad, gradDt;
     waterWaveSpectrum<0>(p, t, footprint, grad, gradDt);
-    // Drip-excited concentric ripples ride the same gradient field as the wind spectrum so
-    // reflections, refraction blur, and caustics all react to the same wave event.
-    grad += ambientRippleGradientAt(p, t, footprint);
+    grad += ambientRippleGradientAtPush(p, t, footprint, worldFlags, ambientEffectsAddr);
     return grad;
+}
+
+public float2 waterWaveGrad(float2 p, float t, float footprint) {
+    return waterWaveGradPush(p, t, footprint, worldPush.flags, worldPush.ambientEffectsAddr);
 }
 
 public float2 waterWaveGrad(float2 p, float t) {
@@ -216,8 +220,9 @@ float2 waterCausticExtraGrad(float2 p, float t) {
     return amplitude * cosPh * e * (k * d) * WATER_WAVE_STRENGTH;
 }
 
-float2 waterCausticGrad(float2 p, float t, int quality) {
-    float2 grad = waterWaveGrad(p, t);
+float2 waterCausticGradPush(float2 p, float t, int quality,
+                            uint worldFlags, uint64_t ambientEffectsAddr) {
+    float2 grad = waterWaveGradPush(p, t, 0.0, worldFlags, ambientEffectsAddr);
     if (quality >= 2) {
         grad += waterCausticExtraGrad(p, t);
     }
@@ -236,8 +241,10 @@ float causticFocus(float2 base, float3 inc, float h, float ior, float eps,
     return min(focus, CAUSTIC_MAX);
 }
 
-public float3 waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
-    int quality = weatherCausticQuality(worldPush);
+[noinline]
+public float3 waterCausticEval(float3 exitPos, float3 lightDir, float waterDist,
+                               int quality, float t, float2 waterAnchor,
+                               uint worldFlags, uint64_t ambientEffectsAddr) {
     if (quality < 0) {
         return float3(1.0);
     }
@@ -248,22 +255,27 @@ public float3 waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
         return float3(1.0);
     }
     float h = max(waterDist * lightDir.y, 0.05); // vertical depth of the receiver below the exit point
-    float t = worldPush.waterParams.w;
     float3 inc = -lightDir;
-    float2 base = exitPos.xz + worldPush.waterAnchor.xy;  // world-stable wave domain (same as applyWaterWaves)
+    float2 base = exitPos.xz + waterAnchor;  // world-stable wave domain (same as applyWaterWaves)
     float eps = quality == 0 ? CAUSTIC_EPS_LOW
             : (quality == 1 ? CAUSTIC_EPS : CAUSTIC_EPS_HIGH);
     // The wave slope field does not depend on the spectral IOR, so sample it once per finite-difference
-    // corner and reuse the gradients across every spectral channel.
-    float2 grads[3] = {};
+    // corner and reuse the gradients across every spectral channel without an indexed local array.
+    float2 g0 = float2(0.0);
+    float2 gx = float2(0.0);
+    float2 gz = float2(0.0);
     [loop]
     for (int k = 0; k < 3; ++k) {
         float2 offset = k == 1 ? float2(eps, 0.0) : (k == 2 ? float2(0.0, eps) : float2(0.0, 0.0));
-        grads[k] = waterCausticGrad(base + offset, t, quality);
+        float2 g = waterCausticGradPush(base + offset, t, quality, worldFlags, ambientEffectsAddr);
+        if (k == 0) {
+            g0 = g;
+        } else if (k == 1) {
+            gx = g;
+        } else {
+            gz = g;
+        }
     }
-    float2 g0 = grads[0];
-    float2 gx = grads[1];
-    float2 gz = grads[2];
     float neutral = causticFocus(base, inc, h, WATER_IOR, eps, g0, gx, gz);
     if (quality == 0) {
         return float3(lerp(1.0, neutral, fade));
@@ -291,6 +303,15 @@ public float3 waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
     float luma = max(dot(caustic, ACESCG_LUMA), 1.0e-4);
     caustic *= dot(target, ACESCG_LUMA) / luma;
     return clamp(caustic, float3(0.0), float3(CAUSTIC_MAX));
+}
+
+public float3 waterCausticPush(float3 exitPos, float3 lightDir, float waterDist, WorldPush push) {
+    return waterCausticEval(exitPos, lightDir, waterDist, weatherCausticQuality(push),
+            push.waterParams.w, push.waterAnchor.xy, push.flags, push.ambientEffectsAddr);
+}
+
+public float3 waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
+    return waterCausticPush(exitPos, lightDir, waterDist, worldPush);
 }
 
 // Radiance scattered toward the viewer by one water segment. `surfaceSkyRadiance` is the sky

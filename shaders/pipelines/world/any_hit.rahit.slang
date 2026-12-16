@@ -27,23 +27,13 @@ static const float ENTITY_ALPHA_CUTOFF = 0.1; // entities: only discard near-ful
 // tinted pane still absorbs its own color on top of this.
 static const float TRANSLUCENT_NEUTRAL_EXTINCTION = 0.15;
 
-// Progressive 8x8 blue-noise-style alpha threshold pattern, with a golden-ratio temporal rotation. This keeps
-// translucent entity hits stochastic, but trades per-pixel white noise for a stable spatial distribution
-// that temporal upscaling can integrate with less sparkle.
-static const float ALPHA_DITHER_8X8[64] = {
-    0.281250, 0.968750, 0.375000, 0.859375, 0.250000, 0.937500, 0.406250, 0.812500,
-    0.593750, 0.187500, 0.734375, 0.046875, 0.578125, 0.218750, 0.703125, 0.015625,
-    0.453125, 0.765625, 0.328125, 0.921875, 0.484375, 0.796875, 0.343750, 0.890625,
-    0.640625, 0.093750, 0.546875, 0.156250, 0.671875, 0.078125, 0.515625, 0.125000,
-    0.265625, 0.953125, 0.421875, 0.828125, 0.296875, 0.984375, 0.390625, 0.843750,
-    0.562500, 0.234375, 0.687500, 0.000000, 0.609375, 0.203125, 0.718750, 0.031250,
-    0.468750, 0.781250, 0.359375, 0.875000, 0.437500, 0.750000, 0.312500, 0.906250,
-    0.656250, 0.062500, 0.500000, 0.140625, 0.625000, 0.109375, 0.531250, 0.171875
-};
-
+// Interleaved gradient noise alpha threshold with a golden-ratio temporal rotation. Keeps
+// translucent entity hits stochastic with a high-frequency spatial pattern without materializing a
+// lookup table into per-thread local memory during any-hit traversal.
 float alphaDitherThreshold(uint salt) {
-    uint2 p = (DispatchRaysIndex().xy + uint2(salt * 3u, salt * 5u)) & uint2(7u, 7u);
-    float base = ALPHA_DITHER_8X8[int(p.y * 8u + p.x)];
+    float2 p = float2(DispatchRaysIndex().xy)
+            + float2(float(salt & 63u) * 3.0, float((salt >> 6u) & 63u) * 5.0);
+    float base = frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
     return frac(base + float((pc.frameIndex + salt) & 255u) * 0.61803398875);
 }
 

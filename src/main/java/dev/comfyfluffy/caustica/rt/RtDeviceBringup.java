@@ -439,7 +439,11 @@ public final class RtDeviceBringup {
                 feature.struct().findOrCreateStructInPNextChain(available, stack);
             }
 
-            boolean hasSerExt = physicalDevice.hasDeviceExtension(
+            // Opt-in EXT SER: Caustica uses a single closest-hit shader across terrain and entity
+            // hits, so reordering across the full indirect bounce state incurs register-spill cost
+            // unless explicitly requested via -Dcaustica.rt.ser=true.
+            boolean serAllowed = Boolean.parseBoolean(System.getProperty("caustica.rt.ser", "false"));
+            boolean hasSerExt = serAllowed && physicalDevice.hasDeviceExtension(
                     VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME);
             if (hasSerExt) {
                 SER_EXT_FEATURE.struct().findOrCreateStructInPNextChain(available, stack);

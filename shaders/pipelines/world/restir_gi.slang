@@ -79,8 +79,9 @@ public bool restirGiActive() {
     return (pc.restirGiConfig & RESTIR_GI_CONFIG_ENABLED) != 0u && pc.restirGiCurrAddr != 0;
 }
 
-// Quality tiers mirror RtGiReservoirBuffer: Low = half-res, 1 candidate, 4 spatial taps radius 1;
-// Medium = half-res, 2 candidates, 8 taps radius 1; High = full-res, 2 candidates, 8 taps radius 2.
+// Quality tiers: Low = half-res, 1 candidate, 2 spatial taps radius 1;
+// Medium = half-res, 1 steady-state candidate (2 while converging/disoccluded), 6 taps radius 2;
+// High = full-res, 2 candidates, 6 taps radius 2.
 // The full-res override bit forces full-resolution reservoirs at any quality tier.
 public RestirGiSettings restirGiSettings() {
     RestirGiSettings s;
@@ -97,19 +98,19 @@ public RestirGiSettings restirGiSettings() {
     if (s.quality == 0u) {
         s.candidateCount = 1u;
         s.spatialRadius = 1u;
-        s.spatialSamples = 4u;
+        s.spatialSamples = 2u;
         s.reuseStrength = 0.5;
         s.maxM = 8.0;
     } else if (s.quality == 1u) {
-        s.candidateCount = 2u;
-        s.spatialRadius = 1u;
-        s.spatialSamples = 8u;
+        s.candidateCount = 1u;
+        s.spatialRadius = 2u;
+        s.spatialSamples = 6u;
         s.reuseStrength = 0.75;
         s.maxM = 16.0;
     } else {
         s.candidateCount = 2u;
         s.spatialRadius = 2u;
-        s.spatialSamples = 8u;
+        s.spatialSamples = 6u;
         s.reuseStrength = 1.0;
         s.maxM = 20.0;
     }
@@ -150,6 +151,14 @@ public RestirGiReservoir restirGiLoadRecord(uint index) {
     return ConstPtr<RestirGiReservoir>(pc.restirGiPrevAddr)[index];
 }
 
+public RestirGiReservoir restirGiLoadCurrentRecord(uint index) {
+    RestirGiReservoir rec = {};
+    if (pc.restirGiCurrAddr == 0) {
+        return rec;
+    }
+    return ConstPtr<RestirGiReservoir>(pc.restirGiCurrAddr)[index];
+}
+
 public void restirGiStoreRecord(uint index, RestirGiReservoir rec) {
     if (pc.restirGiCurrAddr != 0) {
         DevicePtr<RestirGiReservoir>(pc.restirGiCurrAddr)[index] = rec;
@@ -164,7 +173,7 @@ public bool restirGiRecordFinite(RestirGiReservoir rec) {
 
 public bool restirGiPrimaryMatches(RestirGiReservoir rec, uint frameTag, float3 primaryNormal,
                                    float3 currentPrimaryRelPrevCam, float depth,
-                                   float minNormalCos, float depthScale) {
+                                   float minNormalCos, float depthScale, float lateralScale) {
     if (!restirGiRecordFinite(rec)) {
         return false;
     }
@@ -175,21 +184,31 @@ public bool restirGiPrimaryMatches(RestirGiReservoir rec, uint frameTag, float3 
     if (dot(previousNormal, primaryNormal) < minNormalCos) {
         return false;
     }
-    float tolerance = max(RESTIR_GI_MIN_SURFACE_TOLERANCE, depth * depthScale);
+    float planeTol = max(RESTIR_GI_MIN_SURFACE_TOLERANCE, depth * depthScale);
     float3 delta = rec.primaryHitCamRel - currentPrimaryRelPrevCam;
-    return dot(delta, delta) <= tolerance * tolerance;
+    float planeDist = abs(dot(delta, primaryNormal));
+    if (planeDist > planeTol) {
+        return false;
+    }
+    float lateralTol = max(planeTol * 6.0, depth * lateralScale);
+    return dot(delta, delta) <= lateralTol * lateralTol;
 }
 
-// Cloud-deck transmittance over one slab-crossing segment. Only invoked when the segment actually
-// intersects the deck; two midpoint density samples approximate the deck optical depth used by the
-// main path's cloud march while keeping reservoir validation cheap.
-float restirGiCloudDeckTransmittance(float3 ro, float3 rd, float tMax, bool high) {
-    bool enabled = high ? weatherHighCloudsEnabled(worldPush) : weatherLowCloudsEnabled(worldPush);
+public bool restirGiPrimaryMatches(RestirGiReservoir rec, uint frameTag, float3 primaryNormal,
+                                   float3 currentPrimaryRelPrevCam, float depth,
+                                   float minNormalCos, float depthScale) {
+    return restirGiPrimaryMatches(rec, frameTag, primaryNormal, currentPrimaryRelPrevCam, depth,
+            minNormalCos, depthScale, max(depthScale * 6.0, 0.06));
+}
+
+float restirGiCloudDeckTransmittancePush(float3 ro, float3 rd, float tMax, bool high,
+                                         WorldPush push) {
+    bool enabled = high ? weatherHighCloudsEnabled(push) : weatherLowCloudsEnabled(push);
     if (!enabled) {
         return 1.0;
     }
-    float baseY = high ? weatherHighCloudBaseY(worldPush) : weatherLowCloudBaseY(worldPush);
-    float thickness = high ? worldPush.weatherHighClouds.w : worldPush.weatherClouds.w;
+    float baseY = high ? weatherHighCloudBaseY(push) : weatherLowCloudBaseY(push);
+    float thickness = high ? push.weatherHighClouds.w : push.weatherClouds.w;
     if (!(thickness > 0.0)) {
         return 1.0;
     }
@@ -214,29 +233,20 @@ float restirGiCloudDeckTransmittance(float3 ro, float3 rd, float tMax, bool high
     if (!(t1 > t0)) {
         return 1.0;
     }
-    float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
-    float dt = (t1 - t0) * 0.5;
-    float opticalDepth = 0.0;
-    [loop]
-    for (int i = 0; i < 2; ++i) {
-        float t = t0 + (float(i) + 0.5) * dt;
-        float3 p = ro + rd * t;
-        float density = high ? weatherHighCloudDensity(p, worldPush, true)
-                             : weatherLowCloudDensity(p, worldPush, true);
-        if (density > 0.0) {
-            opticalDepth += density * extinction * dt;
+    if (weatherCloudMapActive(push)) {
+        float3 mid = ro + rd * ((t0 + t1) * 0.5);
+        bool valid = false;
+        float3 mapT = weatherCloudMapSampleRefPoint(cloudTransmittanceMap, mid, push, valid);
+        if (valid) {
+            return saturate(high ? mapT.g : mapT.r);
         }
     }
-    return exp(-min(opticalDepth, 60.0));
+    return weatherBroadCloudTransmittance(push);
 }
 
-// Approximate weather transmittance (height fog, cave dust, and cloud decks) along the segment from
-// the primary receiver to a secondary vertex or sky point. Mirrors the main path's
-// weatherCompositeSegment transmittance: fog uses the same density field and tail rule with two
-// samples for short secondary segments and four samples plus a two-sample tail for sky rays; cloud
-// decks add slab optical depth only when the segment crosses them.
-float3 restirGiWeatherTransmittance(float3 primaryHit, float3 secondaryPos, bool sky) {
-    if (!weatherCloudsEnabled(worldPush) && !weatherAnyFogEnabled(worldPush)) {
+float3 restirGiWeatherTransmittancePush(float3 primaryHit, float3 secondaryPos, bool sky,
+                                        WorldPush push) {
+    if (!weatherCloudsEnabled(push) && !weatherAnyFogEnabled(push)) {
         return float3(1.0);
     }
     float3 delta = secondaryPos - primaryHit;
@@ -244,70 +254,56 @@ float3 restirGiWeatherTransmittance(float3 primaryHit, float3 secondaryPos, bool
     if (!(dist2 > 1.0e-12)) {
         return float3(1.0);
     }
+    // Short clear-air secondary hops below the cloud deck have negligible optical depth.
+    if (!sky && dist2 < 24.0 * 24.0
+            && push.weatherFogExtra.z <= 0.0
+            && push.weatherFog.x <= 5.0e-4
+            && (!weatherLowCloudsEnabled(push)
+                    || primaryHit.y < weatherLowCloudBaseY(push) - 24.0)
+            && (!weatherHighCloudsEnabled(push)
+                    || primaryHit.y < weatherHighCloudBaseY(push) - 24.0)) {
+        return float3(1.0);
+    }
     float dist = sqrt(dist2);
     float3 rd = delta / dist;
     float tMax = sky ? 10000.0 : dist;
     float transmittance = 1.0;
-    if (weatherAnyFogEnabled(worldPush)) {
-        float fogLimit = max(worldPush.weatherFog.w, 0.0);
-        float start = 0.0;
+    if (weatherAnyFogEnabled(push)) {
+        float fogLimit = max(push.weatherFog.w, 0.0);
         float end = min(tMax, fogLimit);
-        if (end > start) {
-            int steps = sky ? 4 : 2;
-            float dt = (end - start) / float(steps);
-            float baseY = weatherFogBaseY(worldPush);
-            float densityBase = max(worldPush.weatherFog.x, 0.0);
-            float falloff = max(worldPush.weatherFog.z, 0.0);
-            float densityScale = weatherFogTimeScale(worldPush, skyState(worldPush));
-            float opticalDepth = 0.0;
-            [loop]
-            for (int i = 0; i < steps; ++i) {
-                float t = start + (float(i) + 0.5) * dt;
-                float3 p = primaryHit + rd * t;
-                float surfaceSigma;
-                float caveSigma;
-                weatherFogSigmas(p, worldPush, densityBase, baseY, falloff, densityScale,
-                        surfaceSigma, caveSigma);
-                float sigma = surfaceSigma + caveSigma;
-                if (sigma > 0.0) {
-                    opticalDepth += min(sigma * dt, 60.0);
-                }
-            }
-            if (weatherFogEnabled(worldPush)
-                    && (worldPush.flags & WORLD_FLAG_FOG_TAIL) != 0u
+        if (end > 0.0) {
+            float baseY = weatherFogBaseY(push);
+            float densityBase = max(push.weatherFog.x, 0.0);
+            float falloff = max(push.weatherFog.z, 0.0);
+            float densityScale = weatherFogTimeScale(push, skyState(push));
+            float3 mid = primaryHit + rd * (end * 0.5);
+            float surfaceSigma;
+            float caveSigma;
+            weatherFogSigmas(mid, push, densityBase, baseY, falloff, densityScale,
+                    surfaceSigma, caveSigma);
+            float opticalDepth = min((surfaceSigma + caveSigma) * end, 60.0);
+            if (weatherFogEnabled(push) && (push.flags & WORLD_FLAG_FOG_TAIL) != 0u
                     && tMax > fogLimit + 1.0e-3) {
-                float tailLimit = max(fogLimit, 512.0);
-                float tailEnd = min(tMax, fogLimit + tailLimit);
-                float tailLen = tailEnd - fogLimit;
-                if (tailLen > 0.0) {
-                    int tailSamples = 2;
-                    float tailDt = tailLen / float(tailSamples);
-                    [loop]
-                    for (int j = 0; j < tailSamples; ++j) {
-                        float t = fogLimit + (float(j) + 0.5) * tailDt;
-                        float3 p = primaryHit + rd * t;
-                        float surfaceSigma;
-                        float caveSigma;
-                        weatherFogSigmas(p, worldPush, densityBase, baseY, falloff, densityScale,
-                                surfaceSigma, caveSigma);
-                        if (surfaceSigma > 0.0) {
-                            opticalDepth += min(surfaceSigma * tailDt, 60.0);
-                        }
-                    }
-                }
+                float tailLen = min(tMax - fogLimit, max(fogLimit, 512.0));
+                float3 tailMid = primaryHit + rd * (fogLimit + tailLen * 0.5);
+                float tailSurface;
+                float tailCave;
+                weatherFogSigmas(tailMid, push, densityBase, baseY, falloff, densityScale,
+                        tailSurface, tailCave);
+                opticalDepth += min(tailSurface * tailLen, 60.0);
             }
             transmittance *= exp(-min(opticalDepth, 60.0));
         }
     }
-    if (weatherCloudsEnabled(worldPush)) {
-        transmittance *= restirGiCloudDeckTransmittance(primaryHit, rd, tMax, false);
-        transmittance *= restirGiCloudDeckTransmittance(primaryHit, rd, tMax, true);
+    if (weatherCloudsEnabled(push)) {
+        transmittance *= restirGiCloudDeckTransmittancePush(primaryHit, rd, tMax, false, push);
+        transmittance *= restirGiCloudDeckTransmittancePush(primaryHit, rd, tMax, true, push);
     }
     return float3(saturate(transmittance));
 }
 
-public float3 restirGiSegmentRadiance(float3 rawRadiance, bool sky, float3 primaryHit,
-                                      float3 secondaryPos, Medium medium) {
+public float3 restirGiSegmentRadiancePush(float3 rawRadiance, bool sky, float3 primaryHit,
+                                          float3 secondaryPos, Medium medium, WorldPush push) {
     if (max(rawRadiance.r, max(rawRadiance.g, rawRadiance.b)) <= 0.0) {
         return float3(0.0);
     }
@@ -317,9 +313,15 @@ public float3 restirGiSegmentRadiance(float3 rawRadiance, bool sky, float3 prima
         result *= exp(-medium.extinction * dist);
     }
     if (!medium.water) {
-        result *= restirGiWeatherTransmittance(primaryHit, secondaryPos, sky);
+        result *= restirGiWeatherTransmittancePush(primaryHit, secondaryPos, sky, push);
     }
     return result;
+}
+
+public float3 restirGiSegmentRadiance(float3 rawRadiance, bool sky, float3 primaryHit,
+                                      float3 secondaryPos, Medium medium) {
+    return restirGiSegmentRadiancePush(rawRadiance, sky, primaryHit, secondaryPos, medium,
+            worldPush);
 }
 
 // Cosine-weighted source pdf numerator cos(theta) of the stored record: its primary normal against
@@ -462,7 +464,7 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
             && radianceWeight > 0.0;
     float celestialCloudT = (evalFrontCelestial || evalBackCelestial)
             ? weatherCelestialTransmittance(evalFrontCelestial ? p : (hitPos - n * SURF_BIAS),
-                    lightDir, worldPush, cloudTransmittanceMap)
+                    lightDir, worldPush, pc.worldPushAddr, cloudTransmittanceMap)
             : 1.0;
     if (evalFrontCelestial) {
         VisibilityResult shadow = visibility(p, lightDir, 10000.0);
@@ -484,7 +486,8 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
             float D = ggxD(ndh, rough);
             float G = ggxG1(ndv, rough) * ggxG1(ndl, rough);
             float3 F = fresnelSchlick(vdh, F0);
-            brdf += (D * G) * F / (4.0 * ndv * ndl);
+            brdf += ((D * G) * F / (4.0 * ndv * ndl))
+                    * weatherCelestialDirectVisibility(worldPush);
             L += brdf * celestialLight.illuminance * ndl * vis;
         }
     }
@@ -519,7 +522,7 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
     }
 
     if (localRisOn) {
-        Reservoir r = risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
+        Reservoir r = risInitialDeep(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
                 pixelCoord, dimensions, seed, proposalSeed);
         L += shadeReservoirUnderwater(r, hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
                 medium.water, medium.extinction);
@@ -594,76 +597,158 @@ RestirGiCandidate restirGiTraceCandidate(float3 origin, float3 dir, Medium mediu
     return cand;
 }
 
-// Compute this primary pixel's ReSTIR GI indirect diffuse radiance (cosine-weighted average of the
-// secondary outgoing radiance, before multiplying by the primary diffuse albedo). Half-resolution
-// mode simulates the reservoir only on even pixel coordinates and lets the other pixels shade the
-// previous frame's reservoir for the same GI texel, keeping the shading at full resolution without
-// cross-pixel write races. giCovered reports whether GI produced a valid estimate for this pixel;
-// when false the caller must keep the main path's bounce-1 direct lighting so invalid non-owner
-// records never darken silhouettes or the first frame after a reset.
-public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medium,
-                            float rayConeWidth, float rayConeSpread,
-                            uint2 pix, uint2 dimensions, inout bool giWritten,
-                            out bool giCovered) {
+// Lightweight consumer called by indirect.rgen after restir_gi.rgen populates restirGiCurrAddr.
+// Owners reuse their freshly validated current-frame reservoir with zero extra rays; half-res
+// non-owners stochastically pick among their equidistant adjacent same-frame owners (falling back
+// to the base owner across silhouettes) to break up 2x2 correlation blocks for DLSS-RR.
+public float3 shadeRestirGiPrecomputed(float3 primaryHit, float3 primaryNormal, Medium medium,
+                                       uint2 pix, uint2 dimensions, out bool giCovered) {
     giCovered = false;
     RestirGiSettings settings = restirGiSettings();
     if (!settings.enabled) {
         return float3(0.0);
     }
     uint2 giRes = restirGiResolution(dimensions, settings);
-    if (giRes.x == 0u || giRes.y == 0u) {
+    uint2 baseCoord = restirGiCoord(pix, settings);
+    if (giRes.x == 0u || giRes.y == 0u || baseCoord.x >= giRes.x || baseCoord.y >= giRes.y) {
         return float3(0.0);
     }
-    uint2 giCoord = restirGiCoord(pix, settings);
-    if (giCoord.x >= giRes.x || giCoord.y >= giRes.y) {
-        return float3(0.0);
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    bool isOwner = restirGiOwner(pix, settings);
+    uint2 giCoord = baseCoord;
+    if (!isOwner) {
+        uint h = pix.x * 1664525u ^ pix.y * 1013904223u ^ push.frameIndex * 2246822519u;
+        h = pcg(h);
+        uint ox = ((pix.x & 1u) != 0u && (h & 1u) != 0u && baseCoord.x + 1u < giRes.x) ? 1u : 0u;
+        uint oy = ((pix.y & 1u) != 0u && (h & 2u) != 0u && baseCoord.y + 1u < giRes.y) ? 1u : 0u;
+        giCoord = baseCoord + uint2(ox, oy);
     }
-    uint frameTag = worldPush.frameIndex;
-    float3 primaryRel = primaryHit - worldPush.camOffset;
+    uint giIndex = giCoord.y * giRes.x + giCoord.x;
+    RestirGiReservoir rec = restirGiLoadCurrentRecord(giIndex);
+    float3 primaryRel = primaryHit - push.camOffset;
     float depth = length(primaryRel);
-    float3 currentRelPrevCam = primaryRel + worldPush.camDelta;
-    // Sky fill is resampled in air with the same approximate weather segment transmittance as the
-    // main path; underwater sky fill stays with the main path's dielectric/caustic compositing.
-    bool skyAllowed = !medium.water;
+    float planeTol = max(RESTIR_GI_MIN_SURFACE_TOLERANCE, depth * 0.02);
+    float lateralTol = max(planeTol * 6.0, depth * 0.14);
+    float lateralTol2 = lateralTol * lateralTol;
 
-    if (!restirGiOwner(pix, settings)) {
-        uint giIndex = giCoord.y * giRes.x + giCoord.x;
-        RestirGiReservoir rec = restirGiLoadRecord(giIndex);
-        if (!restirGiRecordFinite(rec) || rec.frameTag != (frameTag - 1u)) {
-            return float3(0.0);
+    if (!isOwner && any(giCoord != baseCoord)) {
+        bool candidateOk = rec.flags != 0u && rec.W > 0.0 && isfinite(rec.W)
+                && rec.frameTag == push.frameIndex
+                && all(isfinite(rec.primaryHitCamRel)) && all(isfinite(rec.secondaryCamRel))
+                && all(isfinite(rec.radiance));
+        if (candidateOk) {
+            float3 dCand = rec.primaryHitCamRel - primaryRel;
+            float nDotCand = dot(restirUnpackNormal(rec.primaryNormal), primaryNormal);
+            candidateOk = nDotCand >= RESTIR_GI_SPATIAL_NORMAL_COS
+                    && abs(dot(dCand, primaryNormal)) <= planeTol
+                    && dot(dCand, dCand) <= lateralTol2;
         }
-        float3 previousNormal = restirUnpackNormal(rec.primaryNormal);
-        if (dot(previousNormal, primaryNormal) < RESTIR_GI_SPATIAL_NORMAL_COS) {
-            return float3(0.0);
+        if (!candidateOk) {
+            rec = restirGiLoadCurrentRecord(baseCoord.y * giRes.x + baseCoord.x);
         }
-        float tolerance = max(RESTIR_GI_MIN_SURFACE_TOLERANCE * 2.0, depth * 0.02);
-        float3 delta = rec.primaryHitCamRel - currentRelPrevCam;
-        if (dot(delta, delta) > tolerance * tolerance) {
-            return float3(0.0);
-        }
-        float3 secondaryPos;
-        float3 radianceEff;
-        float cosCurrent;
-        if (!restirGiResolveSecondary(rec, primaryHit, primaryNormal, medium, skyAllowed,
-                secondaryPos, radianceEff, cosCurrent)) {
-            return float3(0.0);
-        }
-        if (!restirGiVisible(primaryHit, primaryNormal, secondaryPos)) {
-            return float3(0.0);
-        }
-        float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(rec));
-        if (!(pdfRatio > 0.0) || !isfinite(pdfRatio)) {
+    }
+
+    if (rec.flags == 0u || !(rec.W > 0.0) || !isfinite(rec.W)
+            || rec.frameTag != push.frameIndex) {
+        return float3(0.0);
+    }
+    if (!all(isfinite(rec.primaryHitCamRel)) || !all(isfinite(rec.secondaryCamRel))
+            || !all(isfinite(rec.radiance))) {
+        return float3(0.0);
+    }
+    bool sky = (rec.flags & RESTIR_GI_RECORD_SKY) != 0u;
+    bool skyAllowed = !medium.water;
+    if (sky && !skyAllowed) {
+        return float3(0.0);
+    }
+    float3 secondaryPos = rec.secondaryCamRel + push.camOffset;
+    if (isOwner) {
+        float3 radianceEff = restirGiSegmentRadiancePush(rec.radiance, sky, primaryHit,
+                secondaryPos, medium, push);
+        if (!all(isfinite(radianceEff))) {
             return float3(0.0);
         }
         giCovered = true;
-        return radianceEff * rec.W * pdfRatio;
+        return radianceEff * rec.W;
+    }
+
+    float3 prevNormal = restirUnpackNormal(rec.primaryNormal);
+    float normalDot = dot(prevNormal, primaryNormal);
+    if (normalDot < RESTIR_GI_SPATIAL_NORMAL_COS) {
+        return float3(0.0);
+    }
+    float3 delta = rec.primaryHitCamRel - primaryRel;
+    float planeDist = abs(dot(delta, primaryNormal));
+    if (planeDist > planeTol) {
+        return float3(0.0);
+    }
+    float delta2 = dot(delta, delta);
+    if (delta2 > lateralTol2) {
+        return float3(0.0);
+    }
+    float3 toSec = secondaryPos - primaryHit;
+    float dist2 = dot(toSec, toSec);
+    if (dist2 <= 1.0e-8) {
+        return float3(0.0);
+    }
+    float3 dir = toSec * rsqrt(dist2);
+    float cosCurrent = dot(primaryNormal, dir);
+    if (cosCurrent <= 1.0e-4) {
+        return float3(0.0);
+    }
+    if (!sky) {
+        float3 secondaryNormal = restirUnpackNormal(rec.secondaryNormal);
+        if (dot(secondaryNormal, -dir) <= 0.0) {
+            return float3(0.0);
+        }
+    }
+    // Coplanar same-face non-owners adjacent to the same-frame verified owner inherit the owner's
+    // visibility when angular parallax to the secondary hit is small (< ~14 deg); corners, edges,
+    // slopes, and near-contact points still trace exact visibility.
+    float maxLat = max(0.15, depth * 0.04);
+    bool trustOwnerVisibility = normalDot >= 0.96
+            && planeDist <= max(0.02, depth * 0.008)
+            && delta2 <= maxLat * maxLat
+            && dist2 > max(delta2 * 16.0, 2.25);
+    if (!trustOwnerVisibility && !restirGiVisible(primaryHit, primaryNormal, secondaryPos)) {
+        return float3(0.0);
+    }
+    float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(rec));
+    if (!(pdfRatio > 0.0) || !isfinite(pdfRatio)) {
+        return float3(0.0);
+    }
+    float3 radianceEff = restirGiSegmentRadiancePush(rec.radiance, sky, primaryHit,
+            secondaryPos, medium, push);
+    if (!all(isfinite(radianceEff))) {
+        return float3(0.0);
     }
     giCovered = true;
+    return radianceEff * rec.W * pdfRatio;
+}
 
+// Compute and store one owner texel's ReSTIR GI reservoir. Invoked exclusively by restir_gi.rgen
+// at GI reservoir resolution (half-res for Low/Medium, full-res for High/fullRes) so every warp
+// lane is an active owner instead of idling 75% of threads inside the full-resolution indirect pass.
+public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium medium,
+                                 float rayConeWidth, float rayConeSpread,
+                                 uint2 pix, uint2 dimensions, uint2 giRes, uint2 giCoord) {
+    RestirGiSettings settings = restirGiSettings();
     uint giIndex = giCoord.y * giRes.x + giCoord.x;
+    uint frameTag = worldPush.frameIndex;
+    if (!settings.enabled || giRes.x == 0u || giRes.y == 0u
+            || giCoord.x >= giRes.x || giCoord.y >= giRes.y) {
+        restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
+        return;
+    }
+    float3 primaryRel = primaryHit - worldPush.camOffset;
+    float depth = length(primaryRel);
+    float3 currentRelPrevCam = primaryRel + worldPush.camDelta;
+    bool skyAllowed = !medium.water;
+
     bool canReuse = !settings.resetHistory && pc.restirGiPrevAddr != 0
             && all(isfinite(worldPush.camDelta))
             && length(worldPush.camDelta) <= RESTIR_GI_MAX_CAMERA_JUMP;
+
     int2 prevPix = int2(0, 0);
     uint2 prevGiCoord = uint2(0u, 0u);
     bool hasPrevPixel = false;
@@ -686,7 +771,7 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
                         center = restirGiLoadRecord(prevIndex);
                         temporalValid = restirGiPrimaryMatches(center, frameTag, primaryNormal,
                                 currentRelPrevCam, depth, RESTIR_GI_TEMPORAL_NORMAL_COS,
-                                RESTIR_GI_TEMPORAL_DEPTH_SCALE);
+                                RESTIR_GI_TEMPORAL_DEPTH_SCALE, 0.06);
                     }
                 }
             }
@@ -694,7 +779,7 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
     }
 
     uint candidateCount = min(settings.candidateCount, RESTIR_GI_MAX_CANDIDATES);
-    if (settings.disocclusionBoost && !temporalValid) {
+    if (settings.disocclusionBoost && (!temporalValid || center.M < 8.0)) {
         candidateCount = min(candidateCount * 2u, RESTIR_GI_MAX_CANDIDATES);
     }
 
@@ -712,6 +797,8 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
     float3 winnerNormal = float3(0.0);
     bool winnerSky = false;
     bool hasWinner = false;
+    bool winnerVisVerified = false;
+    float3 winnerVisVec = float3(1.0);
     float coneSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
     float coneWidth = max(rayConeWidth, RAY_CONE_MIN_WIDTH);
     [loop]
@@ -735,6 +822,9 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
             winnerSecondaryPos = cand.secondaryPos;
             winnerNormal = cand.normal;
             winnerSky = cand.sky;
+            // Fresh candidate was just traced directly from primaryHit.
+            winnerVisVerified = true;
+            winnerVisVec = float3(1.0);
         }
     }
 
@@ -752,8 +842,12 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
                 if (phat > 0.0 && effectiveM > 0.0 && isfinite(effectiveM)
                         && pdfRatio > 0.0 && isfinite(pdfRatio)) {
                     float mergeWeight = phat * pdfRatio * center.W * effectiveM;
-                    bool occluded = settings.visibilityReuse
-                            && !restirGiVisible(primaryHit, primaryNormal, secondaryPos);
+                    float3 tempVis = float3(1.0);
+                    bool occluded = false;
+                    if (settings.visibilityReuse) {
+                        tempVis = restirGiSampleTransmittance(primaryHit, primaryNormal, secondaryPos);
+                        occluded = max(tempVis.r, max(tempVis.g, tempVis.b)) <= 0.0;
+                    }
                     mTotal += effectiveM;
                     if (!occluded && mergeWeight > 0.0 && isfinite(mergeWeight)) {
                         wSum += mergeWeight;
@@ -764,6 +858,8 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
                             winnerSecondaryPos = secondaryPos;
                             winnerNormal = restirUnpackNormal(center.secondaryNormal);
                             winnerSky = (center.flags & RESTIR_GI_RECORD_SKY) != 0u;
+                            winnerVisVerified = settings.visibilityReuse;
+                            winnerVisVec = tempVis;
                         }
                     }
                 } else {
@@ -774,18 +870,19 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
             }
         }
         uint spatialSamples = settings.spatialSamples;
+        int2 giResI = int2(giRes);
         [loop]
         for (uint i = 0u; i < spatialSamples; ++i) {
-            int2 offset = restirSpatialOffset(i, settings.spatialRadius);
-            int2 neighborPix = int2(prevGiCoord) + offset;
+            int2 offset = restirSpatialOffsetJittered(i, spatialSamples, settings.spatialRadius, seed);
+            int2 neighborPix = restirMirrorNeighborCoord(int2(prevGiCoord), offset, giResI);
             if (neighborPix.x < 0 || neighborPix.y < 0
-                    || neighborPix.x >= int(giRes.x) || neighborPix.y >= int(giRes.y)) {
+                    || neighborPix.x >= giResI.x || neighborPix.y >= giResI.y) {
                 continue;
             }
             uint neighborIndex = uint(neighborPix.y) * giRes.x + uint(neighborPix.x);
             RestirGiReservoir neighbor = restirGiLoadRecord(neighborIndex);
             if (!restirGiPrimaryMatches(neighbor, frameTag, primaryNormal, currentRelPrevCam,
-                    depth, settings.spatialNormalCos, settings.spatialDepthScale)) {
+                    depth, settings.spatialNormalCos, settings.spatialDepthScale, 0.18)) {
                 continue;
             }
             float3 secondaryPos;
@@ -802,7 +899,7 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
             float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(neighbor));
             if (!(phat > 0.0) || !(effectiveM > 0.0) || !isfinite(effectiveM)
                     || !(pdfRatio > 0.0) || !isfinite(pdfRatio)) {
-                mTotal += max(neighborM, 0.0);
+                mTotal += max(effectiveM, 0.0);
                 continue;
             }
             float mergeWeight = phat * pdfRatio * neighbor.W * effectiveM;
@@ -810,9 +907,13 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
                 mTotal += effectiveM;
                 continue;
             }
+            bool checkedSpatialVis = false;
+            float3 spatialVis = float3(1.0);
             if (settings.visibilityReuse
                     && mergeWeight > wSum * RESTIR_GI_VISIBILITY_REUSE_FRACTION) {
-                if (!restirGiVisible(primaryHit, primaryNormal, secondaryPos)) {
+                spatialVis = restirGiSampleTransmittance(primaryHit, primaryNormal, secondaryPos);
+                checkedSpatialVis = true;
+                if (max(spatialVis.r, max(spatialVis.g, spatialVis.b)) <= 0.0) {
                     mTotal += effectiveM;
                     continue;
                 }
@@ -826,6 +927,8 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
                 winnerSecondaryPos = secondaryPos;
                 winnerNormal = restirUnpackNormal(neighbor.secondaryNormal);
                 winnerSky = (neighbor.flags & RESTIR_GI_RECORD_SKY) != 0u;
+                winnerVisVerified = checkedSpatialVis;
+                winnerVisVec = spatialVis;
             }
         }
     }
@@ -833,29 +936,21 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
     if (!hasWinner || !(phatWinner > 0.0) || !(wSum > 0.0) || !(mTotal > 0.0)
             || !isfinite(wSum) || !isfinite(mTotal) || !isfinite(phatWinner)) {
         restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
-        giWritten = true;
-        return float3(0.0);
+        return;
     }
     float W = wSum / (mTotal * phatWinner);
     float maxW = RESTIR_GI_MAX_ESTIMATE_LUMINANCE / max(phatWinner, 1.0e-20);
     W = min(W, maxW);
     if (!(W > 0.0) || !isfinite(W)) {
         restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
-        giWritten = true;
-        return float3(0.0);
+        return;
     }
-    float3 winnerVisibility = restirGiSampleTransmittance(primaryHit, primaryNormal, winnerSecondaryPos);
+    float3 winnerVisibility = winnerVisVerified
+            ? winnerVisVec
+            : restirGiSampleTransmittance(primaryHit, primaryNormal, winnerSecondaryPos);
     if (max(winnerVisibility.r, max(winnerVisibility.g, winnerVisibility.b)) <= 0.0) {
         restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
-        giWritten = true;
-        return float3(0.0);
-    }
-    float3 radianceEff = restirGiSegmentRadiance(winnerRadiance, winnerSky, primaryHit,
-            winnerSecondaryPos, medium);
-    if (!all(isfinite(radianceEff))) {
-        restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
-        giWritten = true;
-        return float3(0.0);
+        return;
     }
     RestirGiReservoir outRec;
     outRec.secondaryCamRel = winnerSecondaryPos - worldPush.camOffset;
@@ -871,6 +966,4 @@ public float3 shadeRestirGi(float3 primaryHit, float3 primaryNormal, Medium medi
     outRec.lastVisibility = clamp(max(winnerVisibility.r,
             max(winnerVisibility.g, winnerVisibility.b)), 0.0, 1.0);
     restirGiStoreRecord(giIndex, outRec);
-    giWritten = true;
-    return radianceEff * W;
 }

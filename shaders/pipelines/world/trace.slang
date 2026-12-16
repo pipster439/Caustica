@@ -6,6 +6,7 @@
 import world_common;
 import world_core;
 import bindings;
+import math;
 import rain;
 
 // The local first-person body carries only CULL_SELF (bit 2). CULL_SECONDARY includes it for ordinary
@@ -167,27 +168,125 @@ public Payload makeShadowPayload() {
     return shadowPayload;
 }
 
+static const float SHADOW_ALPHA_CUTOFF = 0.5;
+static const float SHADOW_ENTITY_ALPHA_CUTOFF = 0.1;
+static const float SHADOW_TRANSLUCENT_NEUTRAL_EXTINCTION = 0.15;
+
+float shadowAlphaDitherThreshold(uint salt) {
+    float2 p = float2(DispatchRaysIndex().xy)
+            + float2(float(salt & 63u) * 3.0, float((salt >> 6u) & 63u) * 5.0);
+    float base = frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+    return frac(base + float((pc.frameIndex + salt) & 255u) * 0.61803398875);
+}
+
 public VisibilityResult visibility(float3 origin, float3 dir, float tmax) {
     return visibility(origin, dir, tmax, CULL_SECONDARY);
 }
 
+// Inline RayQuery shadow traversal matching any_hit.rahit's cutout, translucent Beer-Lambert,
+// water-crossing, and entity alpha/dielectric contracts without creating an RT pipeline
+// continuation split or spilling raygen state across every shadow call site.
+[noinline]
 public VisibilityResult visibility(float3 origin, float3 dir, float tmax, uint cullMask) {
-    // Vulkan requires an identical payload structure for every stage reachable by this trace. The shadow
-    // path uses only the albedo view as accumulated transmittance and hitT as the nearest-water crossing.
-    Payload shadowPayload = makeShadowPayload();
-    // Shadow SBT records run any-hit only for cutout/translucent/water. Cutout alpha-tests; translucent
-    // tints transmittance; water records its nearest crossing in hitT (absorption is applied by the
-    // submerged receiver's medium). Solid blocks terminate traversal. There is no closest shader worth
-    // executing. The lightweight guide miss clears the flags sentinel so this path needs only ordinary
-    // TraceRay and no invocation-reorder capability.
-    TraceRay(topLevelAS,
-            RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
-            cullMask, SBT_SHADOW, SBT_STRIDE_BUCKET, MISS_GUIDE,
-            makeRay(origin, RAY_TMIN, dir, tmax), shadowPayload);
     VisibilityResult result;
-    result.transmittance = shadowPayload.flags == 0u
-            ? unpackAlbedo(shadowPayload) : float3(0.0, 0.0, 0.0);
-    result.waterHitT = shadowPayload.hitT;
+    result.transmittance = float3(1.0, 1.0, 1.0);
+    result.waterHitT = -1.0;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    query.TraceRayInline(topLevelAS, RAY_FLAG_NONE, cullMask,
+            makeRay(origin, RAY_TMIN, dir, tmax));
+    [loop]
+    while (query.Proceed()) {
+        if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) {
+            continue;
+        }
+        uint pid = query.CandidatePrimitiveIndex();
+        float2 attribs = query.CandidateTriangleBarycentrics();
+        float3 bary = float3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
+        uint instanceID = query.CandidateInstanceID();
+        uint instanceKind = instanceID & (ENTITY_BIT | PARTICLE_BIT);
+        if (instanceKind != 0u) {
+            EntityGeom g = ConstPtr<EntityGeom>(pc.entityTableAddr)[instanceID & IDX_MASK];
+            pid += g.triBase[query.CandidateGeometryIndex()];
+            ConstPtr<uint> indices = ConstPtr<uint>(g.idxAddr);
+            ConstPtr<float2> uvs = ConstPtr<float2>(g.uvAddr);
+            uint i0 = indices[3u * pid + 0u];
+            uint i1 = indices[3u * pid + 1u];
+            uint i2 = indices[3u * pid + 2u];
+            float2 uv = bary.x * uvs[i0] + bary.y * uvs[i1] + bary.z * uvs[i2];
+            Prim epr = ConstPtr<Prim>(g.primAddr)[pid];
+            int texSlot = int(epr.tint.w + 0.5);
+            float4 texel = entityAlbedoTex[NonUniformResourceIndex(texSlot)].SampleLevel(uv, 0.0);
+            bool stochasticAlpha = false;
+            MaterialHeader materialHeader = {};
+            if (instanceKind == ENTITY_BIT) {
+                materialHeader = ConstPtr<MaterialHeader>(pc.materialTableAddr)[epr.materialId];
+                stochasticAlpha = (materialHeader.features & MATERIAL_FEATURE_STOCHASTIC_ALPHA) != 0u;
+            }
+            if (stochasticAlpha) {
+                uint salt = pid * 1664525u
+                        ^ (instanceID & IDX_MASK) * 1013904223u
+                        ^ asuint(query.CandidateTriangleRayT());
+                if (shadowAlphaDitherThreshold(salt) >= clamp(texel.a, 0.0, 1.0)) {
+                    continue;
+                }
+            } else if (texel.a < SHADOW_ENTITY_ALPHA_CUTOFF) {
+                continue;
+            }
+            if (instanceKind == ENTITY_BIT && materialHeader.model == MATERIAL_DIELECTRIC) {
+                float3 tint709 = lerp(float3(1.0),
+                        srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb), texel.a);
+                float3 tint = bt709ToAcesCg(tint709);
+                result.transmittance *= tint * clamp(materialHeader.params.w, 0.0, 1.0);
+                continue;
+            }
+            if (instanceKind == ENTITY_BIT && materialHeader.model == MATERIAL_WATER) {
+                float tHit = query.CandidateTriangleRayT();
+                result.waterHitT = result.waterHitT < 0.0 ? tHit : min(result.waterHitT, tHit);
+                continue;
+            }
+            result.transmittance = float3(0.0, 0.0, 0.0);
+            return result;
+        }
+        if ((instanceID & LOD_BIT) != 0u) {
+            if (pc.terrainLodAddr == 0) {
+                continue;
+            }
+            if (query.CandidateGeometryIndex() == BUCKET_WATER) {
+                float tHit = query.CandidateTriangleRayT();
+                result.waterHitT = result.waterHitT < 0.0 ? tHit : min(result.waterHitT, tHit);
+            }
+            continue;
+        }
+        Section sec = ConstPtr<Section>(pc.tableAddr)[instanceID];
+        uint bucket = query.CandidateGeometryIndex();
+        uint tri = pid + sec.triBase[bucket];
+        if (bucket == BUCKET_WATER) {
+            float tHit = query.CandidateTriangleRayT();
+            result.waterHitT = result.waterHitT < 0.0 ? tHit : min(result.waterHitT, tHit);
+            continue;
+        }
+        if (bucket == BUCKET_TRANSLUCENT) {
+            TerrainPrim pr = ConstPtr<TerrainPrim>(sec.primAddr)[tri];
+            MaterialHeader materialHeader = ConstPtr<MaterialHeader>(pc.materialTableAddr)[pr.materialId];
+            float3 avgColor = max(bt709ToAcesCg(
+                    materialHeader.average.rgb * srgbToLinear(pr.tint.rgb)), float3(1.0e-3));
+            float3 colorExtinction = max(-log(avgColor), float3(0.0, 0.0, 0.0));
+            result.transmittance *= exp(-colorExtinction * materialHeader.average.a
+                    - SHADOW_TRANSLUCENT_NEUTRAL_EXTINCTION);
+            continue;
+        }
+        ConstPtr<float2> uvs = ConstPtr<float2>(sec.uvAddr);
+        float2 uv = bary.x * uvs[3u * tri + 0u] + bary.y * uvs[3u * tri + 1u]
+                + bary.z * uvs[3u * tri + 2u];
+        if (blockAlbedoAtlas.SampleLevel(uv, 0.0).a < SHADOW_ALPHA_CUTOFF) {
+            continue;
+        }
+        result.transmittance = float3(0.0, 0.0, 0.0);
+        return result;
+    }
+    if (query.CommittedStatus() != COMMITTED_NOTHING) {
+        result.transmittance = float3(0.0, 0.0, 0.0);
+    }
     return result;
 }
 

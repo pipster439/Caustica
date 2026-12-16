@@ -130,6 +130,18 @@ void main(inout Payload payload) {
 
     float3 color = skyDome(dir, state);
     if (state.skyMode == SKY_MODE_EARTH) {
+        float directVis = weatherCelestialDirectVisibility(worldPush);
+        if (directVis < 0.999) {
+            // Under overcast precipitation, replace the sun-side Mie aureole with the azimuth-neutral
+            // sky elevation profile so wet ground and water do not reflect a bright solar hotspot.
+            float2 horiz = float2(-state.sunDir.z, state.sunDir.x);
+            float hLen = length(horiz);
+            float2 perpHoriz = hLen > 1.0e-4 ? (horiz / hLen) : float2(1.0, 0.0);
+            float dirHoriz = sqrt(max(1.0 - dir.y * dir.y, 0.0));
+            float3 overcastDir = float3(perpHoriz.x * dirHoriz, dir.y, perpHoriz.y * dirHoriz);
+            color = lerp(skyDome(overcastDir, state), color, directVis);
+        }
+
         // Airglow plus integrated unresolved starlight: the real floor of a moonless night sky (~1e-3 cd/m²),
         // isotropic because it is emitted by the upper atmosphere itself rather than scattered from a body.
         // The layer sits above the viewer, so a below-horizon ray hits the planet and must not see it. The
@@ -140,7 +152,7 @@ void main(inout Payload payload) {
         // itself follows, because it is the same LUT that produced the sky. Zero angular radius — a star is a
         // point, so it sets at the horizon line.
         float3 extinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm, dir, 0.0);
-        color += stars(dir, state, extinction, state.starLuminance, true);
+        color += stars(dir, state, extinction, state.starLuminance, true) * directVis;
 
         // A storm dims the clear-sky background and stars. The visible discs are added below with
         // weatherStormSunScale, the same direct-sun factor terrain NEE uses, so they are not attenuated
@@ -159,8 +171,8 @@ void main(inout Payload payload) {
             color += WEATHER_LIGHTNING_COLOR * flashSky;
         }
 
-        if (showCelestial) {
-            float stormSunScale = weatherStormSunScale(worldPush);
+        if (showCelestial && directVis > 1.0e-4) {
+            float stormSunScale = weatherStormSunScale(worldPush) * directVis;
             float2 local;
             float3 normal;
             float coneSpread = unpackHalf2(payload.rayCone).y;

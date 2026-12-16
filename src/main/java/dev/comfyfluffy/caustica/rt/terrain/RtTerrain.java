@@ -167,6 +167,12 @@ public final class RtTerrain {
     private final LongOpenHashSet desired = new LongOpenHashSet();
     private final LongOpenHashSet desiredColumns = new LongOpenHashSet();
     private final LongOpenHashSet loadedColumns = new LongOpenHashSet();
+    private final LongOpenHashSet coveredSections = new LongOpenHashSet();
+    private final Long2IntOpenHashMap columnCoveredCount = new Long2IntOpenHashMap();
+    private final LongOpenHashSet nearCoveredColumns = new LongOpenHashSet();
+    private int coveredColumnTargetSections;
+    private long nearCoverageRevision;
+    private long loadedColumnsRevision;
     private final LongArrayList missing = new LongArrayList();
     private final Long2IntOpenHashMap missingIndex = new Long2IntOpenHashMap();
     private final Long2LongOpenHashMap queuedDirtyGroup = new Long2LongOpenHashMap();
@@ -616,7 +622,8 @@ public final class RtTerrain {
         // Keep LOD instances aligned with the near terrain's current rebase even when no near build
         // changed this frame.
         lodTerrain.setRebase(blockX, blockY, blockZ);
-        lodTerrain.frame(ctx, level);
+        lodTerrain.frame(ctx, level, nearCoveredColumns, nearCoverageRevision,
+                loadedColumns, loadedColumnsRevision);
     }
 
     /**
@@ -924,6 +931,7 @@ public final class RtTerrain {
         desired.clear();
         desiredColumns.clear();
         loadedColumns.clear();
+        loadedColumnsRevision++;
         missing.clear();
         missingIndex.clear();
 
@@ -947,6 +955,7 @@ public final class RtTerrain {
         windowRadius = radius;
         windowLoY = loY;
         windowHiY = hiY;
+        rebuildNearCoverage(loY, hiY);
     }
 
     /**
@@ -969,6 +978,7 @@ public final class RtTerrain {
                 // Only loaded columns ever had desired sections / queued work (see addDesiredColumnSections
                 // call sites) — nothing to remove for a never-loaded column.
                 if (loadedColumns.remove(column)) {
+                    loadedColumnsRevision++;
                     removeDesiredColumnSections(scx, scz, loY, hiY, removed);
                 }
             }
@@ -984,7 +994,9 @@ public final class RtTerrain {
                 long column = columnKey(scx, scz);
                 desiredColumns.add(column);
                 if (chunkSource.hasChunk(scx, scz)) {
-                    loadedColumns.add(column);
+                    if (loadedColumns.add(column)) {
+                        loadedColumnsRevision++;
+                    }
                     addDesiredColumnSections(scx, scz, loY, hiY);
                 }
             }
@@ -1005,9 +1017,11 @@ public final class RtTerrain {
             }
             if (loaded) {
                 loadedColumns.add(column);
+                loadedColumnsRevision++;
                 addDesiredColumnSections(scx, scz, loY, hiY);
             } else {
                 loadedColumns.remove(column);
+                loadedColumnsRevision++;
                 removeDesiredColumnSections(scx, scz, loY, hiY, removed);
             }
         }
@@ -1036,6 +1050,7 @@ public final class RtTerrain {
                 removed.add(g);
             }
         }
+        clearColumnCoverage(scx, scz, loY, hiY);
     }
 
     private void pruneUndesired(List<SectionGeom> removed) {
@@ -1744,6 +1759,7 @@ public final class RtTerrain {
                         removed.add(prev);
                     }
                     empty.add(task.key);
+                    recordSectionCovered(task.key);
                     remaining--;
                 } else {
                     empty.remove(task.key);
@@ -1769,7 +1785,9 @@ public final class RtTerrain {
         prepared.addAll(group.prepared);
         removed.addAll(group.removed);
         for (LongIterator it = group.emptyKeys.iterator(); it.hasNext(); ) {
-            empty.add(it.nextLong());
+            long key = it.nextLong();
+            empty.add(key);
+            recordSectionCovered(key);
         }
     }
 
@@ -1785,6 +1803,7 @@ public final class RtTerrain {
             long key = it.nextLong();
             if (desired.contains(key) && !resident.containsKey(key) && !inFlight.containsKey(key) && !isQueuedAnywhere(key)) {
                 empty.add(key);
+                recordSectionCovered(key);
             }
         }
         for (LongIterator it = group.keys.iterator(); it.hasNext(); ) {
@@ -1959,6 +1978,7 @@ public final class RtTerrain {
             }
             if (sectionLightsChanged || prev == null) updateLightSection(g);
             published.add(ps.key());
+            recordSectionCovered(ps.key());
         }
         table.flushWrites();
 
@@ -1974,6 +1994,7 @@ public final class RtTerrain {
             table.instances = null;
             lightSections.clear();
             published.clear();
+            rebuildNearCoverage(windowLoY, windowHiY);
             // The instance list + slot registry were just reset, but evicted geometry can still be waiting
             // in the `removed` accumulator (window sync runs while a build is in flight — e.g. a respawn
             // evicts everything at once) or in a dirty group's removed list. Their instanceIndex/slot point
@@ -2134,6 +2155,8 @@ public final class RtTerrain {
         desired.clear();
         desiredColumns.clear();
         loadedColumns.clear();
+        loadedColumnsRevision++;
+        resetNearCoverage();
         missing.clear();
         missingIndex.clear();
         queuedDirtyGroup.clear();
@@ -2237,6 +2260,8 @@ public final class RtTerrain {
         desired.clear();
         desiredColumns.clear();
         loadedColumns.clear();
+        loadedColumnsRevision++;
+        resetNearCoverage();
         missing.clear();
         missingIndex.clear();
         queuedDirtyGroup.clear();
@@ -2305,6 +2330,56 @@ public final class RtTerrain {
         }
         if (failure != null) {
             throw new RuntimeException("Failed to retire detached RT terrain builds", failure);
+        }
+    }
+
+    private void recordSectionCovered(long sectionKey) {
+        if (coveredColumnTargetSections <= 0 || !desired.contains(sectionKey)
+                || !coveredSections.add(sectionKey)) {
+            return;
+        }
+        long col = columnKey(sectionX(sectionKey), sectionZ(sectionKey));
+        int count = columnCoveredCount.addTo(col, 1) + 1;
+        if (count >= coveredColumnTargetSections && nearCoveredColumns.add(col)) {
+            nearCoverageRevision++;
+        }
+    }
+
+    private void clearColumnCoverage(int scx, int scz, int loY, int hiY) {
+        for (int scy = loY; scy <= hiY; scy++) {
+            coveredSections.remove(sectionKey(scx, scy, scz));
+        }
+        long col = columnKey(scx, scz);
+        columnCoveredCount.remove(col);
+        if (nearCoveredColumns.remove(col)) {
+            nearCoverageRevision++;
+        }
+    }
+
+    private void rebuildNearCoverage(int loY, int hiY) {
+        coveredColumnTargetSections = Math.max(0, hiY - loY + 1);
+        coveredSections.clear();
+        columnCoveredCount.clear();
+        boolean hadCovered = !nearCoveredColumns.isEmpty();
+        nearCoveredColumns.clear();
+        for (LongIterator it = published.iterator(); it.hasNext(); ) {
+            recordSectionCovered(it.nextLong());
+        }
+        for (LongIterator it = empty.iterator(); it.hasNext(); ) {
+            recordSectionCovered(it.nextLong());
+        }
+        if (hadCovered || !nearCoveredColumns.isEmpty()) {
+            nearCoverageRevision++;
+        }
+    }
+
+    private void resetNearCoverage() {
+        coveredColumnTargetSections = 0;
+        coveredSections.clear();
+        columnCoveredCount.clear();
+        if (!nearCoveredColumns.isEmpty()) {
+            nearCoveredColumns.clear();
+            nearCoverageRevision++;
         }
     }
 

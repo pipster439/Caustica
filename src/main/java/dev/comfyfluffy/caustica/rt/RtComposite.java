@@ -321,6 +321,8 @@ public final class RtComposite {
     private final Matrix4f fgCurProjView = new Matrix4f();
     private final Matrix4f fgPrevProjView = new Matrix4f();
     private final Matrix4f fgViewToClip = new Matrix4f();
+    private final Matrix4f fgFlipY = new Matrix4f().scaling(1.0f, -1.0f, 1.0f);
+    private boolean rtRenderedThisFrame;
     private final Matrix4f fgClipToCameraView = new Matrix4f();
     private final Matrix4f fgClipToPrevClip = new Matrix4f();
     private final Matrix4f fgPrevClipToClip = new Matrix4f();
@@ -432,6 +434,7 @@ public final class RtComposite {
     // RtAccel.TlasRing — replaces the old create-and-defer-destroy-per-frame churn whose VMA slow path
     // showed up as rare multi-ms prepareTlas spikes).
     private final RtAccel.TlasRing tlasRing = new RtAccel.TlasRing();
+    private final RtGpuProfiler gpuProfiler = new RtGpuProfiler();
 
     // This frame's TLAS handle, published after prepareTlas so the world-overlay pass (block outline's
     // rayQueryEXT occlusion test) can bind the exact same acceleration structure the primary trace used —
@@ -719,6 +722,7 @@ public final class RtComposite {
         hdrWrittenThisFrame = false;
         hdrPresentSuppressedThisFrame = false;
         fgUiPopulatedThisFrame = false;
+        rtRenderedThisFrame = false;
         // Increments once per rendered backbuffer frame (including frames with FG off) so DLSSG's
         // BackbufferFrameID always advances by one between evaluated frame pairs.
         fgBackbufferFrameId++;
@@ -1086,7 +1090,7 @@ public final class RtComposite {
                     createdRain = RtRainPipeline.create(ctx);
                 }
                 createdWorld = RtPipeline.create(ctx,
-                        new String[]{primaryShader, indirectShader},
+                        new String[]{primaryShader, indirectShader, "restir_gi.rgen.spv"},
                         new String[]{"sky.rmiss.spv", "guide.rmiss.spv"},
                         "closest_hit.rchit.spv", "any_hit.rahit.spv",
                         WorldPushConstantsData.BYTE_SIZE, desiredBindlessCapacity);
@@ -1505,21 +1509,24 @@ public final class RtComposite {
      * {@code T(camDelta)} in camera-relative world space, matching the depth/motion-vector convention.
      */
     private void updateFgCameraSnapshot() {
-        fgViewToClip.set(frameProjection);
-        fgClipToCameraView.set(frameProjection).invert();
+        // Caustica render targets (backbuffer, depth, motion) are stored bottom-up (row 0 = ndc.y -1)
+        // and Y-flipped during swapchain blit, while DLSSG maps row 0 to clip.y = +1. Conjugate the
+        // clip matrices by diag(1, -1, 1, 1) and invert cameraUp so clip space matches texture rows.
+        fgViewToClip.set(fgFlipY).mul(frameProjection);
+        fgClipToCameraView.set(frameProjection).invert().mul(fgFlipY);
         fgMatTmp.set(fgCurProjView).invert();
         fgTranslation.setTranslation(fgCamDeltaX, fgCamDeltaY, fgCamDeltaZ);
         fgMatTmp2.set(fgPrevProjView).mul(fgTranslation);
-        fgClipToPrevClip.set(fgMatTmp2).mul(fgMatTmp);
+        fgClipToPrevClip.set(fgFlipY).mul(fgMatTmp2).mul(fgMatTmp).mul(fgFlipY);
         fgMatTmp.set(fgPrevProjView).invert();
         fgTranslation.setTranslation(-fgCamDeltaX, -fgCamDeltaY, -fgCamDeltaZ);
         fgMatTmp2.set(fgCurProjView).mul(fgTranslation);
-        fgPrevClipToClip.set(fgMatTmp2).mul(fgMatTmp);
+        fgPrevClipToClip.set(fgFlipY).mul(fgMatTmp2).mul(fgMatTmp).mul(fgFlipY);
 
         fgViewToWorld.set(frameViewRotation).invert();
         fgCamPos.set((float) camX, (float) camY, (float) camZ);
         fgCamRight.set(1.0f, 0.0f, 0.0f).mulDirection(fgViewToWorld).normalize();
-        fgCamUp.set(0.0f, 1.0f, 0.0f).mulDirection(fgViewToWorld).normalize();
+        fgCamUp.set(0.0f, -1.0f, 0.0f).mulDirection(fgViewToWorld).normalize();
         fgCamFwd.set(0.0f, 0.0f, -1.0f).mulDirection(fgViewToWorld).normalize();
         fgCameraNear = frameNear;
         fgCameraFar = frameFar;
@@ -1588,6 +1595,7 @@ public final class RtComposite {
         RtDebugLabels.name(ctx, VK10.VK_OBJECT_TYPE_COMMAND_BUFFER, cmd.address(), "composite command buffer");
         int debugView = debugView();
         try (MemoryStack stack = MemoryStack.stackPush(); RtDebugLabels.Scope frameLabel = RtDebugLabels.scope(ctx, cmd, "composite frame")) {
+            gpuProfiler.beginFrame(ctx, cmd, renderW, renderH, displayW, displayH);
             // RR drives the upscale: trace + jitter at render res, DLSS-RR denoises+upscales to display.
             // A debug view observes this ordinary path; it never changes jitter or disables RR.
             boolean rrPath = RtDlssRr.enabled();
@@ -1765,13 +1773,16 @@ public final class RtComposite {
                 flags |= 1 << 29;
             }
 
+            boolean lowCloudsActive = SkyEnvironment.cloudsAllowed(skyMode) && weather.cloudsEnabled();
+            boolean highCloudsActive = SkyEnvironment.cloudsAllowed(skyMode) && weather.highCloudsEnabled();
             float preHalfResFogDensity = SkyEnvironment.effectiveFogDensity(skyMode, weather.fogDensity());
             float preHalfResCaveDust = SkyEnvironment.effectiveCaveDustDensity(skyMode,
                     CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value(),
                     CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value());
             boolean fogHalfResActive = CausticaConfig.Rt.Weather.FOG_HALF_RES_ENABLED.value()
                     && (flags & 0b01) == 0
-                    && (preHalfResFogDensity > 0f || preHalfResCaveDust > 0f || ambientEffects.hasMist())
+                    && (lowCloudsActive || highCloudsActive
+                        || preHalfResFogDensity > 0f || preHalfResCaveDust > 0f || ambientEffects.hasMist())
                     && fogHalfResPipeline != null && fogHalfResPipeline.ready();
             if (fogHalfResActive) {
                 flags |= 1 << 25;
@@ -1811,8 +1822,6 @@ public final class RtComposite {
             // not a block-atlas sprite — see ModelBakery.BREAKING_LOCATIONS/DESTROY_TYPES), so any newly
             // resolved slot rides along with the uploadPending() call right below.
             BreakEntry[] breaking = breakingEntries(terrain);
-            boolean lowCloudsActive = SkyEnvironment.cloudsAllowed(skyMode) && weather.cloudsEnabled();
-            boolean highCloudsActive = SkyEnvironment.cloudsAllowed(skyMode) && weather.highCloudsEnabled();
             float effectiveCloudCoverage = lowCloudsActive ? weather.cloudCoverage() : 0f;
             float effectiveCloudDensity = lowCloudsActive ? weather.cloudDensity() : 0f;
             float effectiveHighCloudCoverage = highCloudsActive ? weather.highCloudCoverage() : 0f;
@@ -1981,6 +1990,7 @@ public final class RtComposite {
                 RtAccel.recordTlasBuild(ctx, cmd, frameTlas);
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // TLAS build visible to the trace
+            gpuProfiler.mark(cmd, 0);
 
             // Push the BDA ring slot's address plus the small hot subset used directly by the shaders.
             // Every 64-bit device address the trace needs lives here, not behind worldPushAddr: the
@@ -2027,12 +2037,14 @@ public final class RtComposite {
                 skyLut.record(cmd, pushBuf.deviceAddress);
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // sky LUT writes visible to raygen/miss
+            gpuProfiler.mark(cmd, 1);
 
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world primary trace");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.tracePrimary")) {
                 active.trace(cmd, renderW, renderH, pushConstants, 0);
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // continuation/guide writes visible to pass B
+            gpuProfiler.mark(cmd, 2);
             // The cloud map is only consumed by the half-res fog compute and indirect trace, so it is
             // recorded after the primary trace instead of stalling the primary trace behind its barrier.
             if (cloudMapActive) {
@@ -2041,6 +2053,7 @@ public final class RtComposite {
                     cloudMapPipeline.dispatch(cmd, pushConstants);
                 }
             }
+            gpuProfiler.mark(cmd, 3);
             if (fogHalfResActive) {
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "fog half-res");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.fogHalfRes")) {
@@ -2050,6 +2063,7 @@ public final class RtComposite {
                     fogHalfResPipeline.dispatch(cmd, pushConstants, halfW, halfH);
                 }
             }
+            gpuProfiler.mark(cmd, 4);
             if (cameraMediaActive) {
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "camera media");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.cameraMedia")) {
@@ -2057,6 +2071,7 @@ public final class RtComposite {
                     cameraMediaPipeline.dispatch(cmd, pushConstants, renderW, renderH);
                 }
             }
+            gpuProfiler.mark(cmd, 5);
             if (risPoolOn) {
                 try (RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.risPool")) {
                     risPoolPipeline.dispatch(cmd,
@@ -2068,11 +2083,27 @@ public final class RtComposite {
                             RtRisPool.tilesX(renderW), RtRisPool.tilesY(renderH));
                 }
             }
+            gpuProfiler.mark(cmd, 6);
+            if (restirGiOn && CausticaConfig.Rt.Composite.MAX_BOUNCES.value() >= 1) {
+                int giW = RtGiReservoirBuffer.resolutionWidth(renderW,
+                        CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.value(),
+                        CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.value());
+                int giH = RtGiReservoirBuffer.resolutionHeight(renderH,
+                        CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.value(),
+                        CausticaConfig.Rt.Lights.RESTIR_GI_FULL_RES.value());
+                try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "ReSTIR GI trace");
+                     RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.traceRestirGi")) {
+                    active.trace(cmd, giW, giH, pushConstants, 2);
+                }
+                VulkanCommandEncoder.memoryBarrier(cmd, stack); // GI reservoirs visible to indirect trace
+            }
+            gpuProfiler.mark(cmd, 7);
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world indirect trace");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.traceIndirect")) {
                 active.trace(cmd, renderW, renderH, pushConstants, 1);
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // RT writes visible to DLSS reads
+            gpuProfiler.mark(cmd, 8);
             // DLSS-RR denoise + upscale. The RT pass wrote noisy color (render res) + guides;
             // RR reads them and writes the display-res denoised result straight into rrOutput.
             if (rrPath && RtDlssRr.INSTANCE.ensureFeature(cmd.address(), renderW, renderH, displayW, displayH)) {
@@ -2096,6 +2127,7 @@ public final class RtComposite {
                 }
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // rrOutput visible to exposure histogram
+            gpuProfiler.mark(cmd, 9);
 
             // Auto-exposure meters rrOutput (the post-RR, denoised/converged image), not the raw
             // pre-RR trace: RR has no notion of exposure (DLSS-RR Integration Guide §3.7 — ignore
@@ -2110,6 +2142,7 @@ public final class RtComposite {
                 exposure.recordStateReadback(cmd, stack);
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // exposure image visible to the display mapper
+            gpuProfiler.mark(cmd, 10);
 
             // Rain is a display-res procedural composite after reconstruction and before bloom. The
             // scene image stays pre-exposed; the shader adds pre-exposed rain radiance and the display
@@ -2130,6 +2163,7 @@ public final class RtComposite {
                 }
                 displayScene = rainPipeline.outputImage();
             }
+            gpuProfiler.mark(cmd, 11);
             displayPipeline.setImages(displayImage.view, displayScene.view, exposure.image().view,
                     hdrDisplayImage.view, sdrToneLut.view(), sdrToneLut.sampler(), hdrToneLut.view(),
                     hdrToneLut.sampler(), lookLut.view(), lookLut.sampler(), bloomLevels[0].view,
@@ -2144,6 +2178,7 @@ public final class RtComposite {
                 bloomPipeline.dispatch(cmd, bloomLevels,
                         bloom.thresholdSceneLinear(), bloom.softKneeFraction(), bloom.radius());
             }
+            gpuProfiler.mark(cmd, 12);
 
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "map RT to display");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.displayMap")) {
@@ -2153,6 +2188,7 @@ public final class RtComposite {
             }
             hdrWrittenThisFrame = CausticaConfig.Rt.Hdr.enabled();
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // display output visible to debug composite
+            gpuProfiler.mark(cmd, 13);
 
             if (debugView != 0) {
                 // Debug content is composited only after the real scene has completed trace, RR/fallback,
@@ -2175,6 +2211,7 @@ public final class RtComposite {
                         dstImage, VK10.VK_IMAGE_LAYOUT_GENERAL, copyRegion(stack, displayW, displayH));
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack);
+            gpuProfiler.endFrame(cmd);
         }
         if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
             throw new IllegalStateException("vkEndCommandBuffer(rt composite) failed");
@@ -2184,6 +2221,7 @@ public final class RtComposite {
         // every owner in this frame's manifest is protected through the final overlay consumer.
         RtEntities.INSTANCE.markGraphicsUse(frameEntities, graphicsUse);
         exposure.markStateReadbackUse(graphicsUse);
+        rtRenderedThisFrame = true;
     }
 
     /**
@@ -2410,6 +2448,7 @@ public final class RtComposite {
         // Teardown runs after the device is idle (CLIENT_STOPPING waits), so the TLAS ring's slots are no
         // longer in flight and can be freed immediately.
         tlasRing.destroy();
+        gpuProfiler.destroy(RtContext.currentOrNull());
         RtDlssRr.INSTANCE.destroy();
         RtDlssFg.INSTANCE.destroy();
         if (displayImage != null) {
@@ -2932,7 +2971,8 @@ public final class RtComposite {
      */
     public void captureFgHudless(RenderTarget main) {
         fgUiPopulatedThisFrame = false;
-        if (!RtDlssFg.enabled() || !RtUiOverlay.enabled() || main == null || main.getColorTexture() == null) {
+        if (!RtDlssFg.enabled() || !RtUiOverlay.enabled() || isHdrPresentActive()
+                || main == null || main.getColorTexture() == null) {
             return;
         }
         RtContext ctx = RtContext.currentOrNull();
@@ -3036,7 +3076,7 @@ public final class RtComposite {
      */
     public RtImage fgInterpolate(VulkanCommandEncoder enc, long backbufferView, long backbufferImage,
             int swapW, int swapH, int index, int count, boolean hdrBackbuffer, int swapchainFormat) {
-        if (failed || gDepth == null || gMotion == null || !frameCaptured) {
+        if (failed || gDepth == null || gMotion == null || !frameCaptured || !rtRenderedThisFrame) {
             return null;
         }
         RtContext ctx = RtContext.currentOrNull();
@@ -3044,8 +3084,8 @@ public final class RtComposite {
             return null;
         }
         final int fmt = hdrBackbuffer ? VK10.VK_FORMAT_R16G16B16A16_SFLOAT : VK10.VK_FORMAT_R8G8B8A8_UNORM;
-        // NativeBackbufferFormat describes the presented swapchain image, not the internal render target.
-        final int nativeBackbufferFormat = RtDlssFg.resolveNativeBackbufferFormat(swapchainFormat, fmt);
+        // BackbufferFormat must match the actual VkFormat of pBackbuffer and pOutputInterpFrame.
+        final int nativeBackbufferFormat = fmt;
         if (index == 1) {
             if (!ensureFgFeature(ctx, swapW, swapH, renderW, renderH, nativeBackbufferFormat, count)) {
                 throw new IllegalStateException("DLSSG feature not ready (ensureFgFeature failed)");
@@ -3057,31 +3097,29 @@ public final class RtComposite {
                     "fgInterpolate index " + index + " out of range for fgInterp[" + fgInterp.length + "]");
         }
         RtImage out = fgInterp[index - 1];
-        // Only feed hudless/ui when they exist AND match this frame's backbuffer size — a stale or mismatched
-        // size (e.g. mid-resize) is worse than skipping, so fall back to 0/0/0 (DLSSG just does without).
+        // Feed DLSSG the UI-free hudless world color whenever available and composite RtUiOverlay
+        // onto each generated frame afterward. This guarantees UI/HUD elements are never interpolated
+        // or warped by optical flow, and preserves exact PQ HDR UI color-space blending.
         RtImage hudlessSrc = hdrBackbuffer ? fgHdrHudlessImage : fgHudlessImage;
         boolean hudlessReady = hudlessSrc != null && hudlessSrc.width == swapW && hudlessSrc.height == swapH;
-        long hudlessView = hudlessReady ? hudlessSrc.view : 0L;
-        long hudlessImg = hudlessReady ? hudlessSrc.image : 0L;
-        int hudlessFmt = hdrBackbuffer ? VK10.VK_FORMAT_R16G16B16A16_SFLOAT : VK10.VK_FORMAT_R8G8B8A8_UNORM;
-        boolean uiReady = fgUiPopulatedThisFrame
+        long fgInputView = hudlessReady ? hudlessSrc.view : backbufferView;
+        long fgInputImage = hudlessReady ? hudlessSrc.image : backbufferImage;
+        boolean postCompositeUi = hudlessReady && fgUiPopulatedThisFrame
                 && RtUiOverlay.overlayWidth() == swapW && RtUiOverlay.overlayHeight() == swapH
-                && RtUiOverlay.overlayColorView() != 0L && RtUiOverlay.overlayColorImage() != 0L;
-        long uiView = uiReady ? RtUiOverlay.overlayColorView() : 0L;
-        long uiImg = uiReady ? RtUiOverlay.overlayColorImage() : 0L;
+                && RtUiOverlay.overlayColorView() != 0L;
+        long uiView = postCompositeUi ? RtUiOverlay.overlayColorView() : 0L;
 
         VkCommandBuffer cmd = enc.allocateAndBeginTransientCommandBuffer();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            // Make earlier writes to the backbuffer (presentHdr's UI composite or the SDR blit) visible to
-            // DLSSG's reads in this command buffer.
+            // Make earlier writes to the hudless/backbuffer visible to DLSSG's reads.
             VulkanCommandEncoder.memoryBarrier(cmd, stack);
         }
         boolean ok = RtDlssFg.INSTANCE.evaluate(cmd.address(),
-                backbufferView, backbufferImage, fmt,
+                fgInputView, fgInputImage, fmt,
                 gDepth.view, gDepth.image, VK10.VK_FORMAT_R32_SFLOAT,
                 gMotion.view, gMotion.image, VK10.VK_FORMAT_R16G16_SFLOAT,
-                hudlessView, hudlessImg, hudlessReady ? hudlessFmt : 0,
-                uiView, uiImg, uiReady ? VK10.VK_FORMAT_R8G8B8A8_UNORM : 0,
+                0L, 0L, 0,
+                0L, 0L, 0,
                 out.view, out.image, fmt,
                 swapW, swapH, renderW, renderH, count, index, 1.0f, 1.0f,
                 true /* depthInverted (reversed-Z) */, hdrBackbuffer /* colorBuffersHDR */,
@@ -3093,6 +3131,20 @@ public final class RtComposite {
                 fgCamRight.x, fgCamRight.y, fgCamRight.z,
                 fgCamFwd.x, fgCamFwd.y, fgCamFwd.z,
                 fgCameraNear, fgCameraFar, fgCameraFovRadians, fgCameraAspect);
+        if (ok && postCompositeUi) {
+            ensureHdrUiResources();
+            if (hdrCompositePipeline != null) {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    VkMemoryBarrier2.Buffer postFg = VkMemoryBarrier2.calloc(1, stack).sType$Default();
+                    postFg.get(0).srcStageMask(65536L).srcAccessMask(65536L).dstStageMask(2048L).dstAccessMask(98304L);
+                    VkDependencyInfo dep = VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(postFg);
+                    KHRSynchronization2.vkCmdPipelineBarrier2KHR(cmd, dep);
+                }
+                hdrCompositePipeline.setImages(index, out.view, uiView, hdrUiSampler);
+                hdrCompositePipeline.dispatch(cmd, index, swapW, swapH, hdrBackbuffer,
+                        CausticaConfig.Rt.Hdr.uiNits());
+            }
+        }
         if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
             throw new IllegalStateException("vkEndCommandBuffer(fg interpolate) failed");
         }

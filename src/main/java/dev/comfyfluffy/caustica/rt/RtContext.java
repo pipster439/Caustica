@@ -67,10 +67,12 @@ public final class RtContext {
     private final int maxShaderGroupStride;
     private final int accelerationStructureScratchAlignment;
     private final long updateAfterBindCombinedImageSamplerLimit;
+    private final float timestampPeriod;
     private long commandPool;
 
     private RtContext(VulkanDevice device, long vma, int handleSize, int baseAlign, int handleAlign,
-                      int maxSbtStride, int scratchAlign, long updateAfterBindCombinedImageSamplerLimit) {
+                      int maxSbtStride, int scratchAlign, long updateAfterBindCombinedImageSamplerLimit,
+                      float timestampPeriod) {
         this.device = device;
         this.vk = device.vkDevice();
         this.vma = vma;
@@ -83,6 +85,7 @@ public final class RtContext {
         this.maxShaderGroupStride = maxSbtStride;
         this.accelerationStructureScratchAlignment = scratchAlign;
         this.updateAfterBindCombinedImageSamplerLimit = updateAfterBindCombinedImageSamplerLimit;
+        this.timestampPeriod = timestampPeriod;
         this.gpuExecutor = new RtGpuExecutor(this);
     }
 
@@ -164,7 +167,8 @@ public final class RtContext {
 
             return new RtContext(device, pVma.get(0), rtProps.shaderGroupHandleSize(), rtProps.shaderGroupBaseAlignment(),
                     rtProps.shaderGroupHandleAlignment(), rtProps.maxShaderGroupStride(),
-                    asProps.minAccelerationStructureScratchOffsetAlignment(), combinedImageSamplerLimit);
+                    asProps.minAccelerationStructureScratchOffsetAlignment(), combinedImageSamplerLimit,
+                    limits.timestampPeriod());
         }
     }
 
@@ -223,6 +227,11 @@ public final class RtContext {
 
     public int accelerationStructureScratchAlignment() {
         return accelerationStructureScratchAlignment;
+    }
+
+    /** Nanoseconds per Vulkan timestamp tick reported by the physical device limits. */
+    public float timestampPeriod() {
+        return timestampPeriod;
     }
 
     /** Create a VMA buffer; {@code SHADER_DEVICE_ADDRESS} is always added so it has a device address. */

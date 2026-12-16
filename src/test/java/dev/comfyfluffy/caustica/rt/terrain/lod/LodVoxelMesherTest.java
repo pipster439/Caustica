@@ -329,6 +329,50 @@ final class LodVoxelMesherTest {
         assertEquals(32.0f, maxPosition(clipped, 2), 1.0e-4f);
     }
 
+    @Test
+    void missingIntraTileChunksSuppressSubterraneanWalls() {
+        LodChunkSummary[] partial = flatTile(4, 16, STONE);
+        // Leave only a single isolated chunk present inside the 4x4 tile.
+        for (int i = 0; i < partial.length; i++) {
+            if (i != 5) {
+                partial[i] = null;
+            }
+        }
+        LodMesher.LodTileMesh mesh = LodVoxelMesher.build(
+                new LodTileKey(0, 0), 2, partial, null, 0, 0, Integer.MAX_VALUE,
+                0, 64, LodMesher.BoundaryContext.NONE, LodMesher.Options.DEFAULT);
+        assertFalse(mesh.isEmpty());
+        assertEquals(2, mesh.triangleCount(), "only the top surface of the present chunk should emit");
+        assertEquals(0, countVerticalPrims(mesh),
+                "missing neighboring chunks must not expose subterranean pillar walls");
+    }
+
+    @Test
+    void lodHillRisingAboveNearOwnedChunkEmitsOnlyAboveGroundCliffFace() {
+        LodChunkSummary[] summaries = flatTile(4, 24, STONE);
+        // Chunk (0,0) is near-owned and lower (height 8) than the surrounding LOD hill (height 24).
+        LodVoxelHierarchy.Builder nearOctree = new LodVoxelHierarchy.Builder(4);
+        nearOctree.fill(0, 0, 0, 15, 7, 15, STONE);
+        summaries[0] = chunkSummary(0, 0, nearOctree.build());
+
+        LodMesher.LodTileMesh mesh = LodVoxelMesher.build(
+                new LodTileKey(0, 0), 2, summaries,
+                LodTileLayout.nearSquare(0, 0, 0), 0, 0, Integer.MAX_VALUE,
+                0, 64, LodMesher.BoundaryContext.NONE, LodMesher.Options.DEFAULT);
+        assertTrue(countVerticalPrims(mesh) > 0,
+                "above-ground hill cliff facing lower near terrain must stay enclosed");
+        for (int tri = 0; tri < mesh.triangleCount(); tri++) {
+            float ny = Float.intBitsToFloat(mesh.primWords()[tri * 8 + 1]);
+            if (Math.abs(ny) < 0.5f) {
+                float minY = Math.min(mesh.baseY() + mesh.positions()[mesh.indices()[tri * 3] * 3 + 1],
+                        Math.min(mesh.baseY() + mesh.positions()[mesh.indices()[tri * 3 + 1] * 3 + 1],
+                                mesh.baseY() + mesh.positions()[mesh.indices()[tri * 3 + 2] * 3 + 1]));
+                assertTrue(minY >= 8.0f - 1.0e-4f,
+                        "subterranean faces below the near terrain height must stay culled, saw y=" + minY);
+            }
+        }
+    }
+
     private static LodChunkSummary[] flatTile(int sectionCount, int heightBlocks,
                                               LodVoxelMaterial material) {
         LodChunkSummary[] result = new LodChunkSummary[16];

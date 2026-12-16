@@ -446,8 +446,10 @@ public final class LodVoxelHierarchy {
                             int waterCount = 0;
                             int solidCount = 0;
                             int lavaCount = 0;
+                            int upperOpaqueCount = 0;
                             int wR = 0, wG = 0, wB = 0, wRough = 0, wMetal = 0, wEmit = 0;
                             int oR = 0, oG = 0, oB = 0, oSideR = 0, oSideG = 0, oSideB = 0;
+                            int uR = 0, uG = 0, uB = 0;
                             int oRough = 0, oMetal = 0, oEmit = 0;
                             for (int dy = 0; dy < 2; dy++) {
                                 int py = (y << 1) + dy;
@@ -489,6 +491,12 @@ public final class LodVoxelHierarchy {
                                             oR += r;
                                             oG += g;
                                             oB += b;
+                                            if (dy == 1) {
+                                                upperOpaqueCount++;
+                                                uR += r;
+                                                uG += g;
+                                                uB += b;
+                                            }
                                             oSideR += (side >>> 16) & 0xFF;
                                             oSideG += (side >>> 8) & 0xFF;
                                             oSideB += side & 0xFF;
@@ -521,9 +529,12 @@ public final class LodVoxelHierarchy {
                                 emission = 0;
                                 flags = FLAG_WATER;
                             } else {
-                                int r = average(oR, opaqueCount);
-                                int g = average(oG, opaqueCount);
-                                int b = average(oB, opaqueCount);
+                                // Preserve the visible upper surface crust (grass, snow, sand) when
+                                // merging 2x2x2 blocks so subsurface dirt/stone does not wash out
+                                // top albedos at coarser octree levels.
+                                int r = upperOpaqueCount > 0 ? average(uR, upperOpaqueCount) : average(oR, opaqueCount);
+                                int g = upperOpaqueCount > 0 ? average(uG, upperOpaqueCount) : average(oG, opaqueCount);
+                                int b = upperOpaqueCount > 0 ? average(uB, upperOpaqueCount) : average(oB, opaqueCount);
                                 int sr = average(oSideR, opaqueCount);
                                 int sg = average(oSideG, opaqueCount);
                                 int sb = average(oSideB, opaqueCount);

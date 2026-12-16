@@ -304,6 +304,13 @@ public float weatherStormSkyScale(WorldPush push) {
     return saturate(push.weatherStorm.y);
 }
 
+// Direct celestial disc, solar corona, and crisp mirror specular visibility under precipitation.
+// Clear weather keeps 1.0; sustained rain/snow smoothly removes direct sun/moon highlights so wet
+// ground and water reflect overcast sky/clouds rather than the sun.
+public float weatherCelestialDirectVisibility(WorldPush push) {
+    return 1.0 - smoothstep(0.08, 0.55, weatherStormAmount(push));
+}
+
 public float3 weatherStormTint(WorldPush push, float3 color) {
     float storm = weatherStormAmount(push);
     float3 overcast = float3(0.72, 0.78, 0.88);

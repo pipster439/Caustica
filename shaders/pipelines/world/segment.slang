@@ -106,6 +106,22 @@ public float3 unpackRgb9e5(uint p) {
     return float3(p & 0x1ffu, (p >> 9u) & 0x1ffu, (p >> 18u) & 0x1ffu) * scale;
 }
 
+// Primary sky-miss flag on PackedPathSegment.pathFlags: Pass A already evaluated sky.rmiss and
+// stored pre-exposed sky radiance into outImage, so Pass B composites cameraMedia and returns
+// without re-tracing the sky ray.
+public static const uint PATH_FLAG_PRIMARY_SKY_MISS = 1u << 11u;
+// Eligible primary opaque surface flag for dedicated ReSTIR GI dispatch: Pass A hit an opaque
+// near-terrain/entity diffuse-capable surface (not sky, dielectric, particle, far LOD, or delta
+// mirror), so restir_gi.rgen can reconstruct the primary hit from gDepth/gNormal without re-tracing.
+public static const uint PATH_FLAG_PRIMARY_OPAQUE_GI_ELIGIBLE = 1u << 12u;
+// Cached air primary opaque hit: Pass A already evaluated closest-hit and rain wetness, storing
+// hitPos in ro, F0 in throughput, (sss, hitT) in currentExtinction, albedo in outerExtinction,
+// float emission bits in mediumIors, and (n, rough) / diffAlb in gNormal / gAlbedo. Pass B skips
+// the redundant bounce-0 TraceRay and rain wetness pass.
+public static const uint PATH_FLAG_PRIMARY_OPAQUE_CACHED = 1u << 13u;
+public static const uint PATH_FLAG_PRIMARY_FAR_LOD = 1u << 14u;
+public static const uint PATH_FLAG_PRIMARY_EMITTER_IN_LIST = 1u << 15u;
+
 public PackedPathSegment packPathSegment(PathSegment seg, uint nextRecord) {
     PackedPathSegment p;
     p.ro = seg.ro;

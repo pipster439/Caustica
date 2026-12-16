@@ -391,10 +391,10 @@ public final class LodSummaryExtractor {
                 BlockTintSource source = blockColors.getTintSource(state, face.tintIndex);
                 if (source != null) {
                     int tint = source.colorInWorld(state, level, pos);
-                    if ((tint >>> 24) != 0) {
-                        r *= linearChannel((tint >> 16) & 0xFF);
-                        g *= linearChannel((tint >> 8) & 0xFF);
-                        b *= linearChannel(tint & 0xFF);
+                    if ((tint >>> 24) != 0 || (tint & 0xFFFFFF) != 0) {
+                        r *= linearChannel(((tint >> 16) & 0xFF) * (1.0f / 255.0f));
+                        g *= linearChannel(((tint >> 8) & 0xFF) * (1.0f / 255.0f));
+                        b *= linearChannel((tint & 0xFF) * (1.0f / 255.0f));
                     }
                 }
             }
@@ -405,7 +405,7 @@ public final class LodSummaryExtractor {
             List<BlockTintSource> sources = blockColors.getTintSources(state);
             if (!sources.isEmpty()) {
                 int tint = sources.getFirst().colorInWorld(state, level, pos);
-                if ((tint >>> 24) != 0) {
+                if ((tint >>> 24) != 0 || (tint & 0xFFFFFF) != 0) {
                     rgb = tint & 0xFFFFFF;
                 }
             }
@@ -619,20 +619,20 @@ public final class LodSummaryExtractor {
                 if (alpha <= 0) {
                     continue;
                 }
-                sumR += ARGB.red(pixel) * alpha;
-                sumG += ARGB.green(pixel) * alpha;
-                sumB += ARGB.blue(pixel) * alpha;
+                sumR += linearChannel(ARGB.red(pixel) * (1.0f / 255.0f)) * alpha;
+                sumG += linearChannel(ARGB.green(pixel) * (1.0f / 255.0f)) * alpha;
+                sumB += linearChannel(ARGB.blue(pixel) * (1.0f / 255.0f)) * alpha;
                 sumA += alpha;
             }
         }
         if (sumA <= 0.0) {
             return null;
         }
-        double scale = 1.0 / (sumA * 255.0);
+        double invA = 1.0 / sumA;
         return new float[]{
-                linearChannel((float) (sumR * scale)),
-                linearChannel((float) (sumG * scale)),
-                linearChannel((float) (sumB * scale))
+                (float) (sumR * invA),
+                (float) (sumG * invA),
+                (float) (sumB * invA)
         };
     }
 

@@ -60,14 +60,31 @@ final class LodVoxelHierarchyTest {
 
         LodVoxelMaterial merged = hierarchy.materialAt(1, 0, 0, 0);
         assertNotNull(merged);
-        int r = (0x10 + 7 * 0x50 + 4) / 8;
-        int g = (0x20 + 7 * 0x60 + 4) / 8;
-        int bChannel = (0x30 + 7 * 0x70 + 4) / 8;
-        assertEquals((r << 16) | (g << 8) | bChannel, merged.albedo());
+        // Upper layer (dy == 1) consists solely of `b`, so top albedo preserves the visible crust
+        // while side albedo and shading attributes average across all eight occupied children.
+        assertEquals(b.albedo(), merged.albedo());
+        int sr = (0x0A + 7 * 0x4A + 4) / 8;
+        int sg = (0x0B + 7 * 0x4B + 4) / 8;
+        int sb = (0x0C + 7 * 0x4C + 4) / 8;
+        assertEquals((sr << 16) | (sg << 8) | sb, merged.sideAlbedo());
         assertEquals((10 + 7 * 250 + 4) / 8, merged.roughnessQ());
         assertEquals((20 + 7 * 240 + 4) / 8, merged.metalnessQ());
         assertEquals((100 + 7 * 900 + 4) / 8, merged.emissionQ());
         assertEquals(LodVoxelMaterial.FLAG_EMISSIVE, merged.flags());
+    }
+
+    @Test
+    void downsamplingPreservesTopCrustAlbedoOverSubsurfaceLayers() {
+        LodVoxelMaterial grass = LodVoxelMaterial.of(0x28A030, 0x604020, 0, 220, 0, 0);
+        LodVoxelHierarchy.Builder builder = new LodVoxelHierarchy.Builder(1);
+        builder.fill(0, 0, 0, 15, 6, 15, STONE);
+        builder.fill(0, 7, 0, 15, 7, 15, grass);
+        LodVoxelHierarchy hierarchy = builder.build();
+
+        assertEquals(grass.albedo(), hierarchy.materialAt(1, 0, 3, 0).albedo());
+        assertEquals(grass.albedo(), hierarchy.materialAt(2, 0, 1, 0).albedo());
+        assertEquals(grass.albedo(), hierarchy.materialAt(3, 0, 0, 0).albedo());
+        assertTrue(hierarchy.materialAt(1, 0, 3, 0).sideAlbedo() != grass.albedo());
     }
 
     @Test

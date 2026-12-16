@@ -174,9 +174,11 @@ public final class LodVoxelMesher {
             for (int tz = 0; tz < tileDim; tz++) {
                 int minZ = originZ + tz * stride;
                 int chunkZ = minZ >> 4;
+                int localZ = chunkZ - tileChunkZ;
                 for (int tx = 0; tx < tileDim; tx++) {
                     int minX = originX + tx * stride;
                     int chunkX = minX >> 4;
+                    int localX = chunkX - tileChunkX;
                     byte state = 0;
                     if (maxChunkDistance < Integer.MAX_VALUE
                             && Math.max(Math.abs(chunkX - playerChunkX),
@@ -184,6 +186,11 @@ public final class LodVoxelMesher {
                         state = 2;
                     } else if (ownership != null && ownership.nearOwned(chunkX, chunkZ)) {
                         state = 1;
+                    } else {
+                        LodChunkSummary summary = summaries[localZ * LodTileLayout.TILE_CHUNKS + localX];
+                        if (summary == null || !summary.hasOctree()) {
+                            state = 3;
+                        }
                     }
                     columnState[tz * tileDim + tx] = state;
                 }
@@ -497,11 +504,19 @@ public final class LodVoxelMesher {
                                 boolean inside = nx >= 0 && nx < tileDim && nz >= 0 && nz < tileDim;
                                 if (inside) {
                                     int neighborCol = nz * tileDim + nx;
-                                    if (columnState[neighborCol] != 0) {
+                                    byte neighborState = columnState[neighborCol];
+                                    if (neighborState == 0) {
+                                        int nk = kind[(y * tileDim + nz) * tileDim + nx] & 0xFF;
+                                        visible = faceVisible(cellKind, nk);
+                                    } else if (neighborState == 1) {
+                                        int nk = nearChunkKindAt(nx, y, nz);
+                                        if (nk == NEIGHBOR_NEAR) {
+                                            continue;
+                                        }
+                                        visible = faceVisible(cellKind, nk);
+                                    } else {
                                         continue;
                                     }
-                                    int nk = kind[(y * tileDim + nz) * tileDim + nx] & 0xFF;
-                                    visible = faceVisible(cellKind, nk);
                                 } else {
                                     if (subdivideBoundary) {
                                         continue;
@@ -932,28 +947,26 @@ public final class LodVoxelMesher {
             int ny = (int) Math.floor((worldY - worldMinY) / sampleStride);
             int chunkX = Math.floorDiv((int) Math.floor(sampleWorldX), 16);
             int chunkZ = Math.floorDiv((int) Math.floor(sampleWorldZ), 16);
-            if (ownership != null && ownership.nearOwned(chunkX, chunkZ)) {
-                return NEIGHBOR_NEAR;
-            }
-            if (maxChunkDistance < Integer.MAX_VALUE
+            boolean neighborNear = ownership != null && ownership.nearOwned(chunkX, chunkZ);
+            if (!neighborNear && maxChunkDistance < Integer.MAX_VALUE
                     && Math.max(Math.abs(chunkX - playerChunkX),
                     Math.abs(chunkZ - playerChunkZ)) > maxChunkDistance) {
                 return NEIGHBOR_OPEN;
             }
-            if (neighborStride <= 0 || boundary.halo() == null) {
-                return NEIGHBOR_OPEN;
+            if ((!neighborNear && neighborStride <= 0) || boundary.halo() == null) {
+                return neighborNear ? NEIGHBOR_NEAR : NEIGHBOR_OPEN;
             }
             if (ny < 0) {
                 return LodVoxelHierarchy.KIND_EMPTY;
             }
             if (nx < 0 || nx >= neighborTileDim || nz < 0 || nz >= neighborTileDim) {
-                return NEIGHBOR_OPEN;
+                return neighborNear ? NEIGHBOR_NEAR : NEIGHBOR_OPEN;
             }
             int haloX = chunkX - tileChunkX + 1;
             int haloZ = chunkZ - tileChunkZ + 1;
             LodChunkSummary summary = boundary.summary(haloX, haloZ);
             if (summary == null || !summary.hasOctree()) {
-                return NEIGHBOR_OPEN;
+                return neighborNear ? NEIGHBOR_NEAR : NEIGHBOR_OPEN;
             }
             LodVoxelHierarchy hierarchy = summary.octree();
             if (ny >= hierarchy.verticalCells(neighborLevel)) {
@@ -964,6 +977,25 @@ public final class LodVoxelMesher {
             int localX = (worldVoxelX & 15) >> neighborLevel;
             int localZ = (worldVoxelZ & 15) >> neighborLevel;
             int neighborKind = hierarchy.kindAt(neighborLevel, localX, ny, localZ);
+            if (!options.emissive() && neighborKind == LodVoxelHierarchy.KIND_LAVA) {
+                neighborKind = LodVoxelHierarchy.KIND_EMPTY;
+            }
+            return neighborKind;
+        }
+
+        private int nearChunkKindAt(int nx, int y, int nz) {
+            int localChunkX = nx / dim;
+            int localChunkZ = nz / dim;
+            LodChunkSummary summary = summaries[localChunkZ * LodTileLayout.TILE_CHUNKS + localChunkX];
+            if (summary == null || !summary.hasOctree()) {
+                return NEIGHBOR_NEAR;
+            }
+            LodVoxelHierarchy hierarchy = summary.octree();
+            if (y >= hierarchy.verticalCells(level)) {
+                return LodVoxelHierarchy.KIND_EMPTY;
+            }
+            int neighborKind = hierarchy.kindAt(level, nx - localChunkX * dim, y,
+                    nz - localChunkZ * dim);
             if (!options.emissive() && neighborKind == LodVoxelHierarchy.KIND_LAVA) {
                 neighborKind = LodVoxelHierarchy.KIND_EMPTY;
             }

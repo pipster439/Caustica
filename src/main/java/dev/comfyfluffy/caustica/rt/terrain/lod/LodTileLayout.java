@@ -149,6 +149,107 @@ public final class LodTileLayout {
         return result;
     }
 
+    /**
+     * Enumerate every tile within {@code maxDistance} that has at least one chunk within
+     * {@code maxDistance} not currently owned by near terrain. This fills gaps between circular or
+     * partially streamed near-terrain footprints and the surrounding far-terrain grid.
+     */
+    public static List<DesiredTile> desiredTiles(int playerChunkX, int playerChunkZ,
+                                                 int maxDistance, NearOwnership nearOwnership) {
+        if (maxDistance <= 0) {
+            return List.of();
+        }
+        @SuppressWarnings("unchecked")
+        ArrayList<DesiredTile>[] buckets = new ArrayList[maxDistance + 1];
+        int minTileX = Math.floorDiv(playerChunkX - maxDistance, TILE_CHUNKS) - 1;
+        int maxTileX = Math.floorDiv(playerChunkX + maxDistance, TILE_CHUNKS) + 1;
+        int minTileZ = Math.floorDiv(playerChunkZ - maxDistance, TILE_CHUNKS) - 1;
+        int maxTileZ = Math.floorDiv(playerChunkZ + maxDistance, TILE_CHUNKS) + 1;
+        for (int tileX = minTileX; tileX <= maxTileX; tileX++) {
+            int minChunkX = tileX * TILE_CHUNKS;
+            int maxChunkX = minChunkX + TILE_CHUNKS - 1;
+            for (int tileZ = minTileZ; tileZ <= maxTileZ; tileZ++) {
+                int minChunkZ = tileZ * TILE_CHUNKS;
+                int maxChunkZ = minChunkZ + TILE_CHUNKS - 1;
+                int nearest = nearestChebyshev(playerChunkX, playerChunkZ,
+                        minChunkX, maxChunkX, minChunkZ, maxChunkZ);
+                if (nearest > maxDistance) {
+                    continue;
+                }
+                if (nearOwnership != null && tileFullyNearOwnedWithinMax(
+                        minChunkX, minChunkZ, playerChunkX, playerChunkZ, maxDistance, nearOwnership)) {
+                    continue;
+                }
+                int farthest = farthestChebyshev(playerChunkX, playerChunkZ,
+                        minChunkX, maxChunkX, minChunkZ, maxChunkZ);
+                ArrayList<DesiredTile> bucket = buckets[nearest];
+                if (bucket == null) {
+                    bucket = new ArrayList<>();
+                    buckets[nearest] = bucket;
+                }
+                bucket.add(new DesiredTile(new LodTileKey(tileX, tileZ), nearest, farthest));
+            }
+        }
+        ArrayList<DesiredTile> result = new ArrayList<>();
+        for (ArrayList<DesiredTile> bucket : buckets) {
+            if (bucket != null) {
+                result.addAll(bucket);
+            }
+        }
+        return result;
+    }
+
+    /** True when every chunk of the tile within {@code maxDistance} is already owned by near terrain. */
+    public static boolean tileFullyNearOwnedWithinMax(int minChunkX, int minChunkZ,
+                                                      int playerChunkX, int playerChunkZ,
+                                                      int maxDistance, NearOwnership nearOwnership) {
+        for (int localZ = 0; localZ < TILE_CHUNKS; localZ++) {
+            int cz = minChunkZ + localZ;
+            int dz = Math.abs(cz - playerChunkZ);
+            for (int localX = 0; localX < TILE_CHUNKS; localX++) {
+                int cx = minChunkX + localX;
+                if (Math.max(Math.abs(cx - playerChunkX), dz) <= maxDistance
+                        && !nearOwnership.nearOwned(cx, cz)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Bitmask of the 6x6 chunk halo (the 4x4 tile plus its 1-chunk border) owned by near terrain. */
+    public static long nearHaloMask(LodTileKey tile, NearOwnership nearOwnership) {
+        if (nearOwnership == null) {
+            return 0L;
+        }
+        int baseX = tile.x() * TILE_CHUNKS - 1;
+        int baseZ = tile.z() * TILE_CHUNKS - 1;
+        long mask = 0L;
+        for (int hz = 0; hz < 6; hz++) {
+            int cz = baseZ + hz;
+            for (int hx = 0; hx < 6; hx++) {
+                if (nearOwnership.nearOwned(baseX + hx, cz)) {
+                    mask |= 1L << (hz * 6 + hx);
+                }
+            }
+        }
+        return mask;
+    }
+
+    /** Immutable, worker-safe {@link NearOwnership} view backed by a 6x6 tile halo bitmask. */
+    public static NearOwnership ownershipFromHaloMask(LodTileKey tile, long haloMask) {
+        int baseX = tile.x() * TILE_CHUNKS - 1;
+        int baseZ = tile.z() * TILE_CHUNKS - 1;
+        return (chunkX, chunkZ) -> {
+            int hx = chunkX - baseX;
+            int hz = chunkZ - baseZ;
+            if (hx < 0 || hx >= 6 || hz < 0 || hz >= 6) {
+                return false;
+            }
+            return ((haloMask >>> (hz * 6 + hx)) & 1L) != 0L;
+        };
+    }
+
     public static NearOwnership nearSquare(int playerChunkX, int playerChunkZ, int radius) {
         return (chunkX, chunkZ) -> Math.abs(chunkX - playerChunkX) <= radius
                 && Math.abs(chunkZ - playerChunkZ) <= radius;

@@ -200,12 +200,16 @@ float4 sampleTailNormalAo(uint tailPage, uint tailInfo, int level, float2 localU
 }
 
 float4 sampleMaterialSurface0(uint page, uint tailInfo, bool tailActive, float maxMaterialLod,
-        float2 localUv, float2 pageUv, float lod) {
+        float2 localUv, float2 pageUv, float lod, bool fastSingleLevel) {
     if (!tailActive || lod <= MATERIAL_MAIN_MAX_LOD) {
         return samplePageSurface0(page, pageUv, min(lod, MATERIAL_MAIN_MAX_LOD));
     }
     uint tailPage = page + ((tailInfo >> MATERIAL_TAIL_PAGE_SHIFT) & MATERIAL_TAIL_PAGE_MASK);
     int maxLevel = int(maxMaterialLod + 0.5);
+    if (fastSingleLevel) {
+        int level = clamp(int(round(lod)), int(MATERIAL_MAIN_MAX_LOD) + 1, maxLevel);
+        return sampleTailSurface0(tailPage, tailInfo, level, localUv);
+    }
     if (lod < MATERIAL_MAIN_MAX_LOD + 1.0) {
         float t = lod - MATERIAL_MAIN_MAX_LOD;
         float4 mainSample = samplePageSurface0(page, pageUv, MATERIAL_MAIN_MAX_LOD);
@@ -223,12 +227,16 @@ float4 sampleMaterialSurface0(uint page, uint tailInfo, bool tailActive, float m
 }
 
 float4 sampleMaterialSurface1(uint page, uint tailInfo, bool tailActive, float maxMaterialLod,
-        float2 localUv, float2 pageUv, float lod) {
+        float2 localUv, float2 pageUv, float lod, bool fastSingleLevel) {
     if (!tailActive || lod <= MATERIAL_MAIN_MAX_LOD) {
         return samplePageSurface1(page, pageUv, min(lod, MATERIAL_MAIN_MAX_LOD));
     }
     uint tailPage = page + ((tailInfo >> MATERIAL_TAIL_PAGE_SHIFT) & MATERIAL_TAIL_PAGE_MASK);
     int maxLevel = int(maxMaterialLod + 0.5);
+    if (fastSingleLevel) {
+        int level = clamp(int(round(lod)), int(MATERIAL_MAIN_MAX_LOD) + 1, maxLevel);
+        return sampleTailSurface1(tailPage, tailInfo, level, localUv);
+    }
     if (lod < MATERIAL_MAIN_MAX_LOD + 1.0) {
         float t = lod - MATERIAL_MAIN_MAX_LOD;
         float4 mainSample = samplePageSurface1(page, pageUv, MATERIAL_MAIN_MAX_LOD);
@@ -335,6 +343,8 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
     surface.ao = 1.0;
     surface.porosity = -1.0;
 
+    float coneSpread = unpackHalf2(rayCone).y;
+    bool diffuseSecondary = coneSpread >= 0.30;
     float2 localUv = materialLocalUv(header, atlasUv);
     float maxMaterialLod = float((header.features >> MATERIAL_MAX_LOD_SHIFT) & MATERIAL_MAX_LOD_MASK);
     uint page = header.texturePage;
@@ -344,7 +354,10 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
     bool tailActive = false;
     int parallaxQuality = -1;
     float parallaxDepth = 0.0;
-    if (pageFeatures != 0u) {
+    bool needPage = diffuseSecondary
+            ? ((header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_HEURISTIC_EMISSION)) != 0u)
+            : (pageFeatures != 0u);
+    if (needPage) {
         ConstPtr<WorldPush> pushPtr = ConstPtr<WorldPush>(pc.worldPushAddr);
         uint worldFlags = pushPtr[0].flags;
         float4 materialParams = pushPtr[0].materialParams;
@@ -360,12 +373,12 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
         float pageLod = rayConeTextureLod(rayCone, pageTexelSize, p0, p1, p2, puv0, puv1, puv2);
         materialLod = min(pageLod, effectiveMaxLod);
     }
-    if (pageFeatures != 0u
+    if (!diffuseSecondary && pageFeatures != 0u
             && header.model != MATERIAL_WATER
             && (header.features & MATERIAL_FEATURE_HEIGHT) != 0u
             && materialLod <= 1.5
             && parallaxQuality >= 0 && parallaxDepth > 0.0
-            && unpackHalf2(rayCone).y < 0.1) {
+            && coneSpread < 0.1) {
         float3 T, B, wn;
         if (computeTbn(windingNormal, p0, p1, p2, uv0, uv1, uv2, T, B, wn)) {
             localUv = parallaxOcclusionUv(header, page, localUv, vdir, wn, T, B,
@@ -375,10 +388,10 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
     float2 pageUv = materialPageUv(header, localUv);
     if ((header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_HEURISTIC_EMISSION)) != 0u) {
         float4 surface0 = sampleMaterialSurface0(page, header.tailInfo, tailActive, maxMaterialLod,
-                localUv, pageUv, materialLod);
+                localUv, pageUv, materialLod, diffuseSecondary);
         if ((header.features & MATERIAL_FEATURE_SPEC) != 0u) {
             float4 surface1 = sampleMaterialSurface1(page, header.tailInfo, tailActive, maxMaterialLod,
-                    localUv, pageUv, materialLod); // LabPBR F0
+                    localUv, pageUv, materialLod, diffuseSecondary); // LabPBR F0
             if ((header.features & MATERIAL_FEATURE_OVERRIDE_ROUGHNESS) == 0u) {
                 surface.roughness = surface0.r;
             }
@@ -404,7 +417,7 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
             & MATERIAL_EMISSION_STRENGTH_MASK)
             * (MATERIAL_MAX_EMISSION_STRENGTH / float(MATERIAL_EMISSION_STRENGTH_MASK));
     surface.emission *= strength;
-    if ((header.features & MATERIAL_FEATURE_NORMAL) != 0u) {
+    if (!diffuseSecondary && (header.features & MATERIAL_FEATURE_NORMAL) != 0u) {
         float4 normalAo = sampleMaterialNormalAo(page, header.tailInfo, tailActive, maxMaterialLod,
                 localUv, pageUv, materialLod);
         surface.normal = perturbNormal(windingNormal, geometricNormal, p0, p1, p2, uv0, uv1, uv2,
@@ -420,6 +433,9 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
 // SheetedDecalTextureGenerator) and multiply-blends the matching destroy-stage crack texture in,
 // mirroring vanilla's crumbling blend (DST_COLOR*SRC_COLOR, doubled).
 float3 applyBreaking(float3 albedo709, uint rayCone, float3 rayOrigin, float3 rayDir, float hitT, float3 n) {
+    if (unpackHalf2(rayCone).y >= 0.30) {
+        return albedo709;
+    }
     ConstPtr<WorldPush> pcRef = ConstPtr<WorldPush>(pc.worldPushAddr);
     uint breakCount = pcRef[0].breakCount;
     if (breakCount == 0u) {

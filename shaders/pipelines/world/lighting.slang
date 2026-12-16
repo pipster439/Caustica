@@ -117,17 +117,17 @@ public RestirSettings restirSettings() {
     s.quality = (config >> RESTIR_CONFIG_QUALITY_SHIFT) & 3u;
     if (s.quality == 0u) {
         s.spatialRadius = 1u;
-        s.spatialSamples = 4u;
+        s.spatialSamples = 2u;
         s.reuseStrength = 0.5;
         s.maxM = 10.0;
     } else if (s.quality == 1u) {
         s.spatialRadius = 1u;
-        s.spatialSamples = 8u;
+        s.spatialSamples = 4u;
         s.reuseStrength = 0.75;
         s.maxM = 16.0;
     } else {
         s.spatialRadius = 2u;
-        s.spatialSamples = 8u;
+        s.spatialSamples = 6u;
         s.reuseStrength = 1.0;
         s.maxM = 20.0;
     }
@@ -175,10 +175,10 @@ public void restirStoreRecord(uint pixelIndex, RestirReservoir rec) {
     }
 }
 
-public RestirReservoir restirMakeRecord(Reservoir r, float3 hitCamRel, float3 n, uint frameTag,
-                                        float visibility) {
+public RestirReservoir restirMakeRecordPush(Reservoir r, float3 hitCamRel, float3 n, uint frameTag,
+                                            float visibility, float3 camOffset) {
     RestirReservoir rec;
-    rec.lightCamRel = r.pos - worldPush.camOffset;
+    rec.lightCamRel = r.pos - camOffset;
     rec.M = r.M;
     rec.lightLeArea = r.le * r.area;
     rec.W = r.W;
@@ -191,17 +191,23 @@ public RestirReservoir restirMakeRecord(Reservoir r, float3 hitCamRel, float3 n,
     return rec;
 }
 
+public RestirReservoir restirMakeRecord(Reservoir r, float3 hitCamRel, float3 n, uint frameTag,
+                                        float visibility) {
+    return restirMakeRecordPush(r, hitCamRel, n, frameTag, visibility, worldPush.camOffset);
+}
+
 public float restirVisibilityWeight(float visibility) {
     return 0.25 + 0.75 * clamp(visibility, 0.0, 1.0);
 }
 
 // A reused record is valid only when it was written by the immediately preceding frame and its
-// receiver surface matches the current hit in normal and position. Depth-relative tolerance keeps
-// the check stable at distance and across resolution jitter.
+// receiver surface matches the current hit in normal, plane distance, and tangential distance.
+// Separating plane distance from tangential distance keeps oblique floors and walls near screen
+// borders eligible for reuse while still rejecting depth discontinuities.
 public bool restirSurfaceMatches(RestirReservoir rec, uint frameTag, float3 n,
                                  float3 currentHitRelPrevCam, float depth, float minNormalCos,
-                                 float depthScale) {
-    if (rec.flags == 0u || !(rec.M > 0.0) || !(rec.W > 0.0) || !isfinite(rec.W)) {
+                                 float depthScale, float lateralScale) {
+    if (rec.flags == 0u || !(rec.M > 0.0) || !(rec.W >= 0.0) || !isfinite(rec.W)) {
         return false;
     }
     if (rec.frameTag != (frameTag - 1u)) {
@@ -215,9 +221,21 @@ public bool restirSurfaceMatches(RestirReservoir rec, uint frameTag, float3 n,
     if (dot(previousNormal, n) < minNormalCos) {
         return false;
     }
-    float tolerance = max(RESTIR_MIN_SURFACE_TOLERANCE, depth * depthScale);
+    float planeTol = max(RESTIR_MIN_SURFACE_TOLERANCE, depth * depthScale);
     float3 delta = rec.hitCamRel - currentHitRelPrevCam;
-    return dot(delta, delta) <= tolerance * tolerance;
+    float planeDist = abs(dot(delta, n));
+    if (planeDist > planeTol) {
+        return false;
+    }
+    float lateralTol = max(planeTol * 6.0, depth * lateralScale);
+    return dot(delta, delta) <= lateralTol * lateralTol;
+}
+
+public bool restirSurfaceMatches(RestirReservoir rec, uint frameTag, float3 n,
+                                 float3 currentHitRelPrevCam, float depth, float minNormalCos,
+                                 float depthScale) {
+    return restirSurfaceMatches(rec, frameTag, n, currentHitRelPrevCam, depth, minNormalCos,
+            depthScale, max(depthScale * 6.0, 0.06));
 }
 
 public int2 restirSpatialOffset(uint index, uint radius) {
@@ -233,6 +251,31 @@ public int2 restirSpatialOffset(uint index, uint radius) {
         direction = int2(sx, sy);
     }
     return direction * int(radius);
+}
+
+// Per-pixel stratified disk offset for spatial reuse. Randomizing angle and radius breaks up
+// grid-aligned correlation streaks near screen borders so DLSS-RR does not smear reuse patches.
+public int2 restirSpatialOffsetJittered(uint index, uint count, uint radius, inout uint seed) {
+    float angle = (float(index) + rndf(seed)) * ((2.0 * PI) / max(float(count), 1.0));
+    float r = lerp(1.0, max(float(radius), 1.0), sqrt(rndf(seed)));
+    int2 off = int2(round(float2(cos(angle), sin(angle)) * r));
+    if (off.x == 0 && off.y == 0) {
+        off = int2((index & 1u) != 0u ? 1 : -1, (index & 2u) != 0u ? 1 : -1);
+    }
+    return off;
+}
+
+// Mirror out-of-bounds spatial offsets inward across viewport edges so border pixels retain a full
+// neighborhood of valid in-screen history reservoirs instead of losing half their spatial taps.
+public int2 restirMirrorNeighborCoord(int2 center, int2 offset, int2 dims) {
+    int2 p = center + offset;
+    if (p.x < 0 || p.x >= dims.x) {
+        p.x = center.x - offset.x;
+    }
+    if (p.y < 0 || p.y >= dims.y) {
+        p.y = center.y - offset.y;
+    }
+    return p;
 }
 
 // Visibility test used by temporal and spatial reuse for high-contribution candidates. The ray
@@ -263,19 +306,26 @@ public bool restirSampleVisible(float3 sp, float3 hitPos, float3 n) {
 // while leaving the winner's final shadow ray to apply full transmittance, so the estimator stays
 // unbiased and wall-occluded samples cannot dominate reuse. Candidates with zero target likewise
 // still count toward mTotal.
-public void restirMergeSample(inout Reservoir r, inout float wSum, inout float mTotal,
-                              inout bool hasSample, RestirReservoir rec, float mEff,
-                              float visibilityWeight, float3 hitPos, float3 n, float3 v,
-                              float3 rd, float3 diffAlb, float3 F0, float rough, float sss,
-                              bool visibilityReuse, inout uint seed) {
-    if (!(mEff > 0.0) || !(rec.W > 0.0) || !(visibilityWeight > 0.0)) {
+public void restirMergeSamplePush(inout Reservoir r, inout float wSum, inout float mTotal,
+                                  inout bool hasSample, RestirReservoir rec, float mEff,
+                                  float visibilityWeight, float3 hitPos, float3 n, float3 v,
+                                  float3 rd, float3 diffAlb, float3 F0, float rough, float sss,
+                                  bool visibilityReuse, float3 camDelta, float3 camOffset,
+                                  inout uint seed) {
+    if (!(mEff > 0.0) || !(visibilityWeight > 0.0)) {
         return;
     }
     float effectiveM = mEff * visibilityWeight;
     if (!(effectiveM > 0.0) || !isfinite(effectiveM)) {
         return;
     }
-    float3 sp = rec.lightCamRel - worldPush.camDelta + worldPush.camOffset;
+    // Zero-weight records come from occluded or zero-contribution surfaces. Preserve their
+    // effectiveM for unbiased MIS accounting without re-evaluating BRDF or visibility rays.
+    if (!(rec.W > 0.0)) {
+        mTotal += effectiveM;
+        return;
+    }
+    float3 sp = rec.lightCamRel - camDelta + camOffset;
     float3 lnrm = restirUnpackNormal(rec.lightNormal);
     float3 leArea = rec.lightLeArea;
     float phat;
@@ -384,6 +434,15 @@ public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3
             seed, proposalSeed);
 }
 
+// Reduced-candidate unbiased RIS for deeper indirect bounces (bounce >= 2).
+public Reservoir risInitialDeep(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
+                     float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
+                     inout uint seed, inout uint proposalSeed) {
+    return risInitialImpl(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+            pixelCoord, dimensions, min(worldPush.risCandidates, 4u), false,
+            seed, proposalSeed);
+}
+
 public Reservoir risInitialPrimary(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
                      float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
                      inout uint seed, inout uint proposalSeed) {
@@ -398,93 +457,108 @@ public Reservoir risInitialWithCandidates(float3 hitPos, float3 n, float3 v, flo
             pixelCoord, dimensions, candidateCount, true, seed, proposalSeed);
 }
 
-Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
-                     float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
-                     uint candidateCount, bool allowTilePool, inout uint seed, inout uint proposalSeed) {
-    Reservoir r = resEmpty();
-    candidateCount = min(candidateCount, RIS_MAX_CANDIDATES);
-    r.M = float(candidateCount);
-    if (candidateCount == 0u || worldPush.lightCount == 0u || pc.lightBufAddr == 0) {
-        return r;
-    }
-    LightSampleEnv env = makeLightSampleEnv(pc, worldPush);
-    bool usePool = allowTilePool && (pc.restirConfig & RESTIR_CONFIG_TILE_POOL) != 0u && pc.risPoolAddr != 0;
-    if (usePool) {
-        uint tilesX = (dimensions.x - 1u) / RIS_TILE_SIZE + 1u;
-        uint tilesY = (dimensions.y - 1u) / RIS_TILE_SIZE + 1u;
-        uint slotSeed = pixelCoord.x * 1973u + pixelCoord.y * 9277u + 26699u
-                ^ worldPush.frameIndex * 2654435761u ^ 0x9e3779b9u;
-        slotSeed = pcg(slotSeed);
-        // Dither the anchor pixel by +/- half a tile so 16x16 tile boundaries blend smoothly, then
-        // distribute candidates across the 3x3 neighbor tiles (9 * 128 = 1152 entries) so adjacent
-        // and freshly disoccluded pixels do not correlate to one shared tile pool.
-        int jitterX = int(slotSeed & (RIS_TILE_SIZE - 1u)) - int(RIS_TILE_SIZE / 2u);
-        int jitterY = int((slotSeed >> 4u) & (RIS_TILE_SIZE - 1u)) - int(RIS_TILE_SIZE / 2u);
-        int2 ditherPix = clamp(int2(pixelCoord) + int2(jitterX, jitterY),
-                int2(0, 0), int2(int(dimensions.x) - 1, int(dimensions.y) - 1));
-        int2 baseTile = ditherPix / int(RIS_TILE_SIZE);
-        uint start = (slotSeed >> 8u) & (RIS_POOL_SIZE - 1u);
-        // Odd stride is coprime with the power-of-two pool size, so candidates walk distinct slots.
-        uint stride = ((slotSeed >> 16u) | 1u) & (RIS_POOL_SIZE - 1u);
-        uint tilePerm = slotSeed ^ 0x85ebca6bu;
-        tilePerm = pcg(tilePerm);
-        [loop]
-        for (uint c = 0u; c < candidateCount; c++) {
-            uint nIdx = (tilePerm + c * 5u) % 9u;
-            int dx = int(nIdx % 3u) - 1;
-            int dy = int(nIdx / 3u) - 1;
-            uint2 tile = uint2(clamp(baseTile + int2(dx, dy),
-                    int2(0, 0), int2(int(tilesX) - 1, int(tilesY) - 1)));
-            uint poolBase = (tile.y * tilesX + tile.x) * RIS_POOL_SIZE;
-            uint slot = (start + c * stride + (tile.x * 17u ^ tile.y * 31u)) & (RIS_POOL_SIZE - 1u);
-            RisPoolEntry entry = ConstPtr<RisPoolEntry>(pc.risPoolAddr)[poolBase + slot];
-            if (!(entry.proposalPdf > 0.0) || !isfinite(entry.proposalPdf)) {
-                continue;
-            }
-            uint li = min(entry.lightIndex, worldPush.lightCount - 1u);
-            Light lg = ConstPtr<Light>(pc.lightBufAddr)[li];
-            // Soft shadows: uniform point on the emitter rectangle ((s,t) in [-1,1]^2, pdf 1/area).
-            float s = rndf(seed) * 2.0 - 1.0;
-            float t = rndf(seed) * 2.0 - 1.0;
-            float3 sp = lg.pos + worldPush.lightRebase.xyz
-                    + s * lightHalfU(lg) + t * lightHalfV(lg);
-            float3 le = lightRadiance(lg);
-            float3 lightNormal = lightGeometricNormal(lg);
-            float area = lightArea(lg);
-            float phat;
-            evalSampleContrib(sp, lightNormal, le, area, hitPos, n, v, rd,
-                    diffAlb, F0, rough, twoSided, sss, phat);
-            if (phat <= 0.0) {
-                continue;
-            }
-            float w = phat / max(entry.proposalPdf, 1.0e-20);
-            r.wSum += w;
-            if (rndf(seed) * r.wSum < w) { // weighted reservoir update
-                r.pos = sp;
-                r.lnrm = lightNormal;
-                r.le = le;
-                r.area = area;
-                r.phat = phat;
-            }
-        }
-        r.W = r.phat > 0.0 ? (r.wSum / (r.M * r.phat)) : 0.0;
-        return r;
-    }
+struct RisLeafResult {
+    Reservoir r;
+    uint seed;
+    uint proposalSeed;
+};
 
+// Separate pure-math [noinline] leaves (value-only parameters, no inout or bool specialization) so
+// Slang keeps both RIS paths out-of-line instead of duplicating them at every bounce call site.
+[noinline]
+RisLeafResult risInitialPoolLeaf(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb,
+                                 float3 F0, float rough, bool twoSided, float sss,
+                                 uint2 pixelCoord, uint2 dimensions, uint candidateCount,
+                                 uint seed, uint proposalSeed) {
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    RisLeafResult outRes;
+    outRes.r = resEmpty();
+    outRes.seed = seed;
+    outRes.proposalSeed = proposalSeed;
+    candidateCount = min(candidateCount, RIS_MAX_CANDIDATES);
+    outRes.r.M = float(candidateCount);
+    if (candidateCount == 0u || push.lightCount == 0u || pc.lightBufAddr == 0 || pc.risPoolAddr == 0) {
+        return outRes;
+    }
+    uint tilesX = (dimensions.x - 1u) / RIS_TILE_SIZE + 1u;
+    uint tilesY = (dimensions.y - 1u) / RIS_TILE_SIZE + 1u;
+    uint slotSeed = pixelCoord.x * 1973u + pixelCoord.y * 9277u + 26699u
+            ^ push.frameIndex * 2654435761u ^ 0x9e3779b9u;
+    slotSeed = pcg(slotSeed);
+    int jitterX = int(slotSeed & (RIS_TILE_SIZE - 1u)) - int(RIS_TILE_SIZE / 2u);
+    int jitterY = int((slotSeed >> 4u) & (RIS_TILE_SIZE - 1u)) - int(RIS_TILE_SIZE / 2u);
+    int2 ditherPix = clamp(int2(pixelCoord) + int2(jitterX, jitterY),
+            int2(0, 0), int2(int(dimensions.x) - 1, int(dimensions.y) - 1));
+    int2 baseTile = ditherPix / int(RIS_TILE_SIZE);
+    uint start = (slotSeed >> 8u) & (RIS_POOL_SIZE - 1u);
+    uint stride = ((slotSeed >> 16u) | 1u) & (RIS_POOL_SIZE - 1u);
+    uint tilePerm = slotSeed ^ 0x85ebca6bu;
+    tilePerm = pcg(tilePerm);
+    [loop]
+    for (uint c = 0u; c < candidateCount; c++) {
+        uint nIdx = (tilePerm + c * 5u) % 9u;
+        int dx = int(nIdx % 3u) - 1;
+        int dy = int(nIdx / 3u) - 1;
+        uint2 tile = uint2(clamp(baseTile + int2(dx, dy),
+                int2(0, 0), int2(int(tilesX) - 1, int(tilesY) - 1)));
+        uint poolBase = (tile.y * tilesX + tile.x) * RIS_POOL_SIZE;
+        uint slot = (start + c * stride + (tile.x * 17u ^ tile.y * 31u)) & (RIS_POOL_SIZE - 1u);
+        RisPoolEntry entry = ConstPtr<RisPoolEntry>(pc.risPoolAddr)[poolBase + slot];
+        if (!(entry.proposalPdf > 0.0) || !isfinite(entry.proposalPdf)) {
+            continue;
+        }
+        uint li = min(entry.lightIndex, push.lightCount - 1u);
+        Light lg = ConstPtr<Light>(pc.lightBufAddr)[li];
+        float s = rndf(outRes.seed) * 2.0 - 1.0;
+        float t = rndf(outRes.seed) * 2.0 - 1.0;
+        float3 sp = lg.pos + push.lightRebase.xyz
+                + s * lightHalfU(lg) + t * lightHalfV(lg);
+        float3 le = lightRadiance(lg);
+        float3 lightNormal = lightGeometricNormal(lg);
+        float area = lightArea(lg);
+        float phat;
+        evalSampleContrib(sp, lightNormal, le, area, hitPos, n, v, rd,
+                diffAlb, F0, rough, twoSided, sss, phat);
+        if (phat <= 0.0) {
+            continue;
+        }
+        float w = phat / max(entry.proposalPdf, 1.0e-20);
+        outRes.r.wSum += w;
+        if (rndf(outRes.seed) * outRes.r.wSum < w) {
+            outRes.r.pos = sp;
+            outRes.r.lnrm = lightNormal;
+            outRes.r.le = le;
+            outRes.r.area = area;
+            outRes.r.phat = phat;
+        }
+    }
+    outRes.r.W = outRes.r.phat > 0.0 ? (outRes.r.wSum / (outRes.r.M * outRes.r.phat)) : 0.0;
+    return outRes;
+}
+
+[noinline]
+RisLeafResult risInitialGridLeaf(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb,
+                                 float3 F0, float rough, bool twoSided, float sss,
+                                 uint candidateCount, uint seed, uint proposalSeed) {
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    RisLeafResult outRes;
+    outRes.r = resEmpty();
+    outRes.seed = seed;
+    outRes.proposalSeed = proposalSeed;
+    candidateCount = min(candidateCount, RIS_MAX_CANDIDATES);
+    outRes.r.M = float(candidateCount);
+    if (candidateCount == 0u || push.lightCount == 0u || pc.lightBufAddr == 0) {
+        return outRes;
+    }
+    LightSampleEnv env = makeLightSampleEnv(pc, push);
     LightGridCell gridCell;
     int3 gridCellCoord;
     float3 gridLookup = hitPos;
     if (pc.lightGridCellAddr != 0) {
-        // Stochastically blend across hard section boundaries. Every cell proposal retains full global
-        // support, so conditioning on this independently jittered lookup remains unbiased.
-        gridLookup += (float3(rndf(proposalSeed), rndf(proposalSeed), rndf(proposalSeed)) - 0.5)
-                * worldPush.lightGridOrigin.w;
+        gridLookup += (float3(rndf(outRes.proposalSeed), rndf(outRes.proposalSeed),
+                rndf(outRes.proposalSeed)) - 0.5) * push.lightGridOrigin.w;
     }
     bool hasGridCell = findLightGridCell(env, gridLookup, gridCell, gridCellCoord);
-    // Deterministically stratify the proposal mixture. At the default M=8 this schedules exactly six
-    // local and two global candidates, with every lane taking the same branch for a given candidate.
-    // Counts that are not divisible by four use the nearest practical split with at least one global
-    // candidate; M=1 is global-only so the estimator retains full support.
     uint globalCandidateCount = hasGridCell
             ? max(1u, (candidateCount + 2u) / 4u) : candidateCount;
     uint localCandidateCount = candidateCount - globalCandidateCount;
@@ -495,12 +569,11 @@ Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 di
         uint globalsBefore = (c * globalCandidateCount) / candidateCount;
         uint globalsAfter = ((c + 1u) * globalCandidateCount) / candidateCount;
         bool useLocal = hasGridCell && globalsAfter == globalsBefore;
-        selectLightGridLight(env, gridCell, useLocal, proposalSeed, li);
+        selectLightGridLight(env, gridCell, useLocal, outRes.proposalSeed, li);
         Light lg = ConstPtr<Light>(pc.lightBufAddr)[li];
-        // Soft shadows: uniform point on the emitter rectangle ((s,t) in [-1,1]^2, pdf 1/area).
-        float s = rndf(seed) * 2.0 - 1.0;
-        float t = rndf(seed) * 2.0 - 1.0;
-        float3 sp = lg.pos + worldPush.lightRebase.xyz
+        float s = rndf(outRes.seed) * 2.0 - 1.0;
+        float t = rndf(outRes.seed) * 2.0 - 1.0;
+        float3 sp = lg.pos + push.lightRebase.xyz
                 + s * lightHalfU(lg) + t * lightHalfV(lg);
         float3 le = lightRadiance(lg);
         float3 lightNormal = lightGeometricNormal(lg);
@@ -513,17 +586,31 @@ Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 di
         }
         float sourcePdf = proposalPdf(env, lg, le, gridCell, gridCellCoord, localProbability);
         float w = phat / max(sourcePdf, 1.0e-20);
-        r.wSum += w;
-        if (rndf(seed) * r.wSum < w) { // weighted reservoir update
-            r.pos = sp;
-            r.lnrm = lightNormal;
-            r.le = le;
-            r.area = area;
-            r.phat = phat;
+        outRes.r.wSum += w;
+        if (rndf(outRes.seed) * outRes.r.wSum < w) {
+            outRes.r.pos = sp;
+            outRes.r.lnrm = lightNormal;
+            outRes.r.le = le;
+            outRes.r.area = area;
+            outRes.r.phat = phat;
         }
     }
-    r.W = r.phat > 0.0 ? (r.wSum / (r.M * r.phat)) : 0.0;
-    return r;
+    outRes.r.W = outRes.r.phat > 0.0 ? (outRes.r.wSum / (outRes.r.M * outRes.r.phat)) : 0.0;
+    return outRes;
+}
+
+Reservoir risInitialImpl(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
+                     float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
+                     uint candidateCount, bool allowTilePool, inout uint seed, inout uint proposalSeed) {
+    bool usePool = allowTilePool && (pc.restirConfig & RESTIR_CONFIG_TILE_POOL) != 0u && pc.risPoolAddr != 0;
+    RisLeafResult res = usePool
+            ? risInitialPoolLeaf(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+                    pixelCoord, dimensions, candidateCount, seed, proposalSeed)
+            : risInitialGridLeaf(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+                    candidateCount, seed, proposalSeed);
+    seed = res.seed;
+    proposalSeed = res.proposalSeed;
+    return res.r;
 }
 
 // Shade a finalized reservoir: recompute the survivor's contribution at (hitPos,n,v), cast ONE shadow
@@ -540,9 +627,10 @@ public float3 shadeReservoirDetailed(Reservoir s, float3 hitPos, float3 n, float
 // extinction and apply the wave-refraction caustic when the ray crosses the water surface.
 // visibilityOut carries the raw shadow-ray transmittance (water never blocks a shadow ray) for
 // reservoir reuse weighting; the returned radiance uses the absorbed/caustic-modulated visibility.
-public float3 shadeReservoirDetailedUnderwater(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd,
+float3 shadeReservoirDetailedPush(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd,
                       float3 diffAlb, float3 F0, float rough, bool twoSided, float sss,
-                      out float3 visibilityOut, bool underwater, float3 waterExtinction) {
+                      out float3 visibilityOut, bool underwater, float3 waterExtinction,
+                      WorldPush push) {
     visibilityOut = float3(0.0, 0.0, 0.0);
     if (s.W <= 0.0 || s.phat <= 0.0) {
         return float3(0.0, 0.0, 0.0);
@@ -553,27 +641,34 @@ public float3 shadeReservoirDetailedUnderwater(Reservoir s, float3 hitPos, float
     if (phat <= 0.0) {
         return float3(0.0, 0.0, 0.0);
     }
-    // Pick the shadow-ray origin on the sample's side of the surface FIRST, then measure the ray from
-    // that origin — measuring dist from hitPos while tracing from the biased origin shifts the ray tip
-    // up to SURF_BIAS*ndl toward the emitter plane, beating the 0.001*dist stop-short margin for lights
-    // closer than ~SURF_BIAS/0.001 blocks -> shadow ray hits the emitter's own face -> per-texel black.
+    // Skip shadow rays for emitters whose unshadowed display-referred contribution is below
+    // visibility threshold (~1/40 of an 8-bit LSB). preExposure adapts automatically to caves/night.
+    if (phat * s.W * max(push.preExposure, 1.0e-6) < 1.0e-4) {
+        return float3(0.0, 0.0, 0.0);
+    }
     float side = dot(n, s.pos - hitPos) >= 0.0 ? 1.0 : -1.0;
     float3 origin = hitPos + side * n * SURF_BIAS;
     float3 toL = s.pos - origin;
     float dist = length(toL);
     float3 dir = toL / dist;
-    // Stop just short of the sample point so the ray doesn't self-occlude on the emitter's own face.
     VisibilityResult shadow = visibility(origin, dir, dist * 0.999);
     visibilityOut = shadow.transmittance;
     float3 vis = shadow.transmittance;
     if (underwater) {
         float inWaterDist = shadow.waterHitT > 0.0 ? shadow.waterHitT : dist;
         vis *= exp(-max(waterExtinction, float3(0.0)) * inWaterDist);
-        if (shadow.waterHitT > 0.0 && (worldPush.flags & 16u) != 0u) {
-            vis *= waterCaustic(origin + dir * shadow.waterHitT, dir, shadow.waterHitT);
+        if (shadow.waterHitT > 0.0 && (push.flags & 16u) != 0u) {
+            vis *= waterCausticPush(origin + dir * shadow.waterHitT, dir, shadow.waterHitT, push);
         }
     }
     return contrib * vis * s.W;
+}
+
+public float3 shadeReservoirDetailedUnderwater(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd,
+                      float3 diffAlb, float3 F0, float rough, bool twoSided, float sss,
+                      out float3 visibilityOut, bool underwater, float3 waterExtinction) {
+    return shadeReservoirDetailedPush(s, hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+            visibilityOut, underwater, waterExtinction, worldPush);
 }
 
 public float3 shadeReservoir(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb,
@@ -611,22 +706,23 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
                                inout uint seed, inout uint proposalSeed,
                                bool underwater, float3 waterExtinction,
                                out float3 directRadiance) {
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     RestirSettings settings = restirSettings();
-    uint frameTag = worldPush.frameIndex;
-    float3 hitCamRel = hitPos - worldPush.camOffset;
+    uint frameTag = push.frameIndex;
+    float3 hitCamRel = hitPos - push.camOffset;
     uint2 pixelCoord = uint2(pixelIndex % dimensions.x, pixelIndex / dimensions.x);
     float depth = length(hitCamRel);
-    float3 currentHitRelPrevCam = hitCamRel + worldPush.camDelta;
+    float3 currentHitRelPrevCam = hitCamRel + push.camDelta;
 
     bool canReuse = !settings.resetHistory && pc.reservoirPrevAddr != 0
-            && all(isfinite(worldPush.camDelta))
-            && length(worldPush.camDelta) <= RESTIR_MAX_CAMERA_JUMP;
+            && all(isfinite(push.camDelta))
+            && length(push.camDelta) <= RESTIR_MAX_CAMERA_JUMP;
     int2 prevPix = int2(0, 0);
     bool hasPrevPixel = false;
     RestirReservoir center = {};
     bool temporalValid = false;
     if (canReuse) {
-        float4 prevClip = mul(worldPush.prevViewProj, float4(currentHitRelPrevCam, 1.0));
+        float4 prevClip = mul(push.prevViewProj, float4(currentHitRelPrevCam, 1.0));
         if (prevClip.w > 1.0e-6) {
             float2 prevNdc = prevClip.xy / prevClip.w;
             float2 prevUv = prevNdc * 0.5 + 0.5;
@@ -638,17 +734,13 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
                     uint prevIndex = uint(prevPix.y) * dimensions.x + uint(prevPix.x);
                     center = restirLoadRecord(prevIndex);
                     temporalValid = restirSurfaceMatches(center, frameTag, n, currentHitRelPrevCam, depth,
-                            RESTIR_TEMPORAL_NORMAL_COS, RESTIR_TEMPORAL_DEPTH_SCALE);
+                            RESTIR_TEMPORAL_NORMAL_COS, RESTIR_TEMPORAL_DEPTH_SCALE, 0.06);
                 }
             }
         }
     }
 
-    // Newly exposed pixels have no valid temporal history. Raise their initial RIS candidate count
-    // (at least 16, doubled up to RIS_MAX_CANDIDATES) so disoccluded regions do not feed a single
-    // history-less reservoir's high-variance sample straight into DLSS-RR. r.M reflects the actual
-    // candidate count in both the tile-pool and per-pixel paths, keeping the RIS weights unbiased.
-    uint baseCandidates = min(worldPush.risCandidates, RIS_MAX_CANDIDATES);
+    uint baseCandidates = min(push.risCandidates, RIS_MAX_CANDIDATES);
     uint candidateCount = baseCandidates;
     if (settings.disocclusionBoost && !temporalValid && baseCandidates > 0u) {
         candidateCount = min(max(baseCandidates * 2u, RIS_DISOCLUSION_MIN_CANDIDATES), RIS_MAX_CANDIDATES);
@@ -662,32 +754,34 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
     if (hasPrevPixel) {
         if (temporalValid) {
             float centerM = min(center.M, settings.maxM);
-            restirMergeSample(r, wSum, mTotal, hasSample, center, centerM,
+            restirMergeSamplePush(r, wSum, mTotal, hasSample, center, centerM,
                     restirVisibilityWeight(center.lastVisibility),
-                    hitPos, n, v, rd, diffAlb, F0, rough, sss, settings.visibilityReuse, seed);
+                    hitPos, n, v, rd, diffAlb, F0, rough, sss, settings.visibilityReuse,
+                    push.camDelta, push.camOffset, seed);
         }
         uint spatialSamples = settings.spatialSamples;
+        int2 dimsI = int2(dimensions);
         [loop]
         for (uint i = 0u; i < spatialSamples; ++i) {
-            int2 offset = restirSpatialOffset(i, settings.spatialRadius);
-            int2 neighborPix = prevPix + offset;
+            int2 offset = restirSpatialOffsetJittered(i, spatialSamples, settings.spatialRadius, seed);
+            int2 neighborPix = restirMirrorNeighborCoord(prevPix, offset, dimsI);
             if (neighborPix.x < 0 || neighborPix.y < 0
-                    || neighborPix.x >= int(dimensions.x)
-                    || neighborPix.y >= int(dimensions.y)) {
+                    || neighborPix.x >= dimsI.x
+                    || neighborPix.y >= dimsI.y) {
                 continue;
             }
             uint neighborIndex = uint(neighborPix.y) * dimensions.x + uint(neighborPix.x);
             RestirReservoir neighbor = restirLoadRecord(neighborIndex);
             if (!restirSurfaceMatches(neighbor, frameTag, n, currentHitRelPrevCam, depth,
-                    settings.spatialNormalCos, settings.spatialDepthScale)) {
+                    settings.spatialNormalCos, settings.spatialDepthScale, 0.18)) {
                 continue;
             }
             float neighborM = min(neighbor.M, settings.maxM);
             float misWeight = settings.reuseStrength
                     * restirVisibilityWeight(neighbor.lastVisibility);
-            restirMergeSample(r, wSum, mTotal, hasSample, neighbor, neighborM,
+            restirMergeSamplePush(r, wSum, mTotal, hasSample, neighbor, neighborM,
                     misWeight, hitPos, n, v, rd, diffAlb, F0, rough, sss,
-                    settings.visibilityReuse, seed);
+                    settings.visibilityReuse, push.camDelta, push.camOffset, seed);
         }
     }
 
@@ -699,13 +793,28 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
         r.W = min(r.W, maxW);
         r.wSum = wSum;
         float3 visVec;
-        directRadiance = shadeReservoirDetailedUnderwater(r, hitPos, n, v, rd, diffAlb, F0, rough,
-                false, sss, visVec, underwater, waterExtinction);
+        directRadiance = shadeReservoirDetailedPush(r, hitPos, n, v, rd, diffAlb, F0, rough,
+                false, sss, visVec, underwater, waterExtinction, push);
         float visibility = clamp(max(visVec.r, max(visVec.g, visVec.b)), 0.0, 1.0);
-        restirStoreRecord(pixelIndex, restirMakeRecord(r, hitCamRel, n, frameTag, visibility));
+        // Zero W on occluded winners when visibility reuse is active so next-frame temporal and
+        // spatial neighbors keep unbiased M accounting without re-tracing blocked shadow rays.
+        if (settings.visibilityReuse && visibility <= 0.0) {
+            r.W = 0.0;
+        }
+        restirStoreRecord(pixelIndex, restirMakeRecordPush(r, hitCamRel, n, frameTag, visibility,
+                push.camOffset));
     } else {
         directRadiance = float3(0.0, 0.0, 0.0);
-        restirStoreRecord(pixelIndex, restirEmptyRecord(frameTag));
+        if (mTotal > 0.0 && isfinite(mTotal)) {
+            Reservoir zeroRes = resEmpty();
+            zeroRes.pos = hitPos;
+            zeroRes.lnrm = n;
+            zeroRes.M = mTotal;
+            restirStoreRecord(pixelIndex, restirMakeRecordPush(zeroRes, hitCamRel, n, frameTag,
+                    0.0, push.camOffset));
+        } else {
+            restirStoreRecord(pixelIndex, restirEmptyRecord(frameTag));
+        }
     }
 }
 

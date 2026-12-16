@@ -43,11 +43,12 @@ public bool ambientMistActive(WorldPush push) {
  * by the difference between the published current wave time and {@code sampleTime} so the
  * temporal reflection normal can evaluate both the current and previous phase of the same event.
  */
-public float2 ambientRippleGradientAt(float2 worldXZ, float sampleTime, float footprint) {
-    if (!ambientEffectsPresent(worldPush)) {
+public float2 ambientRippleGradientAtPush(float2 worldXZ, float sampleTime, float footprint,
+                                          uint worldFlags, uint64_t ambientEffectsAddr) {
+    if ((worldFlags & WORLD_FLAG_AMBIENT_EFFECTS) == 0u || ambientEffectsAddr == 0) {
         return float2(0.0, 0.0);
     }
-    ConstPtr<AmbientEffects> fx = ConstPtr<AmbientEffects>(worldPush.ambientEffectsAddr);
+    ConstPtr<AmbientEffects> fx = ConstPtr<AmbientEffects>(ambientEffectsAddr);
     float4 header = fx.header;
     uint count = min(uint(max(header.x, 0.0)), AMBIENT_MAX_RIPPLES);
     if (count == 0u) {
@@ -82,6 +83,11 @@ public float2 ambientRippleGradientAt(float2 worldXZ, float sampleTime, float fo
         gradient += radial * slope * amplitude * 0.55 * lod;
     }
     return clamp(gradient, float2(-1.5, -1.5), float2(1.5, 1.5));
+}
+
+public float2 ambientRippleGradientAt(float2 worldXZ, float sampleTime, float footprint) {
+    return ambientRippleGradientAtPush(worldXZ, sampleTime, footprint,
+            worldPush.flags, worldPush.ambientEffectsAddr);
 }
 
 /** Extinction density (per block) of all active waterfall mist volumes at a rebased point. */

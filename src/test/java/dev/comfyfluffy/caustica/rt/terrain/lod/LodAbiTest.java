@@ -60,7 +60,7 @@ final class LodAbiTest {
         assertEquals(1, LodChunkSummary.FLAG_WATER);
         assertEquals(2, LodChunkSummary.FLAG_LAVA);
         assertEquals(4, LodChunkSummary.FLAG_EMISSIVE);
-        assertEquals(6, LodDiskCodec.VERSION);
+        assertEquals(7, LodDiskCodec.VERSION);
     }
 
     @Test

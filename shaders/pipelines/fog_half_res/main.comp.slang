@@ -44,7 +44,7 @@ FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax, b
     ray.TMin = RAY_TMIN;
     ray.Direction = dir;
     ray.TMax = tmax;
-    RayQuery<RAY_FLAG_NONE> query;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
     query.TraceRayInline(topLevelAS, RAY_FLAG_NONE,
             excludeSelf ? FOG_CULL_SECONDARY_NO_SELF : FOG_CULL_SECONDARY, ray);
     [loop]
@@ -114,9 +114,9 @@ public struct FogRayQueryShadowTracer : IWeatherShadowTracer {
     }
 };
 
-// Picks the nearest valid surface inside the 2x2 full-resolution block (reversed-Z depth is largest
-// for the nearest surface) and reconstructs its linear camera distance and shaded normal once.
-// Sky pixels have no valid depth and report distance 10000 with a zero normal.
+// Picks a representative depth and normal inside the 2x2 full-resolution block. When at least half
+// of the block is sky, preserve sky so canopy leaf borders retain a balanced sky/foreground mix for
+// half-resolution upsampling; otherwise pick the nearest solid surface (largest reversed-Z depth).
 float representativeSceneDistanceAndNormal(uint2 halfPix, uint2 renderDims, float3 camOrigin,
                                             float3 camDir, out float3 sceneNormal) {
     sceneNormal = float3(0.0);
@@ -124,17 +124,20 @@ float representativeSceneDistanceAndNormal(uint2 halfPix, uint2 renderDims, floa
     int2 fullBase = int2(halfPix * 2u);
     float nearestDepth = 1.0e-6;
     int2 nearestPixel = int2(-1, -1);
+    int skyCount = 0;
     for (int dy = 0; dy < 2; dy++) {
         for (int dx = 0; dx < 2; dx++) {
             int2 fpix = min(fullBase + int2(dx, dy), renderMax);
             float depth = gDepth[fpix];
-            if (depth > nearestDepth) {
+            if (depth <= 1.0e-6) {
+                skyCount++;
+            } else if (depth > nearestDepth) {
                 nearestDepth = depth;
                 nearestPixel = fpix;
             }
         }
     }
-    if (nearestPixel.x < 0) {
+    if (nearestPixel.x < 0 || skyCount >= 2) {
         return 10000.0;
     }
     float2 fuv = (float2(nearestPixel) + 0.5) / float2(renderDims);
@@ -157,21 +160,23 @@ float representativeSceneDistanceAndNormal(uint2 halfPix, uint2 renderDims, floa
 }
 
 // Keep the fog march and shadow-traced shaft loop out of the entry point so the compute kernel
-// stays register-light and compiles quickly. Both read the frame's module-level worldPush and sky
-// state instead of receiving a by-value WorldPush copy across the noinline boundary.
+// stays register-light and compiles quickly. Each helper reads WorldPush through BDA instead of
+// referencing module-level static WorldPush across the noinline boundary.
 [noinline]
 WeatherFogSample fogHalfResMarch(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts,
                                  int quality) {
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     FogRayQueryShadowTracer tracer;
-    return weatherMarchFogWithQuality(ro, rd, tMin, tMax, worldPush, fogPathSky,
+    return weatherMarchFogWithQuality(ro, rd, tMin, tMax, push, fogPathSky,
             fogPathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
             cloudTransmittanceMap, quality, tracer);
 }
 
 [noinline]
 float3 fogHalfResShafts(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts, int quality) {
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     FogRayQueryShadowTracer tracer;
-    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, fogPathSky, fogPathCelestialLight,
+    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, push, fogPathSky, fogPathCelestialLight,
             allowShafts, quality, cloudTransmittanceMap, tracer);
 }
 
@@ -210,16 +215,32 @@ void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     int effectiveGodQuality = halfQuality == 0 ? max(0, godQuality - 1) : godQuality;
     bool allowShafts = rayConeSpread < 0.25;
 
-    float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
-    WeatherFogSample fog = fogHalfResMarch(camOrigin, camDir, 0.0, fogLimit,
-            allowShafts, effectiveFogQuality);
-    float3 shafts = fogHalfResShafts(camOrigin, camDir, 0.0, tScene,
-            allowShafts, effectiveGodQuality);
-    float3 radianceAces = bt709ToAcesCg(fog.color + shafts);
+    float3 fogRadianceAces = float3(0.0);
+    float fogTransmittance = 1.0;
+    if (weatherAnyFogEnabled(worldPush)) {
+        float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
+        WeatherFogSample fog = fogHalfResMarch(camOrigin, camDir, 0.0, fogLimit,
+                allowShafts, effectiveFogQuality);
+        float3 shafts = fogHalfResShafts(camOrigin, camDir, 0.0, tScene,
+                allowShafts, effectiveGodQuality);
+        fogRadianceAces = bt709ToAcesCg(fog.color + shafts);
+        fogTransmittance = fog.transmittance;
+    }
+    WeatherMediaAces merged;
+    if (weatherCloudsEnabled(worldPush)) {
+        WeatherMediaSample clouds = weatherCompositeSegmentCloudOnlyAt(camOrigin, camDir, tScene,
+                worldPush, fogPathSky, fogPathCelestialLight, rayConeSpread, skyViewLut,
+                pc.dynamicLightAddr, cloudTransmittanceMap, pc.worldPushAddr, halfPix);
+        merged = weatherMergeFogCloudsAces(fogRadianceAces, fogTransmittance, clouds,
+                camOrigin, worldPush);
+    } else {
+        merged.color = fogRadianceAces;
+        merged.transmittance = fogTransmittance;
+    }
     float preExposure = max(worldPush.preExposure, 1.0e-6);
     fogHalfRes[halfPix] = float4(
-            clamp(radianceAces * preExposure, float3(0.0), float3(HALF_MAX)),
-            saturate(fog.transmittance));
+            clamp(merged.color * preExposure, float3(0.0), float3(HALF_MAX)),
+            saturate(merged.transmittance));
     fogHalfResDepth[halfPix] = tScene;
     fogHalfResNormal[halfPix] = float4(sceneNormal, 1.0);
 }

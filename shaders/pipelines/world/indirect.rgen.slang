@@ -35,6 +35,7 @@ import restir_gi;
 import sky;
 import bindings;
 import weather;
+import ambient_effects;
 import rain;
 
 // The moon enters through a narrow refracted cone and is multiply scattered before it reaches a
@@ -55,7 +56,8 @@ static const float WATER_DIRECT_FILL = 0.03;
 float3 waterGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, float surfaceY,
                          bool surfaceValid, CelestialLight light, float3 extinction,
                          bool allowShafts) {
-    if (!allowShafts || !surfaceValid || !weatherUnderwaterGodRaysEnabled(worldPush)
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    if (!allowShafts || !surfaceValid || !weatherUnderwaterGodRaysEnabled(push)
             || dot(light.illuminance, float3(0.2126, 0.7152, 0.0722)) <= 0.0
             || light.dir.y <= 0.02) {
         return float3(0.0);
@@ -65,18 +67,18 @@ float3 waterGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, float sur
     if (end <= start) {
         return float3(0.0);
     }
-    int quality = clamp(int(worldPush.weatherGodRays.y), 0, 2);
+    int quality = clamp(int(push.weatherGodRays.y), 0, 2);
     int samples = quality == 0 ? 2 : (quality == 1 ? 4 : 8);
     float span = end - start;
     float dt = span / float(samples);
-    float strength = max(worldPush.weatherGodRays.z, 0.0);
+    float strength = max(push.weatherGodRays.z, 0.0);
     float3 shaftGain = bt709ToAcesCg(light.illuminance)
-            * (weatherShaftTransmittance(worldPush) * strength * WATER_SHAFT_GAIN);
+            * (weatherShaftTransmittance(push) * strength * WATER_SHAFT_GAIN);
     float3 sigmaT = max(extinction, float3(0.0));
     float sigmaShaft = max((sigmaT.r + sigmaT.g + sigmaT.b) * (1.0 / 3.0), 1.0e-4) * 0.65;
-    float tWave = worldPush.waterParams.w;
+    float tWave = push.waterParams.w;
     float frameJitter = weatherHash13(ro * 0.73 + rd * 9.17
-            + float(worldPush.frameIndex & 1023u) * 0.618);
+            + float(push.frameIndex & 1023u) * 0.618);
     float transmittance = 1.0;
     float3 result = float3(0.0);
     [loop]
@@ -85,7 +87,7 @@ float3 waterGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, float sur
         float t = start + span * frac;
         float3 p = ro + rd * t;
         float depth = max(surfaceY - p.y, 0.0);
-        float2 xz = p.xz + worldPush.waterAnchor.xy;
+        float2 xz = p.xz + push.waterAnchor.xy;
         float3 sampleDir;
         float focus = 1.0;
         if (quality == 0) {
@@ -93,21 +95,30 @@ float3 waterGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, float sur
         } else {
             float eps = 0.25;
             int gradSamples = (quality >= 2 && depth > 0.05) ? 3 : 1;
-            float2 grads[3] = {};
+            float2 grad = float2(0.0);
+            float2 gradX = float2(0.0);
+            float2 gradZ = float2(0.0);
             [loop]
             for (int k = 0; k < gradSamples; ++k) {
                 float2 offset = k == 1 ? float2(eps, 0.0) : (k == 2 ? float2(0.0, eps) : float2(0.0, 0.0));
-                grads[k] = waterWaveGrad(xz + offset, tWave, 0.35);
+                float2 g = waterWaveGradPush(xz + offset, tWave, 0.35,
+                        push.flags, push.ambientEffectsAddr);
+                if (k == 0) {
+                    grad = g;
+                } else if (k == 1) {
+                    gradX = g;
+                } else {
+                    gradZ = g;
+                }
             }
-            float2 grad = grads[0];
             float3 waveNormal = normalize(float3(-grad.x, 1.0, -grad.y));
             sampleDir = waterRefractedLightDir(light.dir, waveNormal);
             if (gradSamples == 3) {
                 float2 p0 = causticLandingFromGrad(xz, -light.dir, depth, WATER_IOR, grad);
                 float2 px = causticLandingFromGrad(xz + float2(eps, 0.0), -light.dir, depth,
-                        WATER_IOR, grads[1]);
+                        WATER_IOR, gradX);
                 float2 pz = causticLandingFromGrad(xz + float2(0.0, eps), -light.dir, depth,
-                        WATER_IOR, grads[2]);
+                        WATER_IOR, gradZ);
                 float det = abs((px.x - p0.x) * (pz.y - p0.y) - (px.y - p0.y) * (pz.x - p0.x));
                 focus = clamp((eps * eps) / max(det, 1.0e-5), 0.3, 3.0);
             }
@@ -138,11 +149,14 @@ WeatherMediaAces sampleCameraMedia(uint2 pix) {
 
 // Secondary-ray participating media (clouds + height fog + cave dust + mist) evaluated out of line
 // so reflected and indirect bounces stay consistent with primary clouds and fog without duplicating
-// the march across call sites.
+// the march across call sites. Pure math + texture fetches (no RayQuery).
+[noinline]
 WeatherMediaAces evaluateSecondaryMedia(float3 ro, float3 rd, float segmentT, float rayConeSpread,
                                         SkyState sky, CelestialLight light, uint2 pix) {
-    WeatherMediaSample sample = weatherCompositeSecondarySegmentAt(ro, rd, segmentT, worldPush,
-            sky, light, rayConeSpread, skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap, pix);
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    WeatherMediaSample sample = weatherCompositeSecondarySegmentAt(ro, rd, segmentT, push,
+            sky, light, rayConeSpread, skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap,
+            pc.worldPushAddr, pix);
     WeatherMediaAces result;
     result.color = bt709ToAcesCg(sample.color);
     result.transmittance = sample.transmittance;
@@ -151,7 +165,9 @@ WeatherMediaAces evaluateSecondaryMedia(float3 ro, float3 rd, float segmentT, fl
 
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
 // to colour the NEE sun/moonlight, the miss shader reads it to tint the visible discs and stars.
-public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixelIndex,
+public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
+                        bool primaryOpaqueCached,
+                        uint2 pix, uint2 dimensions, uint pixelIndex,
                         uint sampleIndex, SkyState pathSky,
                         CelestialLight pathCelestialLight, float3 waterSkyRadiance,
                         float3 prefixRadiance,
@@ -176,7 +192,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
     float rayConeWidth = seg.rayConeWidth;
     float rayConeSpread = max(seg.rayConeSpread, RAY_CONE_MIN_SPREAD);
     int maxBounces = int(worldPush.maxBounces);
-    int rrStart = maxBounces <= 3 ? 1 : 2;
+    int rrStart = 1;
     // RIS emitter NEE: direct lighting from block emitters is active when lights are published and the
     // candidate count is non-zero. Otherwise emitters contribute only when a path hits them.
     bool risOn = worldPush.risCandidates > 0u && worldPush.lightCount > 0u && pc.lightBufAddr != 0;
@@ -224,440 +240,409 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
     int giSkipDirectBounce = -1;
     [loop]
     for (int bounce = seg.bounce; bounce <= maxBounces; bounce++) {
-        // Radiance SBT records run any-hit only for true alpha cutout. Translucent/water go straight to
-        // closest-hit for dielectric handling. Geometry is double-sided; the chit flips the normal.
-        // Primary (bounce 0) is the camera ray (CULL_PRIMARY): sees particles but not the first-person
-        // player. Bounce rays are secondary (CULL_SECONDARY): exclude particles, include the player.
-#ifdef CAUSTICA_ENABLE_EXT_SER
-        // SER lifetime phase: keep paths that are not roulette-eligible, paths that may terminate via
-        // roulette, and paths guaranteed to end at the bounce cap in separate coherence groups.
-        uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
-        traceRadianceReordered(bounce == 0 ? CULL_PRIMARY : CULL_SECONDARY, ro, 0.0, rd, 10000.0,
-                               showCelestial, rayConeWidth, rayConeSpread, pathPhaseHint,
-                               medium.current.water);
-#else
-        traceRadiance(bounce == 0 ? CULL_PRIMARY : CULL_SECONDARY, ro, 0.0, rd, 10000.0,
-                      showCelestial, rayConeWidth, rayConeSpread, medium.current.water);
-#endif
-
-        bool miss = payload.hitT < 0.0;
+        bool useCachedPrimary = primaryOpaqueCached && bounce == 0;
+        float3 n;
+        float3 hitPos;
+        float3 albedo;
+        float3 diffAlb;
+        float3 F0;
+        float rough;
+        float sss;
+        float emission;
+        bool farLod;
+        bool emitterInList;
+        bool exactSpecular;
+        int hitDepth;
         bool skipDirectLighting = bounce == giSkipDirectBounce;
         bool skyFillRay = underwaterSkyFill;
         underwaterSkyFill = false;
-        if (miss && medium.current.water) {
-            // A ray still in water should leave through a water interface. A miss instead means the
-            // streamed/open volume has no known exit; do not reinterpret that unknown region as air
-            // and reveal sky. Fill the unknown depth with the same bounded in-scatter the visible
-            // medium uses, so deep water stays blue-green instead of collapsing to black.
-            float missDistance = WATER_MISS_SCATTER_DISTANCE;
-            if (weatherUnderwaterGodRaysEnabled(worldPush)) {
-                float depth = waterSurfaceValid
-                        ? waterDepthAtSurface(ro, rd, missDistance, waterSurfaceY) : 0.0;
-                L += throughput * (waterInScatterDepth(waterSkyRadiance, waterDirectFill,
-                        medium.current.extinction, depth, missDistance)
-                        + waterGodRayShafts(ro, rd, 0.0, missDistance, waterSurfaceY,
-                                waterSurfaceValid, pathCelestialLight,
-                                medium.current.extinction, bounce <= 1));
-            } else {
-                L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
-                        waterDepthAtMidpoint(ro, rd, missDistance), missDistance);
-            }
-            break;
-        }
 
-        float segmentT = miss ? 10000.0 : payload.hitT;
-        if (!miss) {
-            // A segment inside water gains isotropic in-scattered sky light before its throughput is
-            // attenuated. This is the term that keeps unlit underwater geometry readable; it is bounded by
-            // the ambient radiance and disappears outside a participating medium.
-            if (medium.current.water) {
+        if (useCachedPrimary) {
+            // Pass A already traced bounce 0, ran closest-hit, applied rain wetness, and packed the
+            // hit attributes into rawFirstPacked + gNormal/gAlbedo. Skip the redundant bounce-0
+            // TraceRay and wetness pass completely.
+            hitPos = rawFirstPacked.ro;
+            float2 sssHitT = unpackHalf2(rawFirstPacked.currentExtinction);
+            sss = sssHitT.x;
+            float segmentT = max(sssHitT.y, 0.0);
+            if (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush)) {
+                WeatherMediaAces media = weatherCameraMediaActive(worldPush)
+                        ? sampleCameraMedia(pix)
+                        : evaluateSecondaryMedia(hitPos - rd * segmentT, rd, segmentT,
+                                rayConeSpread, pathSky, pathCelestialLight, pix);
+                L += throughput * media.color;
+                throughput *= media.transmittance;
+            }
+            float4 gn = gNormal[int2(pix)];
+            float nLen2 = dot(gn.xyz, gn.xyz);
+            n = nLen2 > 1.0e-10 ? gn.xyz * rsqrt(nLen2) : -rd;
+            rough = clamp(gn.w, 0.0, 1.0);
+            exactSpecular = isDeltaAlpha(rough);
+            rough = exactSpecular ? 0.0 : rough;
+            diffAlb = max(gAlbedo[int2(pix)].rgb, float3(0.0));
+            F0 = unpackRgb9e5(rawFirstPacked.throughput);
+            albedo = unpackRgb9e5(rawFirstPacked.outerExtinction);
+            emission = asfloat(rawFirstPacked.mediumIors);
+            farLod = (rawFirstPacked.pathFlags & PATH_FLAG_PRIMARY_FAR_LOD) != 0u;
+            emitterInList = (rawFirstPacked.pathFlags & PATH_FLAG_PRIMARY_EMITTER_IN_LIST) != 0u;
+            hitDepth = indirectDepth++;
+        } else {
+            // Radiance SBT records run any-hit only for true alpha cutout. Translucent/water go straight to
+            // closest-hit for dielectric handling. Geometry is double-sided; the chit flips the normal.
+            // Primary (bounce 0) is the camera ray (CULL_PRIMARY): sees particles but not the first-person
+            // player. Bounce rays are secondary (CULL_SECONDARY): exclude particles, include the player.
+#ifdef CAUSTICA_ENABLE_EXT_SER
+            if (bounce == 0) {
+                // Primary camera rays are already spatially coherent; skip SER reorder overhead.
+                traceRadiance(CULL_PRIMARY, ro, 0.0, rd, 10000.0,
+                              showCelestial, rayConeWidth, rayConeSpread, medium.current.water);
+            } else {
+                uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
+                traceRadianceReordered(CULL_SECONDARY, ro, 0.0, rd, 10000.0,
+                                       showCelestial, rayConeWidth, rayConeSpread, pathPhaseHint,
+                                       medium.current.water);
+            }
+#else
+            traceRadiance(bounce == 0 ? CULL_PRIMARY : CULL_SECONDARY, ro, 0.0, rd, 10000.0,
+                          showCelestial, rayConeWidth, rayConeSpread, medium.current.water);
+#endif
+
+            bool miss = payload.hitT < 0.0;
+            if (skipDirectLighting && miss && !medium.current.water) {
+                // ReSTIR GI already integrated bounce-1 sky and weather attenuation for this path.
+                break;
+            }
+            if (skipDirectLighting && !miss && bounce >= maxBounces) {
+                // Terminal bounce whose direct lighting is already covered by ReSTIR GI.
+                break;
+            }
+            if (miss && medium.current.water) {
+                float missDistance = WATER_MISS_SCATTER_DISTANCE;
                 if (weatherUnderwaterGodRaysEnabled(worldPush)) {
                     float depth = waterSurfaceValid
-                            ? waterDepthAtSurface(ro, rd, payload.hitT, waterSurfaceY) : 0.0;
+                            ? waterDepthAtSurface(ro, rd, missDistance, waterSurfaceY) : 0.0;
                     L += throughput * (waterInScatterDepth(waterSkyRadiance, waterDirectFill,
-                            medium.current.extinction, depth, payload.hitT)
-                            + waterGodRayShafts(ro, rd, 0.0, payload.hitT, waterSurfaceY,
+                            medium.current.extinction, depth, missDistance)
+                            + waterGodRayShafts(ro, rd, 0.0, missDistance, waterSurfaceY,
                                     waterSurfaceValid, pathCelestialLight,
                                     medium.current.extinction, bounce <= 1));
                 } else {
                     L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
-                            waterDepthAtMidpoint(ro, rd, payload.hitT), payload.hitT);
+                            waterDepthAtMidpoint(ro, rd, missDistance), missDistance);
                 }
-            }
-            // Beer-Lambert: attenuate along the segment just travelled by the medium it lay inside. Applies
-            // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
-            // lies within it), shifting the transmitted radiance with distance. Air's extinction is zero, so
-            // the ordinary case costs one comparison.
-            if (any(medium.current.extinction > 0.0)) {
-                throughput *= exp(-medium.current.extinction * payload.hitT);
-            }
-        }
-
-        // Volumetric clouds, height fog, and cave dust occupy the air segment that ended at this hit
-        // or escaped to the sky. Primary camera segments read the precomputed camera_media compute
-        // buffer; secondary bounces evaluate the out-of-line secondary media march.
-        if (!medium.current.water
-                && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
-            WeatherMediaAces media = (bounce == 0 && weatherCameraMediaActive(worldPush))
-                    ? sampleCameraMedia(pix)
-                    : evaluateSecondaryMedia(ro, rd, segmentT, rayConeSpread, pathSky,
-                            pathCelestialLight, pix);
-            if (miss) {
-                float3 sky = skipDirectLighting ? float3(0.0) : payloadSky();
-                L += throughput * (media.color + media.transmittance * sky);
                 break;
             }
-            L += throughput * media.color;
-            throughput *= media.transmittance;
-        }
-        if (miss) {
-            // world.rmiss writes clear-sky radiance (gradient + sun/moon disc + stars) into the payload's
-            // surface words as a full float3, so this is absolute scene units with nothing to undo. The
-            // packed show-celestial flag decides whether this path segment may see the bright disc.
-            // GI already includes sky misses (attenuated by the same weather transmittance when weather
-            // media are active), so the main path skips the duplicate sky term there; weather media
-            // still adds its in-scatter and breaks above.
-            if (!skipDirectLighting) {
-                L += throughput * payloadSky();
-            }
-            break;
-        }
 
-        float3 n = payloadNormal(); // oriented toward the incoming ray by the closest-hit
-        float3 hitPos = ro + rd * payload.hitT;
-        rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0), RAY_CONE_MIN_WIDTH);
-        uint material = payloadMaterial();
-        int hitDepth = indirectDepth++;
-        bool farLod = payloadFarLod();
-
-        // ---- Dielectric interface: water, stained glass, ice. ONE handler and one behaviour — every
-        // dielectric is a volume. Fresnel from the relative index across the face, then reflect or
-        // refract; no diffuse response and no sun NEE, because the surface is specular. Transmission
-        // pushes or pops a participating medium, and the segment travelled inside it is attenuated by
-        // that medium's extinction rather than by a tint multiply at the interface.
-        //
-        // Water is the only material that adds anything: the animated wave normal, and a medium marked
-        // for the caustic term. Which side of the face we are on comes from the geometry
-        // (payloadDielectricEntering), so a stray or missing face cannot desync the medium for the rest
-        // of the path.
-        if (material == MATERIAL_WATER || material == MATERIAL_DIELECTRIC) {
-            if ((worldPush.flags & WORLD_FLAG_DIELECTRIC_EMISSION) != 0u) {
-                float dielectricEmission = payloadEmission();
-                if (dielectricEmission > 0.0) {
-                    L += throughput * payloadAlbedo() * dielectricEmission;
-                }
-            }
-            // A dielectric has no local shading term. At the path cap its continuation cannot be traced,
-            // so avoid computing an unused Fresnel choice, medium update, and roulette step.
-            if (bounce >= maxBounces) {
-                break;
-            }
-            bool isWater = material == MATERIAL_WATER;
-            bool entering = payloadDielectricEntering();
-            float3 tint = payloadAlbedo();
-            float transmission = clamp(payloadTransmission(), 0.0, 1.0);
-
-            // Ripple the (near-flat) surface normal before any Fresnel/guide use → glints, broken
-            // reflections, wobbling refraction. The wave domain is world-stable: rebased hit XZ plus the
-            // pushed anchor (terrain origin mod 4096) survives the per-move terrain rebase.
-            float3 geometricNormal = n; // unrippled; ray origins offset along this
-            if (isWater && waterWaves) {
-                float2 waterDomain = hitPos.xz + worldPush.waterAnchor.xy;
-                float waterFootprint = rayConeWidth / max(abs(dot(-rd, geometricNormal)), 0.2);
-                n = applyWaterWaves(geometricNormal, waterDomain,
-                                    worldPush.waterParams.w, waterFootprint);
-            }
-            // Wave-tilted refraction blurs the transmitted image: widen only the transmitted ray's
-            // cone so underwater texture LOD softens with the wave slope while the reflected lobe
-            // keeps its sharp mirror cone.
-            float refractedConeSpread = rayConeSpread;
-            if (isWater && waterWaves && weatherUnderwaterGodRaysEnabled(worldPush)) {
-                float blurScale = 0.35 + 0.20 * clamp(worldPush.weatherGodRays.y, 0.0, 2.0);
-                refractedConeSpread = max(refractedConeSpread,
-                        (0.015 + length(n - geometricNormal) * 0.55) * blurScale);
-            }
-
-            // The medium this face opens into, and the one it returns to on the way out — which is what
-            // the stack remembers.
-            Medium entered = makeDielectricMedium(isWater, max(payloadIor(), 1.0), tint, transmission);
-            float etaI = medium.current.ior;
-            float etaT = entering ? entered.ior : medium.outer.ior;
-
-            // Rough dielectric interfaces sample a GGX microfacet normal from the material's linear
-            // roughness; smooth materials keep the macro normal as a delta interface.
-            float dielectricRoughness = 0.0;
-            if ((worldPush.flags & WORLD_FLAG_DIELECTRIC_GGX) != 0u) {
-                dielectricRoughness = clamp(payloadRoughness(), 0.0, 1.0);
-            }
-            float3 interfaceNormal = n;
-            if (dielectricRoughness > DIELECTRIC_GGX_MIN_ALPHA) {
-                interfaceNormal = sampleGGXVNDF(n, -rd, dielectricRoughness, seed);
-            }
-            float3 reflectedDir = reflect(rd, interfaceNormal);
-            if (dot(reflectedDir, n) <= 0.0) {
-                reflectedDir = reflect(rd, n);
-            }
-
-            float cosI = clamp(dot(-rd, interfaceNormal), 0.0, 1.0);
-            float F = fresnelDielectric(cosI, etaI, etaT);
-            float3 transmittedDir = refract(rd, interfaceNormal, etaI / etaT);
-            if (dot(transmittedDir, n) > 0.0) {
-                transmittedDir = float3(0.0);
-            }
-            // A dielectric still reflects nearby point emitters. NEE is evaluated once at the
-            // interface, before the stochastic reflection/transmission branch, so the reflected
-            // highlight does not depend on which continuation was sampled. The finite GGX width
-            // keeps a smooth water surface from producing a delta-light firefly. Far LOD water skips
-            // this local-light pass and keeps only celestial/sky/weather lighting.
-            if ((!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u)
-                    && dynamicLightsActive()) {
-                float specularRoughness = max(payloadRoughness(), isWater ? 0.03 : 0.02);
-                L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, -rd,
-                        float3(0.0), float3(F), specularRoughness, false, seed,
-                        medium.current.water, medium.current.extinction);
-            }
-            // Lightning specular glint on water/puddles: wet and water interfaces use a tight GGX lobe
-            // so a flash produces a crisp transient highlight while the reflection ray also sees the
-            // flashing storm sky and lightning-lit terrain.
-            if (isWater && weatherLightningActive(worldPush)) {
-                float3 flashDir = weatherLightningDirection(worldPush);
-                float flashNdl = max(0.0, dot(n, flashDir));
-                if (flashNdl > 0.0) {
-                    float3 vdir = -rd;
-                    float3 flashH = normalize(flashDir + vdir);
-                    float flashNdh = max(0.0, dot(n, flashH));
-                    float flashNdv = max(1.0e-4, dot(n, vdir));
-                    float flashVdh = max(0.0, dot(vdir, flashH));
-                    float flashRough = max(isWater ? 0.03 : payloadRoughness(), 0.02);
-                    float flashD = ggxD(flashNdh, flashRough);
-                    float flashG = ggxG1(flashNdv, flashRough) * ggxG1(flashNdl, flashRough);
-                    float3 flashF = fresnelSchlick(flashVdh, float3(F));
-                    float3 flashSpecBrdf = (flashD * flashG) * flashF
-                            / (4.0 * flashNdv * flashNdl);
-                    VisibilityResult flashShadow = visibility(hitPos + geometricNormal * SURF_BIAS,
-                            flashDir, 10000.0);
-                    L += throughput * flashSpecBrdf
-                            * bt709ToAcesCg(weatherLightningIlluminance(worldPush))
-                            * flashNdl * flashShadow.transmittance;
-                }
-            }
-            // The translucent terrain layer is recessed by TRANSLUCENT_INSET (RtTerrainMesher), so a
-            // glass/ice face touching a slab or stair sits a hair behind that neighbour's surface. A full
-            // SURF_BIAS would restart the transmitted ray past the neighbour and see through it. Water
-            // comes from the fluid mesher, which applies no inset, so it takes the ordinary bias.
-            float transmitBias = isWater ? SURF_BIAS : INSET_TRANSMIT_BIAS;
-
-            bool chooseReflection = dot(transmittedDir, transmittedDir) <= 0.0 || rndf(seed) < F;
-            float3 incidentDir = rd;
-            if (chooseReflection) {
-                // A forced reflection (microfacet TIR) samples the branch with probability 1 instead
-                // of F, so weight it by F to keep the estimator unbiased.
-                if (dot(transmittedDir, transmittedDir) <= 0.0) {
-                    throughput *= F;
-                }
-                rd = reflectedDir;
-                ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, SURF_BIAS);
-            } else {
-                rd = normalize(transmittedDir);
-                ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, transmitBias);
-                rayConeSpread = refractedConeSpread;
-                // Sky fill from an underwater diffuse receiver leaves through the wave surface: focus
-                // it once at the exit point with the chromatic caustic field. Celestial direct light
-                // already carries its own caustic through NEE and the sun disc is hidden on diffuse
-                // rays, so this term never double-counts the direct sun. waterCaustic expects the
-                // direction and distance from the underwater receiver to the surface, which are the
-                // incoming ray and segmentT before refraction overwrites rd.
-                if (skyFillRay && isWater && !entering && medium.current.water) {
-                    if (waterWaves) {
-                        throughput *= waterCaustic(hitPos, incidentDir, segmentT);
-                    }
-                }
-                // Crossing into or out of the volume. Absorption is the medium's job from here, so the
-                // tint is NOT also multiplied into the throughput — that would double-count it.
-                if (entering) {
-                    mediumPush(medium, entered);
-                } else {
-                    mediumPop(medium);
-                }
-                if (isWater) {
-                    if (entering) {
-                        waterSurfaceY = hitPos.y;
-                        waterSurfaceValid = true;
+            float segmentT = miss ? 10000.0 : payload.hitT;
+            if (!miss) {
+                if (medium.current.water) {
+                    if (weatherUnderwaterGodRaysEnabled(worldPush)) {
+                        float depth = waterSurfaceValid
+                                ? waterDepthAtSurface(ro, rd, payload.hitT, waterSurfaceY) : 0.0;
+                        L += throughput * (waterInScatterDepth(waterSkyRadiance, waterDirectFill,
+                                medium.current.extinction, depth, payload.hitT)
+                                + waterGodRayShafts(ro, rd, 0.0, payload.hitT, waterSurfaceY,
+                                        waterSurfaceValid, pathCelestialLight,
+                                        medium.current.extinction, bounce <= 1));
                     } else {
-                        waterSurfaceValid = false;
+                        L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                                waterDepthAtMidpoint(ro, rd, payload.hitT), payload.hitT);
                     }
                 }
+                if (any(medium.current.extinction > 0.0)) {
+                    throughput *= exp(-medium.current.extinction * payload.hitT);
+                }
             }
-            if (!skyFillRay) {
-                // Specular interface: the continuation ray may see the sun/moon disc. A diffuse
-                // sky-fill ray from an underwater receiver keeps the disc hidden because the
-                // receiver's NEE already accounted for direct celestial light through the surface.
-                showCelestial = true;
+
+            if (!medium.current.water
+                    && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
+                bool primaryCameraMedia = bounce == 0 && weatherCameraMediaActive(worldPush);
+                bool skipNegligibleSecondary = !primaryCameraMedia && !miss && segmentT < 32.0
+                        && !ambientMistActive(worldPush)
+                        && worldPush.weatherFogExtra.z <= 0.0
+                        && worldPush.weatherFog.x <= 5.0e-4
+                        && (!weatherLowCloudsEnabled(worldPush)
+                                || ro.y < weatherLowCloudBaseY(worldPush) - 32.0)
+                        && (!weatherHighCloudsEnabled(worldPush)
+                                || ro.y < weatherHighCloudBaseY(worldPush) - 32.0);
+                if (!skipNegligibleSecondary) {
+                    WeatherMediaAces media = primaryCameraMedia
+                            ? sampleCameraMedia(pix)
+                            : evaluateSecondaryMedia(ro, rd, segmentT, rayConeSpread, pathSky,
+                                    pathCelestialLight, pix);
+                    if (miss) {
+                        float3 sky = skipDirectLighting ? float3(0.0) : payloadSky();
+                        L += throughput * (media.color + media.transmittance * sky);
+                        break;
+                    }
+                    L += throughput * media.color;
+                    throughput *= media.transmittance;
+                }
             }
-            if (bounce >= rrStart) {
-                float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.02, 1.0);
-                if (rndf(seed) > q) {
+            if (miss) {
+                if (!skipDirectLighting) {
+                    L += throughput * payloadSky();
+                }
+                break;
+            }
+
+            n = payloadNormal();
+            hitPos = ro + rd * payload.hitT;
+            rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0), RAY_CONE_MIN_WIDTH);
+            uint material = payloadMaterial();
+            hitDepth = indirectDepth++;
+            farLod = payloadFarLod();
+
+            if (material == MATERIAL_WATER || material == MATERIAL_DIELECTRIC) {
+                if ((worldPush.flags & WORLD_FLAG_DIELECTRIC_EMISSION) != 0u) {
+                    float dielectricEmission = payloadEmission();
+                    if (dielectricEmission > 0.0) {
+                        L += throughput * payloadAlbedo() * dielectricEmission;
+                    }
+                }
+                if (bounce >= maxBounces) {
                     break;
                 }
-                throughput /= q;
-            }
-            continue;
-        }
+                bool isWater = material == MATERIAL_WATER;
+                bool entering = payloadDielectricEntering();
+                float3 tint = payloadAlbedo();
+                float transmission = clamp(payloadTransmission(), 0.0, 1.0);
 
-        // Particles (material == 2): camera-facing receiver billboard. The instance mask keeps particles
-        // off secondary rays, so this only fires at bounce 0; they receive direct light and one diffuse
-        // path continuation into the scene, and emissive fireflies add their HDR emitter luminance
-        // directly while the dynamic light pool carries the scene illumination they cast.
-        if (material == MATERIAL_PARTICLE) {
-            float3 albedo = payloadAlbedo();
-            float particleEmission = payloadEmission();
-            if (particleEmission > 0.0) {
-                L += throughput * albedo * particleEmission;
-            }
-
-            float3 lightDir = celestialLight.dir;
-            float lightHalfAngle = celestialLight.halfAngle;
-            if (lightHalfAngle > 0.0) {
-                lightDir = sampleCelestialDisc(lightDir, lightHalfAngle, seed);
-            }
-            float radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
-            // Billboards are effectively two-sided receivers. Bias from the side facing the light; shadow
-            // rays exclude particles anyway, but this keeps the origin sane when the light is behind the
-            // camera side.
-            float signedNdl = dot(n, lightDir);
-            float ndl = abs(signedNdl);
-            if (hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
-                float3 shadowOrigin = hitPos + (signedNdl >= 0.0 ? n : -n) * SURF_BIAS;
-                VisibilityResult shadow = visibility(shadowOrigin, lightDir, 10000.0);
-                float3 vis = shadow.transmittance;
-                // Water absorption is owned exclusively by the dielectric medium's Beer-Lambert
-                // extinction; the water any-hit records only the crossing distance. Apply the same
-                // depth attenuation and chromatic caustics to underwater particle receivers as to
-                // underwater opaque surfaces.
-                if (medium.current.water && shadow.waterHitT > 0.0) {
-                    if (waterWaves) {
-                        vis *= waterCaustic(shadowOrigin + lightDir * shadow.waterHitT,
-                                lightDir, shadow.waterHitT);
-                    }
-                    vis *= exp(-medium.current.extinction * shadow.waterHitT);
+                float3 geometricNormal = n;
+                if (isWater && waterWaves) {
+                    float2 waterDomain = hitPos.xz + worldPush.waterAnchor.xy;
+                    float waterFootprint = rayConeWidth / max(abs(dot(-rd, geometricNormal)), 0.2);
+                    n = applyWaterWaves(geometricNormal, waterDomain,
+                                        worldPush.waterParams.w, waterFootprint);
                 }
-                vis *= weatherCelestialTransmittance(shadowOrigin, lightDir, worldPush,
-                        cloudTransmittanceMap);
-                vis *= radianceWeight;
-                if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
-                    L += throughput * albedo * INV_PI * celestialLight.illuminance * ndl * vis;
+                float refractedConeSpread = rayConeSpread;
+                if (isWater && waterWaves && weatherUnderwaterGodRaysEnabled(worldPush)) {
+                    float blurScale = 0.35 + 0.20 * clamp(worldPush.weatherGodRays.y, 0.0, 2.0);
+                    refractedConeSpread = max(refractedConeSpread,
+                            (0.015 + length(n - geometricNormal) * 0.55) * blurScale);
                 }
-            }
 
-            if (weatherLightningActive(worldPush)) {
-                float3 flashDir = weatherLightningDirection(worldPush);
-                float signedFlashNdl = dot(n, flashDir);
-                float flashNdl = abs(signedFlashNdl);
-                if (flashNdl > 0.0) {
-                    float3 flashOrigin = hitPos + (signedFlashNdl >= 0.0 ? n : -n) * SURF_BIAS;
-                    VisibilityResult flashShadow = visibility(flashOrigin, flashDir, 10000.0);
-                    float3 flashVis = flashShadow.transmittance;
-                    if (medium.current.water && flashShadow.waterHitT > 0.0) {
-                        if (waterWaves) {
-                            flashVis *= waterCaustic(flashOrigin + flashDir * flashShadow.waterHitT,
-                                    flashDir, flashShadow.waterHitT);
-                        }
-                        flashVis *= exp(-medium.current.extinction * flashShadow.waterHitT);
-                    }
-                    if (max(flashVis.r, max(flashVis.g, flashVis.b)) > 0.0) {
-                        L += throughput * albedo * INV_PI
+                Medium entered = makeDielectricMedium(isWater, max(payloadIor(), 1.0), tint, transmission);
+                float etaI = medium.current.ior;
+                float etaT = entering ? entered.ior : medium.outer.ior;
+
+                float dielectricRoughness = 0.0;
+                if ((worldPush.flags & WORLD_FLAG_DIELECTRIC_GGX) != 0u) {
+                    dielectricRoughness = clamp(payloadRoughness(), 0.0, 1.0);
+                }
+                float3 interfaceNormal = n;
+                if (dielectricRoughness > DIELECTRIC_GGX_MIN_ALPHA) {
+                    interfaceNormal = sampleGGXVNDF(n, -rd, dielectricRoughness, seed);
+                }
+                float3 reflectedDir = reflect(rd, interfaceNormal);
+                if (dot(reflectedDir, n) <= 0.0) {
+                    reflectedDir = reflect(rd, n);
+                }
+
+                float cosI = clamp(dot(-rd, interfaceNormal), 0.0, 1.0);
+                float F = fresnelDielectric(cosI, etaI, etaT);
+                float3 transmittedDir = refract(rd, interfaceNormal, etaI / etaT);
+                if (dot(transmittedDir, n) > 0.0) {
+                    transmittedDir = float3(0.0);
+                }
+                if ((!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u)
+                        && dynamicLightsActive()) {
+                    float specularRoughness = max(payloadRoughness(), isWater ? 0.03 : 0.02);
+                    L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, -rd,
+                            float3(0.0), float3(F), specularRoughness, false, seed,
+                            medium.current.water, medium.current.extinction);
+                }
+                if (isWater && weatherLightningActive(worldPush)) {
+                    float3 flashDir = weatherLightningDirection(worldPush);
+                    float flashNdl = max(0.0, dot(n, flashDir));
+                    if (flashNdl > 0.0) {
+                        float3 vdir = -rd;
+                        float3 flashH = normalize(flashDir + vdir);
+                        float flashNdh = max(0.0, dot(n, flashH));
+                        float flashNdv = max(1.0e-4, dot(n, vdir));
+                        float flashVdh = max(0.0, dot(vdir, flashH));
+                        float flashRough = max(isWater ? 0.03 : payloadRoughness(), 0.02);
+                        float flashD = ggxD(flashNdh, flashRough);
+                        float flashG = ggxG1(flashNdv, flashRough) * ggxG1(flashNdl, flashRough);
+                        float3 flashF = fresnelSchlick(flashVdh, float3(F));
+                        float3 flashSpecBrdf = (flashD * flashG) * flashF
+                                / (4.0 * flashNdv * flashNdl);
+                        VisibilityResult flashShadow = visibility(hitPos + geometricNormal * SURF_BIAS,
+                                flashDir, 10000.0);
+                        L += throughput * flashSpecBrdf
                                 * bt709ToAcesCg(weatherLightningIlluminance(worldPush))
-                                * flashNdl * flashVis;
+                                * flashNdl * flashShadow.transmittance;
                     }
                 }
-            }
+                float transmitBias = isWater ? SURF_BIAS : INSET_TRANSMIT_BIAS;
 
-            // RIS direct lighting from block emitters (lava, glowstone, torches, ...) — same reservoir
-            // sampler as terrain/entities, but two-sided: a billboard has no back face, so light
-            // striking either side of the quad should still land (matches the sun/moon NEE above).
-            if (risOn) {
-                float3 v = -rd;
-                Reservoir r = risInitial(hitPos, n, v, rd, albedo, float3(0.0, 0.0, 0.0), 1.0,
-                                         true, 0.0, pix, dimensions, seed, proposalSeed);
-                L += throughput * shadeReservoirUnderwater(r, hitPos, n, v, rd, albedo,
-                                                 float3(0.0, 0.0, 0.0), 1.0, true, 0.0,
-                                                 medium.current.water, medium.current.extinction);
-            }
-            L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, -rd, albedo,
-                    float3(0.0, 0.0, 0.0), 1.0, true, seed,
-                    medium.current.water, medium.current.extinction);
-
-            if (bounce >= maxBounces) {
-                break;
-            }
-            throughput *= albedo;
-            ro = hitPos + n * SURF_BIAS;
-            rd = cosineDir(n, seed);
-            rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
-            showCelestial = false; // diffuse receiver: direct sun/moon was handled by NEE above
-            underwaterSkyFill = medium.current.water;
-            continue;
-        }
-
-        float3 albedo = payloadAlbedo();
-        float sss = payloadSss(); // LabPBR SSS strength (0 when absent)
-        float rough = clamp(payloadRoughness(), 0.0, 1.0);
-        float metal = clamp(payloadMetalness(), 0.0, 1.0);
-        float3 F0 = payload.f0;
-
-        // Rain wetness and snow accumulation are applied here in raygen, after the hit position is
-        // known. Secondary hits probe their own upward sky visibility so reflected/indirect surfaces
-        // under roofs stay dry while open-sky surfaces stay wet; disabling the probe falls back to
-        // reusing the primary guide exposure for every hit.
-        if (!medium.current.water) {
-            RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
-            if (rainSurfaceResponseActive(rain)) {
-                bool perHitProbe = (worldPush.flags & WORLD_FLAG_WETNESS_SECONDARY_PROBE) != 0u;
-                bool primaryHit = bounce == 0 && hitDepth == 0;
-                float skyExposure = (perHitProbe && !primaryHit)
-                        ? rainSkyExposureFromPosition(hitPos)
-                        : rainSkyExposureFromGuideDepth();
-                float3 geometricNormal = normalize(float3(n.x, rainPayloadGeometricNormalY(payload), n.z));
-                if (dot(geometricNormal, geometricNormal) <= 1.0e-6) {
-                    geometricNormal = n;
+                bool chooseReflection = dot(transmittedDir, transmittedDir) <= 0.0 || rndf(seed) < F;
+                float3 incidentDir = rd;
+                if (chooseReflection) {
+                    if (dot(transmittedDir, transmittedDir) <= 0.0) {
+                        throughput *= F;
+                    }
+                    rd = reflectedDir;
+                    ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, SURF_BIAS);
+                } else {
+                    rd = normalize(transmittedDir);
+                    ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, transmitBias);
+                    rayConeSpread = refractedConeSpread;
+                    if (skyFillRay && isWater && !entering && medium.current.water) {
+                        if (waterWaves) {
+                            throughput *= waterCaustic(hitPos, incidentDir, segmentT);
+                        }
+                    }
+                    if (entering) {
+                        mediumPush(medium, entered);
+                    } else {
+                        mediumPop(medium);
+                    }
+                    if (isWater) {
+                        if (entering) {
+                            waterSurfaceY = hitPos.y;
+                            waterSurfaceValid = true;
+                        } else {
+                            waterSurfaceValid = false;
+                        }
+                    }
                 }
-                RainSurface wet = rainApplySurfaceWetness(rain, MATERIAL_OPAQUE, albedo, F0, rough,
-                        metal, n, geometricNormal, hitPos, skyExposure, rainPayloadPorosity(payload));
-                albedo = wet.albedo;
-                F0 = wet.f0;
-                rough = wet.roughness;
-                metal = wet.metalness;
-                n = wet.normal;
+                if (!skyFillRay) {
+                    showCelestial = true;
+                }
+                if (bounce >= rrStart) {
+                    float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.02, 1.0);
+                    if (rndf(seed) > q) {
+                        break;
+                    }
+                    throughput /= q;
+                }
+                continue;
             }
+
+            if (material == MATERIAL_PARTICLE) {
+                float3 particleAlb = payloadAlbedo();
+                float particleEmission = payloadEmission();
+                if (particleEmission > 0.0) {
+                    L += throughput * particleAlb * particleEmission;
+                }
+
+                float3 lightDir = celestialLight.dir;
+                float lightHalfAngle = celestialLight.halfAngle;
+                if (lightHalfAngle > 0.0) {
+                    lightDir = sampleCelestialDisc(lightDir, lightHalfAngle, seed);
+                }
+                float radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
+                float signedNdl = dot(n, lightDir);
+                float ndl = abs(signedNdl);
+                if (hasCelestialLight && ndl > 0.0 && radianceWeight > 0.0) {
+                    float3 shadowOrigin = hitPos + (signedNdl >= 0.0 ? n : -n) * SURF_BIAS;
+                    VisibilityResult shadow = visibility(shadowOrigin, lightDir, 10000.0);
+                    float3 vis = shadow.transmittance;
+                    if (medium.current.water && shadow.waterHitT > 0.0) {
+                        if (waterWaves && bounce <= 1) {
+                            vis *= waterCaustic(shadowOrigin + lightDir * shadow.waterHitT,
+                                    lightDir, shadow.waterHitT);
+                        }
+                        vis *= exp(-medium.current.extinction * shadow.waterHitT);
+                    }
+                    vis *= weatherCelestialTransmittance(shadowOrigin, lightDir, worldPush,
+                            pc.worldPushAddr, cloudTransmittanceMap);
+                    vis *= radianceWeight;
+                    if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
+                        L += throughput * particleAlb * INV_PI * celestialLight.illuminance * ndl * vis;
+                    }
+                }
+
+                if (weatherLightningActive(worldPush)) {
+                    float3 flashDir = weatherLightningDirection(worldPush);
+                    float signedFlashNdl = dot(n, flashDir);
+                    float flashNdl = abs(signedFlashNdl);
+                    if (flashNdl > 0.0) {
+                        float3 flashOrigin = hitPos + (signedFlashNdl >= 0.0 ? n : -n) * SURF_BIAS;
+                        VisibilityResult flashShadow = visibility(flashOrigin, flashDir, 10000.0);
+                        float3 flashVis = flashShadow.transmittance;
+                        if (medium.current.water && flashShadow.waterHitT > 0.0) {
+                            if (waterWaves) {
+                                flashVis *= waterCaustic(flashOrigin + flashDir * flashShadow.waterHitT,
+                                        flashDir, flashShadow.waterHitT);
+                            }
+                            flashVis *= exp(-medium.current.extinction * flashShadow.waterHitT);
+                        }
+                        if (max(flashVis.r, max(flashVis.g, flashVis.b)) > 0.0) {
+                            L += throughput * particleAlb * INV_PI
+                                    * bt709ToAcesCg(weatherLightningIlluminance(worldPush))
+                                    * flashNdl * flashVis;
+                        }
+                    }
+                }
+
+                if (risOn) {
+                    float3 v = -rd;
+                    Reservoir r = risInitial(hitPos, n, v, rd, particleAlb, float3(0.0, 0.0, 0.0), 1.0,
+                                             true, 0.0, pix, dimensions, seed, proposalSeed);
+                    L += throughput * shadeReservoirUnderwater(r, hitPos, n, v, rd, particleAlb,
+                                                     float3(0.0, 0.0, 0.0), 1.0, true, 0.0,
+                                                     medium.current.water, medium.current.extinction);
+                }
+                L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, -rd, particleAlb,
+                        float3(0.0, 0.0, 0.0), 1.0, true, seed,
+                        medium.current.water, medium.current.extinction);
+
+                if (bounce >= maxBounces) {
+                    break;
+                }
+                throughput *= particleAlb;
+                ro = hitPos + n * SURF_BIAS;
+                rd = cosineDir(n, seed);
+                rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
+                showCelestial = false;
+                underwaterSkyFill = medium.current.water;
+                continue;
+            }
+
+            albedo = payloadAlbedo();
+            sss = payloadSss();
+            rough = clamp(payloadRoughness(), 0.0, 1.0);
+            float metal = clamp(payloadMetalness(), 0.0, 1.0);
+            F0 = payload.f0;
+
+            if (!medium.current.water) {
+                RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
+                if (rainSurfaceResponseActive(rain)) {
+                    bool perHitProbe = (worldPush.flags & WORLD_FLAG_WETNESS_SECONDARY_PROBE) != 0u;
+                    bool primaryHit = bounce == 0 && hitDepth == 0;
+                    bool probeThisHit = perHitProbe && !primaryHit && !skipDirectLighting
+                            && (bounce <= 1 || rayConeSpread < 0.30);
+                    float skyExposure = probeThisHit
+                            ? rainSkyExposureFromPosition(hitPos)
+                            : rainSkyExposureFromGuideDepth();
+                    float3 geometricNormal = normalize(float3(n.x, rainPayloadGeometricNormalY(payload), n.z));
+                    if (dot(geometricNormal, geometricNormal) <= 1.0e-6) {
+                        geometricNormal = n;
+                    }
+                    RainSurface wet = rainApplySurfaceWetness(rain, MATERIAL_OPAQUE, albedo, F0, rough,
+                            metal, n, geometricNormal, hitPos, skyExposure, rainPayloadPorosity(payload));
+                    albedo = wet.albedo;
+                    F0 = wet.f0;
+                    rough = wet.roughness;
+                    metal = wet.metalness;
+                    n = wet.normal;
+                }
+            }
+
+            exactSpecular = isDeltaAlpha(rough);
+            rough = exactSpecular ? 0.0 : rough;
+            diffAlb = albedo * (1.0 - metal);
+            emission = payloadEmission();
+            emitterInList = payloadEmitterInList();
         }
 
         float3 p = hitPos + n * SURF_BIAS;
         float3 v = -rd; // view direction (toward the camera / incoming ray)
 
-        // Material split. Metals tint F0 by albedo and have no diffuse lobe; dielectrics use a fixed
-        // 0.04 F0, sourced from the chit (LabPBR custom/metal F0, or the dielectric default it applies).
-        // Unresolvably tight lobes become exact delta mirrors; everything else keeps its authored value.
-        // Snapping to 0 also propagates into the guide buffers, which is what tells RR to hold the
-        // reflection sharp instead of accumulating it as a glossy lobe.
-        bool exactSpecular = isDeltaAlpha(rough);
-        rough = exactSpecular ? 0.0 : rough;
-        float3 diffAlb = albedo * (1.0 - metal);
-
-        // Emissive surfaces (lava, glowstone, torches, ...) add radiance directly, colored by albedo.
-        // RIS emitter NEE: the direct-hit emission term is gated only for emitters RIS actually samples
-        // (payload emitter-in-list bit) — and then only off diffuse continuation rays (showCelestial
-        // false), which the previous vertex's RIS already accounted for; the primary ray and
-        // specular/dielectric bounces (showCelestial true) still add it, since no emitter NEE happened
-        // along those. Emitters NOT in the light buffer (sparse/sub-threshold footprints, entities) are
-        // never NEE-sampled, so they always gather — bit-identical to the no-NEE path, no energy lost.
-        // Emission is already the full HDR luminance (look-package baseline or absolute cd/m² override
-        // multiplier baked in Java at material-compile time — see MaterialHeader.features packing).
-        float emission = payloadEmission();
-        // One gate drives both the RIS call below and the direct-hit emission suppression here. They must
-        // agree: gateEmitter exists only because RIS already accounted for this emitter, so a bounce where
-        // RIS is skipped must also gather emission directly or that light is lost outright.
         bool localRisOn = risOn && !farLod;
-        bool gateEmitter = localRisOn && payloadEmitterInList();
+        bool gateEmitter = localRisOn && emitterInList;
         if (!skipDirectLighting && emission > 0.0 && (!gateEmitter || showCelestial)) {
             L += throughput * albedo * emission;
         }
@@ -682,7 +667,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 && radianceWeight > 0.0;
         float celestialCloudT = (evalFrontCelestial || evalBackCelestial)
                 ? weatherCelestialTransmittance(evalFrontCelestial ? p : (hitPos - n * SURF_BIAS),
-                        lightDir, worldPush, cloudTransmittanceMap)
+                        lightDir, worldPush, pc.worldPushAddr, cloudTransmittanceMap)
                 : 1.0;
         if (evalFrontCelestial) {
             VisibilityResult shadow = visibility(p, lightDir, 10000.0);
@@ -693,7 +678,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // absorption of the traversed water column. Chromatic caustics focus the refracted light
             // through the same wave field before attenuation.
             if (medium.current.water && shadow.waterHitT > 0.0) {
-                if (waterWaves) {
+                if (waterWaves && bounce <= 1) {
                     vis *= waterCaustic(p + lightDir * shadow.waterHitT, lightDir, shadow.waterHitT);
                 }
                 vis *= exp(-medium.current.extinction * shadow.waterHitT);
@@ -711,7 +696,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 float D = ggxD(ndh, rough);
                 float G = ggxG1(ndv, rough) * ggxG1(ndl, rough); // separable Smith masking
                 float3 F = fresnelSchlick(vdh, F0);
-                brdf += (D * G) * F / (4.0 * ndv * ndl); // Cook–Torrance specular
+                brdf += ((D * G) * F / (4.0 * ndv * ndl))
+                        * weatherCelestialDirectVisibility(worldPush); // Cook–Torrance specular
                 L += throughput * brdf * celestialLight.illuminance * ndl * vis;
             }
         }
@@ -767,11 +753,14 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
                 L += throughput * directRadiance * float(max(worldPush.spp, 1u));
                 restirWritten = true;
             } else if (!(restirActive() && bounce == 0 && hitDepth == 0)) {
-                Reservoir r = (bounce == 0 && hitDepth == 0)
-                        ? risInitialPrimary(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
-                                pix, dimensions, seed, proposalSeed)
-                        : risInitial(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
-                                pix, dimensions, seed, proposalSeed);
+                Reservoir r;
+                if (bounce == 0 && hitDepth == 0) {
+                    r = risInitialPrimary(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
+                            pix, dimensions, seed, proposalSeed);
+                } else {
+                    r = risInitialDeep(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
+                            pix, dimensions, seed, proposalSeed);
+                }
                 L += throughput * shadeReservoirUnderwater(r, hitPos, n, v, rd, diffAlb, F0,
                                                  rough, false, activeSss,
                                                  medium.current.water, medium.current.extinction);
@@ -796,7 +785,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             // Same single-source Beer-Lambert absorption and chromatic caustic as the front-face
             // NEE so underwater kelp/seagrass transmission flickers with the same light bands.
             if (medium.current.water && shadowBack.waterHitT > 0.0) {
-                if (waterWaves) {
+                if (waterWaves && bounce <= 1) {
                     visB *= waterCaustic(hitPos + lightDir * shadowBack.waterHitT,
                             lightDir, shadowBack.waterHitT);
                 }
@@ -819,31 +808,19 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
         bool giCoveredDiffuse = false;
         if (restirGiActive() && bounce == 0 && hitDepth == 0 && !farLod && maxBounces >= 1
                 && luminance(diffAlb) > 1.0e-4 && !exactSpecular) {
-            RestirGiSettings giSettings = restirGiSettings();
-            uint2 giRes = restirGiResolution(dimensions, giSettings);
-            uint2 giCoord = restirGiCoord(pix, giSettings);
-            if (giSettings.enabled && giRes.x > 0u && giRes.y > 0u
-                    && giCoord.x < giRes.x && giCoord.y < giRes.y) {
-                bool owner = restirGiOwner(pix, giSettings);
-                bool giCovered = false;
-                float3 giRadiance = float3(0.0);
-                if (sampleIndex == 0u) {
-                    giRadiance = shadeRestirGi(hitPos, n, medium.current,
-                            rayConeWidth, rayConeSpread, pix, dimensions,
-                            restirGiWritten, giCovered);
-                    if (!owner) {
-                        restirGiNonOwnerCached = true;
-                        restirGiNonOwnerCovered = giCovered;
-                    }
-                } else if (owner) {
-                    giCovered = true;
-                } else if (restirGiNonOwnerCached) {
-                    giCovered = restirGiNonOwnerCovered;
-                }
-                giCoveredDiffuse = giCovered;
-                if (giCovered && sampleIndex == 0u) {
-                    L += throughput * diffAlb * giRadiance * float(max(worldPush.spp, 1u));
-                }
+            bool giCovered = false;
+            float3 giRadiance = float3(0.0);
+            if (sampleIndex == 0u) {
+                giRadiance = shadeRestirGiPrecomputed(hitPos, n, medium.current,
+                        pix, dimensions, giCovered);
+                restirGiNonOwnerCached = true;
+                restirGiNonOwnerCovered = giCovered;
+            } else if (restirGiNonOwnerCached) {
+                giCovered = restirGiNonOwnerCovered;
+            }
+            giCoveredDiffuse = giCovered;
+            if (giCovered && sampleIndex == 0u) {
+                L += throughput * diffAlb * giRadiance * float(max(worldPush.spp, 1u));
             }
         }
 
@@ -889,12 +866,20 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
             underwaterSkyFill = medium.current.water;
             if (giCoveredDiffuse) {
                 giSkipDirectBounce = bounce + 1;
+                // ReSTIR GI already covers bounce-1 direct lighting and sky fill; this continuation
+                // only carries bounce-2+ indirect light. Keep a moderate roulette floor (>= 0.35)
+                // so dark shadowed surfaces never spike single-sample sky outliers.
+                float qGi = clamp(max(throughput.r, max(throughput.g, throughput.b)) * 0.75, 0.35, 0.75);
+                if (rndf(seed) > qGi) {
+                    break;
+                }
+                throughput /= qGi;
             }
         }
 
         // Russian roulette on deeper bounces: survive with prob = max channel, rescale survivors.
         if (bounce >= rrStart) {
-            float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.02, 1.0);
+            float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
             if (rndf(seed) > q) {
                 break;
             }
@@ -907,6 +892,38 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint2 dimensions, uint pixel
 [shader("raygeneration")]
 void main() {
     worldPush = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    uint2 dispatchIndex = DispatchRaysIndex().xy;
+    uint2 dimensions = DispatchRaysDimensions().xy;
+    int2 pix = int2(dispatchIndex);
+    uint pixelIndex = dispatchIndex.y * dimensions.x + dispatchIndex.x;
+    ConstPtr<PackedPathSegment> queue = ConstPtr<PackedPathSegment>(pc.pathQueueAddr);
+    PackedPathSegment firstPacked = queue[pixelIndex];
+    if ((firstPacked.pathFlags & PATH_FLAG_PRIMARY_SKY_MISS) != 0u) {
+        // Pass A already evaluated sky.rmiss and stored pre-exposed sky radiance in outImage.
+        // Composite precomputed cameraMedia and clear ReSTIR history without re-tracing the sky.
+        float3 skyPreExposed = outImage.Load(pix).rgb;
+        float3 stored = skyPreExposed;
+        if (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush)) {
+            if (weatherCameraMediaActive(worldPush)) {
+                float4 encoded = cameraMedia[pix];
+                stored = encoded.rgb + saturate(encoded.a) * skyPreExposed;
+            } else {
+                SkyState missSky = skyState(worldPush);
+                CelestialLight missLight = dominantCelestialLight(missSky, transmittanceLut);
+                PathSegment missSeg = unpackPathSegment(firstPacked);
+                WeatherMediaAces media = evaluateSecondaryMedia(missSeg.ro, missSeg.rd, 10000.0,
+                        max(missSeg.rayConeSpread, RAY_CONE_MIN_SPREAD), missSky, missLight,
+                        dispatchIndex);
+                float preExposure = max(worldPush.preExposure, 1.0e-6);
+                stored = media.color * preExposure + media.transmittance * skyPreExposed;
+            }
+        }
+        if (restirActive()) {
+            restirStoreRecord(pixelIndex, restirEmptyRecord(worldPush.frameIndex));
+        }
+        outImage[pix] = float4(clamp(stored, float3(0.0), float3(HALF_MAX)), 1.0);
+        return;
+    }
     // Derive this dispatch's directional light once. The same transmittance LUT drives terrain lighting
     // and the visible sun/moon, keeping atmospheric tint consistent across both consumers.
     SkyState pathSky = skyState(worldPush);
@@ -942,14 +959,9 @@ void main() {
         }
         waterSkyRadiance = bt709ToAcesCg(ambientUp);
     }
-    uint2 dispatchIndex = DispatchRaysIndex().xy;
-    uint2 dimensions = DispatchRaysDimensions().xy;
-    int2 pix = int2(dispatchIndex);
     // Pass A stores any primary dielectric interface emission here before Pass B overwrites outImage.
     float3 primaryInterfaceEmission = outImage.Load(pix).rgb;
     uint spp = max(worldPush.spp, 1u);
-    uint pixelIndex = dispatchIndex.y * dimensions.x + dispatchIndex.x;
-    ConstPtr<PackedPathSegment> queue = ConstPtr<PackedPathSegment>(pc.pathQueueAddr);
     float3 frameRadiance = float3(0.0, 0.0, 0.0);
     bool restirWritten = false;
     bool restirGiWritten = false;
@@ -960,8 +972,18 @@ void main() {
     uint recordIndex = pixelIndex;
     [loop]
     for (uint leaf = 0u; leaf < MAX_PATH_SEGMENTS; ++leaf) {
-        PackedPathSegment packed = queue[recordIndex];
-        PathSegment segment = unpackPathSegment(packed);
+        PackedPathSegment packed = (leaf == 0u) ? firstPacked : queue[recordIndex];
+        bool primaryOpaqueCached = (leaf == 0u)
+                && ((packed.pathFlags & PATH_FLAG_PRIMARY_OPAQUE_CACHED) != 0u);
+        PathSegment segment;
+        if (primaryOpaqueCached) {
+            float2 cone = unpackHalf2(packed.rayCone);
+            segment = makePathSegment(packed.ro, octDecode(unpackUnorm16x2(packed.rd)),
+                    float3(1.0, 1.0, 1.0), makeMediumStack(airMedium()),
+                    cone.x, cone.y, packed.seed, 0, true);
+        } else {
+            segment = unpackPathSegment(packed);
+        }
         // The primary pass queues only the two bounce-1 branches from the first dielectric. Both start
         // at that interface, so the camera-to-interface prefix is the one segment neither branch traces.
         // Reconstruct the camera ray from this pixel and composite the weather media over that prefix
@@ -1011,7 +1033,8 @@ void main() {
         bool restirGiNonOwnerCovered = false;
         [loop]
         for (uint s = 0u; s < spp; ++s) {
-            frameRadiance += tracePath(segment, uint2(pix), dimensions, pixelIndex,
+            frameRadiance += tracePath(segment, packed, primaryOpaqueCached,
+                    uint2(pix), dimensions, pixelIndex,
                     s + leaf * spp, pathSky, pathCelestialLight, waterSkyRadiance,
                     hasPrefix ? prefixRadiance : float3(0.0),
                     hasPrefix ? prefixTransmittance : 1.0, restirWritten, restirGiWritten,
@@ -1031,17 +1054,6 @@ void main() {
     // far LOD, or emitter NIS disabled) clear their history slot so stale reservoirs are never reused.
     if (restirActive() && !restirWritten) {
         restirStoreRecord(pixelIndex, restirEmptyRecord(worldPush.frameIndex));
-    }
-    if (restirGiActive() && !restirGiWritten) {
-        RestirGiSettings giSettings = restirGiSettings();
-        if (restirGiOwner(dispatchIndex, giSettings)) {
-            uint2 giRes = restirGiResolution(dimensions, giSettings);
-            uint2 giCoord = restirGiCoord(dispatchIndex, giSettings);
-            if (giCoord.x < giRes.x && giCoord.y < giRes.y) {
-                restirGiStoreRecord(giCoord.y * giRes.x + giCoord.x,
-                        restirGiEmptyRecord(worldPush.frameIndex));
-            }
-        }
     }
     // Pre-exposure is applied here and nowhere else: the entire path-traced result above is in absolute
     // scene units, and only the fp16 store is normalized.

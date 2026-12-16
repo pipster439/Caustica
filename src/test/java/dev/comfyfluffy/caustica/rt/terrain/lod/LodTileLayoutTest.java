@@ -134,4 +134,29 @@ final class LodTileLayoutTest {
         assertFalse(LodTileLayout.tileMayBeDistanceClipped(edge, 0, 0, 300));
         assertFalse(LodTileLayout.tileMayBeDistanceClipped(edge, 0, 0, -1));
     }
+
+    @Test
+    void dynamicNearOwnershipFillsCircularGapsAndRoundTripsHaloMask() {
+        // Circular near coverage of radius 6 leaves corners of the [-6, 6] square uncovered.
+        LodTileLayout.NearOwnership circular = (cx, cz) -> cx * cx + cz * cz <= 36;
+        List<LodTileLayout.DesiredTile> tiles = LodTileLayout.desiredTiles(0, 0, 8, circular);
+        Set<Long> keys = new HashSet<>();
+        for (LodTileLayout.DesiredTile tile : tiles) {
+            keys.add(tile.key().packed());
+        }
+        // Center tile (0,0) covers chunks [0..3]x[0..3] (max dist^2 = 18 <= 36): fully near-owned.
+        assertFalse(keys.contains(new LodTileKey(0, 0).packed()));
+        // Corner tile (1,1) covers chunks [4..7]x[4..7]: (5,5) has dist^2 = 50 > 36, so LOD fills it.
+        assertTrue(keys.contains(new LodTileKey(1, 1).packed()));
+
+        LodTileKey key = new LodTileKey(1, 1);
+        long mask = LodTileLayout.nearHaloMask(key, circular);
+        LodTileLayout.NearOwnership snapshot = LodTileLayout.ownershipFromHaloMask(key, mask);
+        for (int cz = 3; cz <= 8; cz++) {
+            for (int cx = 3; cx <= 8; cx++) {
+                assertEquals(circular.nearOwned(cx, cz), snapshot.nearOwned(cx, cz));
+            }
+        }
+        assertFalse(snapshot.nearOwned(0, 0));
+    }
 }
