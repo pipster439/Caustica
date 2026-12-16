@@ -167,6 +167,7 @@ public final class VisualTestDriver {
             case "waving-foliage-ab" -> buildWavingFoliageAb(client);
             case "ambient-particles-ab" -> buildAmbientParticlesAb(client);
             case "connected-textures-ab" -> buildConnectedTexturesAb(client);
+            case "visual-polish-accept" -> buildVisualPolishAccept(client);
             default -> {
             }
         }
@@ -430,6 +431,112 @@ public final class VisualTestDriver {
         step(client, 60, () -> {
         });
         captureWithDebug(client, "rain-sheltered");
+    }
+
+    private static void buildVisualPolishAccept(Minecraft client) {
+        // 1. Noon clear sky + held iron sword (sunlit hand, crisp clouds, no sky banding)
+        prepareOverworld(client, "6000");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "fill -16 119 -16 16 119 16 stone");
+        command(client, "fill -16 120 -16 16 132 16 air");
+        command(client, "fill -16 120 14 16 128 14 stone");
+        command(client, "fill -6 120 -4 -4 124 -4 oak_leaves");
+        command(client, "setblock 0 120 6 minecraft:iron_block");
+        command(client, "setblock 2 120 6 minecraft:gold_block");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:iron_sword");
+        command(client, "tp @s 0.5 120.0 -2.5 0 -10");
+        step(client, 100, () -> {
+            if (client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+        });
+        step(client, 10, () -> {
+            logState(client, "noon-hand");
+            capture(client, "noon-hand");
+        });
+
+        // 2. Low-sun storm (~5 deg sun elevation + full storm + dense clouds & fog)
+        command(client, "time set 11850");
+        command(client, "tp @s 0.5 120.0 -2.5 90 -6");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(1.0f);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0022f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+        });
+        step(client, 120, () -> {
+            logState(client, "low-sun-storm");
+            capture(client, "low-sun-storm");
+        });
+
+        // 3. Rainy night puddles + static emitters + held torch
+        command(client, "time set 18000");
+        command(client, "setblock -3 120 5 minecraft:lantern");
+        command(client, "setblock 3 120 5 minecraft:soul_lantern");
+        command(client, "setblock 0 126 10 minecraft:glowstone");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:torch");
+        command(client, "tp @s 0.5 120.0 -3.5 0 14");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0005f);
+            CausticaConfig.Rt.Weather.PUDDLE_COVERAGE.set(0.60f);
+        });
+        step(client, 140, () -> {
+            logState(client, "rain-night-puddles");
+            capture(client, "rain-night-puddles");
+        });
+
+        // 4. Underwater caustics + submerged hand
+        command(client, "time set 6000");
+        command(client, "forceload add 148 -16 180 16");
+        command(client, "fill 156 118 -4 172 118 12 stone");
+        command(client, "fill 157 119 -3 171 119 11 smooth_quartz");
+        command(client, "fill 156 119 -4 172 124 -4 stone");
+        command(client, "fill 156 119 12 172 124 12 stone");
+        command(client, "fill 156 119 -4 156 124 12 stone");
+        command(client, "fill 172 119 -4 172 124 12 stone");
+        command(client, "fill 157 120 -3 171 123 11 water");
+        command(client, "fill 157 124 -3 171 124 11 air");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:iron_sword");
+        command(client, "tp @s 164.5 120.5 8.5 180 24");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Composite.WATER_WAVES.set(true);
+            CausticaConfig.Rt.Weather.CAUSTICS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.CAUSTIC_QUALITY.set(1);
+        });
+        step(client, 100, () -> {
+            logState(client, "underwater-caustics");
+            capture(client, "underwater-caustics");
+        });
+
+        // 5 & 6. Enclosed dark room: held torch & held glowstone (HDR bloom + scene-lit hand)
+        command(client, "time set 18000");
+        command(client, "fill -6 119 -28 6 126 -16 oak_planks");
+        command(client, "fill -5 120 -27 5 125 -17 air");
+        command(client, "tp @s 0.5 120.0 -22.0 0 5");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:torch");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Composite.WATER_WAVES.set(false);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.set(true);
+        });
+        step(client, 100, () -> {
+            logState(client, "indoor-held-torch");
+            capture(client, "indoor-held-torch");
+        });
+        command(client, "item replace entity @s weapon.mainhand with minecraft:glowstone");
+        step(client, 80, () -> {
+            logState(client, "indoor-held-glowstone");
+            capture(client, "indoor-held-glowstone");
+        });
     }
 
     private static void buildAcceptNether(Minecraft client) {
