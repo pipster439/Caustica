@@ -521,6 +521,29 @@ public float3 weatherSkyAmbient(Sampler2D skyViewLut, float3 dir, SkyState state
     return clamp(color + state.airglowLuminance, float3(0.0), float3(65504.0));
 }
 
+/**
+ * Sky-view ambient aligned with sky.rmiss overcast neutralization and storm desaturation so fog,
+ * cloud decks, and sky dome stay chromatically consistent in all weather states.
+ */
+public float3 weatherSkyAmbient(Sampler2D skyViewLut, float3 dir, SkyState state, WorldPush push) {
+    if (state.skyMode != SKY_MODE_EARTH) {
+        return clamp(dimensionSkyRadiance(dir, state), float3(0.0), float3(65504.0));
+    }
+    float directVis = weatherCelestialDirectVisibility(push);
+    float3 color;
+    if (directVis < 0.999) {
+        float3 overcastDir = weatherOvercastDirection(dir, state.sunDir, state.moonDir);
+        float3 overcast = weatherSkyAmbient(skyViewLut, overcastDir, state);
+        color = directVis > 0.0
+                ? lerp(overcast, weatherSkyAmbient(skyViewLut, dir, state), directVis)
+                : overcast;
+    } else {
+        color = weatherSkyAmbient(skyViewLut, dir, state);
+    }
+    color = weatherStormSkyTint(color, weatherStormAmount(push));
+    return clamp(color, float3(0.0), float3(65504.0));
+}
+
 float weatherPhase(float cosTheta, float g) {
     float g2 = g * g;
     float denominator = pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1.0e-4), 1.5);
@@ -1097,8 +1120,13 @@ public float weatherCloudMapReferenceY(WorldPush push) {
     return refY;
 }
 
+// Texel-snapped map center in the 4096-block cloud domain so moving the camera does not slide the
+// low-resolution cloud transmittance grid sub-texel per frame and shimmer baked cloud shadows.
 public float2 weatherCloudMapCenterDomain(WorldPush push) {
-    return weatherCloudDomainXZ(push.camOffset, push);
+    int resolution = weatherCloudMapResolution(push);
+    float texel = (2.0 * WEATHER_CLOUD_MAP_RADIUS) / float(resolution);
+    float2 raw = weatherCloudDomainXZ(push.camOffset, push);
+    return floor(raw / texel) * texel;
 }
 
 // Inverse of weatherCloudDomainXZ's rebase/advection offset: a rebased point whose cloud domain
@@ -1160,21 +1188,30 @@ WeatherCloudMapParams weatherMakeCloudMapParams(WorldPush push, float3 lightDir)
     return m;
 }
 
-float3 weatherCloudMapQueryPrepared(Sampler2D cloudTransmittanceMap, float3 p,
-                                    WeatherCloudMapParams map, out bool valid) {
-    valid = false;
+float3 weatherCloudMapQueryPreparedWeighted(Sampler2D cloudTransmittanceMap, float3 p,
+                                            WeatherCloudMapParams map, out float mapWeight) {
+    mapWeight = 0.0;
     if (!map.active) {
         return float3(1.0);
     }
     float2 refDomain = p.xz + map.domainOffset + map.lightSlopeXZ * (map.refY - p.y);
     float2 delta = refDomain - map.centerDomain;
     delta -= round(delta * (1.0 / WEATHER_WORLD_PERIOD_BLOCKS)) * WEATHER_WORLD_PERIOD_BLOCKS;
-    if (abs(delta.x) > map.limit || abs(delta.y) > map.limit) {
+    float maxDelta = max(abs(delta.x), abs(delta.y));
+    if (maxDelta > map.limit) {
         return float3(1.0);
     }
     float2 uv = delta * map.invRadius + 0.5;
-    valid = true;
+    mapWeight = 1.0 - smoothstep(map.limit * 0.85, map.limit, maxDelta);
     return saturate(cloudTransmittanceMap.SampleLevel(uv, 0.0).rgb);
+}
+
+float3 weatherCloudMapQueryPrepared(Sampler2D cloudTransmittanceMap, float3 p,
+                                    WeatherCloudMapParams map, out bool valid) {
+    float mapWeight;
+    float3 mapT = weatherCloudMapQueryPreparedWeighted(cloudTransmittanceMap, p, map, mapWeight);
+    valid = mapWeight > 0.0;
+    return mapT;
 }
 
 float3 weatherCloudMapShadowQueryPrepared(Sampler2D cloudTransmittanceMap, float3 p,
@@ -1184,6 +1221,44 @@ float3 weatherCloudMapShadowQueryPrepared(Sampler2D cloudTransmittanceMap, float
         return float3(1.0);
     }
     return weatherCloudMapQueryPrepared(cloudTransmittanceMap, p, map, valid);
+}
+
+// Evaluates combined cloud transmittance above `p` from the top-down map with smooth radial edge
+// fade and vertical extrapolation through the low/high cloud slabs so peaks and high fog above
+// `lowBase` keep continuous cloud shadowing up to the top of the highest enabled deck.
+float weatherCloudMapShadowTransmittanceWeighted(Sampler2D cloudTransmittanceMap, float3 p,
+                                                 float3 lightDir, WorldPush push,
+                                                 out float mapWeight) {
+    mapWeight = 0.0;
+    WeatherCloudMapParams map = weatherMakeCloudMapParams(push, lightDir);
+    if (!map.active) {
+        return 1.0;
+    }
+    bool lowEnabled = weatherLowCloudsEnabled(push);
+    bool highEnabled = weatherHighCloudsEnabled(push);
+    float lowBase = weatherLowCloudBaseY(push);
+    float lowThick = max(push.weatherClouds.w, 1.0);
+    float lowTop = lowBase + lowThick;
+    float highBase = weatherHighCloudBaseY(push);
+    float highThick = max(push.weatherHighClouds.w, 1.0);
+    float highTop = highBase + highThick;
+    float maxTop = highEnabled ? max(lowEnabled ? lowTop : highTop, highTop) : lowTop;
+    if (p.y >= maxTop) {
+        mapWeight = 1.0;
+        return 1.0;
+    }
+    float3 mapT = weatherCloudMapQueryPreparedWeighted(cloudTransmittanceMap, p, map, mapWeight);
+    if (mapWeight <= 0.0) {
+        return 1.0;
+    }
+    if (p.y <= map.refY + 4.0) {
+        return mapT.b;
+    }
+    float lowFrac = lowEnabled ? saturate((lowTop - p.y) / lowThick) : 0.0;
+    float highFrac = highEnabled ? saturate((highTop - p.y) / highThick) : 0.0;
+    float tLow = lowFrac > 0.0 ? pow(max(mapT.r, 1.0e-3), lowFrac) : 1.0;
+    float tHigh = highFrac > 0.0 ? pow(max(mapT.g, 1.0e-3), highFrac) : 1.0;
+    return saturate(tLow * tHigh);
 }
 
 // Query the top-down map along the light line through p. The line crosses the map reference
@@ -1205,19 +1280,24 @@ public float3 weatherCloudMapShadowQuery(Sampler2D cloudTransmittanceMap, float3
     return weatherCloudMapShadowQueryPrepared(cloudTransmittanceMap, p, map, valid);
 }
 
-// Cloud shadow transmittance at p for terrain, fog sun lighting, and shafts: the map's combined
-// transmittance scaled by the configured broad shadow strength, matching weatherCelestialTransmittance.
+// Cloud shadow transmittance at p for terrain, fog sun lighting, and shafts: blends the map's
+// combined transmittance smoothly into the broad transmittance fallback across the map boundary
+// and when the light is near/below the horizon, matching weatherCelestialTransmittance.
 public float weatherCloudShadowTransmittanceAt(Sampler2D cloudTransmittanceMap, float3 p,
                                                float3 lightDir, WorldPush push) {
+    if (!weatherCloudsEnabled(push)) {
+        return 1.0;
+    }
+    float shadowStrength = weatherBroadShadowStrength(push);
+    float broadShadow = 1.0 - (1.0 - weatherBroadCloudTransmittance(push)) * shadowStrength;
     if (!weatherCloudMapActive(push) || lightDir.y <= 1.0e-3) {
-        return 1.0;
+        return broadShadow;
     }
-    bool valid;
-    float3 mapT = weatherCloudMapShadowQuery(cloudTransmittanceMap, p, lightDir, push, valid);
-    if (!valid) {
-        return 1.0;
-    }
-    return 1.0 - (1.0 - mapT.b) * weatherBroadShadowStrength(push);
+    float mapWeight;
+    float mapTrans = weatherCloudMapShadowTransmittanceWeighted(cloudTransmittanceMap, p, lightDir,
+            push, mapWeight);
+    float mapShadow = 1.0 - (1.0 - mapTrans) * shadowStrength;
+    return lerp(broadShadow, mapShadow, mapWeight);
 }
 
 // Bake-side deck optical depth march for the transmittance map. Midpoint sampling instead of
@@ -1284,16 +1364,11 @@ public float weatherCelestialTransmittance(float3 p, float3 lightDir, WorldPush 
     } else {
         float localTransmittance;
         if (weatherCloudMapActive(push)) {
-            bool mapValid = false;
-            float3 mapT = weatherCloudMapShadowQuery(cloudTransmittanceMap, p, lightDir, push,
-                    mapValid);
-            if (mapValid) {
-                localTransmittance = mapT.b;
-            } else if (p.y <= weatherCloudMapReferenceY(push) + 4.0) {
-                localTransmittance = weatherBroadCloudTransmittance(push);
-            } else {
-                localTransmittance = 1.0;
-            }
+            float mapWeight;
+            float mapTrans = weatherCloudMapShadowTransmittanceWeighted(cloudTransmittanceMap, p,
+                    lightDir, push, mapWeight);
+            float broadFallback = weatherBroadCloudTransmittance(push);
+            localTransmittance = lerp(broadFallback, mapTrans, mapWeight);
         } else {
             localTransmittance = weatherCloudLightTransmittanceAddr(p, lightDir, worldPushAddr,
                     DispatchRaysIndex().xy);
@@ -1307,13 +1382,13 @@ public float weatherCelestialTransmittance(float3 p, float3 lightDir, WorldPush 
 }
 
 float3 weatherCloudAmbient(WorldPush push, SkyState state, float3 dir, Sampler2D skyViewLut) {
-    float3 zenith = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), state);
-    float3 view = weatherSkyAmbient(skyViewLut, dir, state);
-    float3 ground = weatherSkyAmbient(skyViewLut, float3(0.0, -1.0, 0.0), state);
+    float3 zenith = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), state, push);
+    float3 view = weatherSkyAmbient(skyViewLut, dir, state, push);
+    float3 ground = weatherSkyAmbient(skyViewLut, float3(0.0, -1.0, 0.0), state, push);
     float3 ambient = zenith * 0.58 + view * 0.27 + ground * 0.15;
     float storm = weatherStormAmount(push);
     ambient *= weatherStormSkyScale(push);
-    ambient *= lerp(1.0, 0.58, storm);
+    ambient *= lerp(1.0, 0.85, storm);
     float snow = weatherSnowAmount(push);
     return clamp(ambient * lerp(float3(1.0), float3(0.94, 0.98, 1.06), snow * 0.60),
             float3(0.0), float3(65504.0));
@@ -1399,34 +1474,35 @@ float3 weatherCloudSourcePrepared(float3 p, float density, bool high,
     if (shading.budget <= 0) {
         lightT = shading.broadTransmittance;
     } else {
-        bool mapValid = false;
-        float3 mapT = float3(1.0);
         if (shading.map.active) {
-            mapT = weatherCloudMapQueryPrepared(cloudTransmittanceMap, p, shading.map, mapValid);
-        }
-        if (mapValid) {
-            ambientVisibility = lerp(0.86, 1.0, saturate(mapT.b));
+            float mapWeight = 0.0;
+            float3 mapT = weatherCloudMapQueryPreparedWeighted(cloudTransmittanceMap, p,
+                    shading.map, mapWeight);
+            float broadAmb = lerp(0.86, 1.0, saturate(shading.broadTransmittance));
+            float broadLightT;
             if (high) {
-                lightT = saturate(lerp(mapT.g, 1.0, slabH * 0.65));
-            } else {
-                // Height-interpolated column transmittance from the 2D cloud map weighted by high
-                // deck shadow avoids re-marching 3D cloud noise at every shaded primary step.
-                float colT = pow(max(mapT.r, 1.0e-3), max(1.0 - slabH * 0.85, 0.08));
-                float localSelf = exp(-min(density * 1.35 * (1.0 - slabH * 0.7), 6.0));
-                lightT = saturate(mapT.g * lerp(colT, colT * localSelf, 0.35));
-            }
-        } else if (shading.map.active) {
-            // Far horizon clouds outside the local transmittance map radius use the same analytic
-            // height-column self-shadowing curve anchored to the broad deck transmittance so
-            // grazing horizon bands stay noise-free without firing sparse 3D light-march rays.
-            ambientVisibility = lerp(0.86, 1.0, saturate(shading.broadTransmittance));
-            if (high) {
-                lightT = saturate(lerp(shading.broadTransmittance, 1.0, slabH * 0.65));
+                broadLightT = saturate(lerp(shading.broadTransmittance, 1.0, slabH * 0.65));
             } else {
                 float colT = pow(max(shading.broadTransmittance, 1.0e-3),
                         max(1.0 - slabH * 0.85, 0.08));
                 float localSelf = exp(-min(density * 1.35 * (1.0 - slabH * 0.7), 6.0));
-                lightT = saturate(lerp(colT, colT * localSelf, 0.35));
+                broadLightT = saturate(lerp(colT, colT * localSelf, 0.35));
+            }
+            if (mapWeight > 0.0) {
+                float mapAmb = lerp(0.86, 1.0, saturate(mapT.b));
+                float mapLightT;
+                if (high) {
+                    mapLightT = saturate(lerp(mapT.g, 1.0, slabH * 0.65));
+                } else {
+                    float colT = pow(max(mapT.r, 1.0e-3), max(1.0 - slabH * 0.85, 0.08));
+                    float localSelf = exp(-min(density * 1.35 * (1.0 - slabH * 0.7), 6.0));
+                    mapLightT = saturate(mapT.g * lerp(colT, colT * localSelf, 0.35));
+                }
+                ambientVisibility = lerp(broadAmb, mapAmb, mapWeight);
+                lightT = lerp(broadLightT, mapLightT, mapWeight);
+            } else {
+                ambientVisibility = broadAmb;
+                lightT = broadLightT;
             }
         } else {
             int startDeck = high ? 1 : 0;
@@ -1713,7 +1789,7 @@ WeatherCloudSample weatherMarchDeckInternalAt(float3 ro, float3 rd, SkyState sta
 }
 
 float3 weatherFogAmbientSource(WorldPush push, SkyState state, float3 rd, Sampler2D skyViewLut) {
-    float3 ambient = weatherSkyAmbient(skyViewLut, rd, state);
+    float3 ambient = weatherSkyAmbient(skyViewLut, rd, state, push);
     if (state.skyMode != SKY_MODE_EARTH) {
         // Dimension skies have no terrestrial storm, snow, or twilight cycle; keep the same clear-sky
         // ambient balance as Earth's weatherless fog source.
@@ -1721,11 +1797,8 @@ float3 weatherFogAmbientSource(WorldPush push, SkyState state, float3 rd, Sample
     }
     float storm = weatherStormAmount(push);
     ambient *= weatherStormSkyScale(push);
-    ambient *= lerp(1.0, 0.60, storm);
     float snow = weatherSnowAmount(push);
-    float3 color = ambient * (0.42 + 0.48 * weatherStormSunScale(push));
-    color *= lerp(1.0, 0.72, storm * 0.55);
-    color = weatherStormTint(push, color);
+    float3 color = ambient * lerp(0.90, 0.72, storm);
     color *= lerp(float3(1.0), float3(0.94, 0.98, 1.06), snow * 0.65);
     float sunH = abs(state.sunDir.y);
     float twilightWarmth = (1.0 - smoothstep(0.0, 0.30, sunH)) * saturate(state.sunDir.y + 0.25);
@@ -2189,17 +2262,16 @@ public float weatherShaftTransmittanceAt(Sampler2D cloudTransmittanceMap, float3
                                          float3 lightDir, WorldPush push) {
     float transmittance = weatherStormSunScale(push) * weatherCelestialDirectVisibility(push);
     if (weatherCloudsEnabled(push)) {
-        float shadow = 1.0;
-        bool mapValid = false;
+        float broad = weatherBroadCloudTransmittance(push);
+        float cloudFactor = broad;
         if (weatherCloudMapActive(push) && lightDir.y > 1.0e-3) {
-            float3 mapT = weatherCloudMapShadowQuery(cloudTransmittanceMap, p, lightDir, push, mapValid);
-            if (mapValid) {
-                shadow = 1.0 - (1.0 - mapT.b) * weatherBroadShadowStrength(push);
-            }
+            float mapWeight;
+            float mapTrans = weatherCloudMapShadowTransmittanceWeighted(cloudTransmittanceMap, p,
+                    lightDir, push, mapWeight);
+            float mapShadow = 1.0 - (1.0 - mapTrans) * weatherBroadShadowStrength(push);
+            cloudFactor = lerp(broad, mapShadow, mapWeight);
         }
-        transmittance *= mapValid
-                ? lerp(1.0, shadow, 0.65)
-                : lerp(1.0, weatherBroadCloudTransmittance(push), 0.65);
+        transmittance *= lerp(1.0, cloudFactor, 0.65);
     }
     return saturate(transmittance);
 }
@@ -2553,12 +2625,19 @@ WeatherCloudSample weatherApproxDiffuseCloudDeck(float3 ro, float3 rd, float tMa
     result.exitDistance = t1;
     result.intersects = true;
     float3 mid = ro + rd * ((t0 + t1) * 0.5);
-    float deckT = weatherBroadCloudTransmittance(push);
-    if (weatherCloudMapActive(push)) {
+    float broadT = weatherBroadCloudTransmittance(push);
+    float deckT = broadT;
+    if (weatherCloudMapActive(push) && light.dir.y > 1.0e-3) {
         bool valid = false;
         float3 mapT = weatherCloudMapSampleRefPoint(cloudTransmittanceMap, mid, push, valid);
         if (valid) {
-            deckT = high ? mapT.g : mapT.r;
+            // Reproject the light-direction optical depth stored in the cloud map onto the actual
+            // secondary view ray path through the slab.
+            float rawMapT = saturate(high ? mapT.g : mapT.r);
+            float thickness = max(high ? push.weatherHighClouds.w : push.weatherClouds.w, 1.0);
+            float pathFrac = clamp((t1 - t0) * abs(rd.y) / thickness, 0.0, 1.0);
+            float exponent = clamp(light.dir.y * pathFrac / max(abs(rd.y), 0.08), 0.0, 6.0);
+            deckT = pow(max(rawMapT, 1.0e-4), exponent);
         }
     }
     deckT = saturate(deckT);

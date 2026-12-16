@@ -211,6 +211,7 @@ WeatherMediaAces sampleHalfResFogMedia(uint2 pix, uint2 renderDims, float tFull,
         }
     }
     float maxAcceptableDiff = max(0.25 * max(min(tFull, closestT), 1.0), 4.0);
+    bool usedRingProbe = false;
     if (closestDiff > maxAcceptableDiff) {
         // Thin foliage pinholes against sky have no half-res sky texel in the immediate 2x2 block
         // because fog_half_res selects the nearest foreground depth. Probe a wider radius-2 ring
@@ -235,12 +236,14 @@ WeatherMediaAces sampleHalfResFogMedia(uint2 pix, uint2 renderDims, float tFull,
                 closestDiff = diff;
                 closestT = tSample;
                 closestSample = sampleVal;
+                usedRingProbe = true;
             }
         }
         maxAcceptableDiff = max(0.25 * max(min(tFull, closestT), 1.0), 4.0);
     }
     if (closestDiff <= maxAcceptableDiff) {
-        float4 resolved = weightSum > 1.0e-5 ? (accum / weightSum) : closestSample;
+        float4 resolved = (!usedRingProbe && weightSum > 1.0e-5)
+                ? (accum / weightSum) : closestSample;
         float preExposure = max(worldPush.preExposure, 1.0e-6);
         result.color = resolved.rgb / preExposure;
         result.transmittance = saturate(resolved.a);

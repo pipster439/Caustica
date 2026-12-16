@@ -231,7 +231,10 @@ public final class RtSkyLut {
      * Must be recorded before the trace, with a barrier after (the caller's) — the miss and raygen stages
      * sample all of these.
      */
-    public void record(VkCommandBuffer cmd, long worldPushAddress) {
+    public void record(VkCommandBuffer cmd, long worldPushAddress, boolean bakeSkyView) {
+        if (staticLutsBaked && !bakeSkyView) {
+            return;
+        }
         try (MemoryStack stack = MemoryStack.stackPush();
              RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "sky LUTs")) {
             VK10.vkCmdBindDescriptorSets(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -247,7 +250,9 @@ public final class RtSkyLut {
                 dev.comfyfluffy.caustica.rt.RtBarriers.computeToCompute(cmd, stack);
                 staticLutsBaked = true;
             }
-            dispatch(cmd, skyViewPipeline, SKY_VIEW_WIDTH, SKY_VIEW_HEIGHT);
+            if (bakeSkyView) {
+                dispatch(cmd, skyViewPipeline, SKY_VIEW_WIDTH, SKY_VIEW_HEIGHT);
+            }
         }
     }
 

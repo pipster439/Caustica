@@ -132,13 +132,10 @@ void main(inout Payload payload) {
     if (state.skyMode == SKY_MODE_EARTH) {
         float directVis = weatherCelestialDirectVisibility(worldPush);
         if (directVis < 0.999) {
-            // Under overcast precipitation, replace the sun-side Mie aureole with the azimuth-neutral
-            // sky elevation profile so wet ground and water do not reflect a bright solar hotspot.
-            float2 horiz = float2(-state.sunDir.z, state.sunDir.x);
-            float hLen = length(horiz);
-            float2 perpHoriz = hLen > 1.0e-4 ? (horiz / hLen) : float2(1.0, 0.0);
-            float dirHoriz = sqrt(max(1.0 - dir.y * dir.y, 0.0));
-            float3 overcastDir = float3(perpHoriz.x * dirHoriz, dir.y, perpHoriz.y * dirHoriz);
+            // Under overcast precipitation, replace the sun/moon-side Mie aureole with the
+            // azimuth-neutral sky elevation profile so wet ground and water do not reflect a
+            // bright celestial hotspot.
+            float3 overcastDir = weatherOvercastDirection(dir, state.sunDir, state.moonDir);
             color = directVis > 0.0
                     ? lerp(skyDome(overcastDir, state), color, directVis)
                     : skyDome(overcastDir, state);
@@ -161,6 +158,7 @@ void main(inout Payload payload) {
         // by the sky-luminance scale a second time. Cloud and fog ambience is dimmed separately from the
         // same pushed storm scale, so an overcast storm cannot retain the photometric daylight of a clear sky.
         color *= weatherStormSkyScale(worldPush);
+        color = weatherStormSkyTint(color, weatherStormAmount(worldPush));
 
         // Lightning brightens the storm sky transiently in the strike direction so open-sky pixels,
         // clouds, and water/puddle reflections pick up the flash without raising the steady storm level.

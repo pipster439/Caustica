@@ -2034,7 +2034,7 @@ public final class RtComposite {
             // Sky LUTs and the cloud transmittance map depend only on WorldPush (and the static
             // transmittance LUT), so both overlap with the TLAS build and share one pre-primary barrier.
             try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("frame.skyLut")) {
-                skyLut.record(cmd, pushBuf.deviceAddress);
+                skyLut.record(cmd, pushBuf.deviceAddress, !nonEarth);
             }
             gpuProfiler.mark(cmd, 1);
             if (cloudMapActive) {

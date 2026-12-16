@@ -85,6 +85,63 @@ public float2 ambientRippleGradientAtPush(float2 worldXZ, float sampleTime, floa
     return clamp(gradient, float2(-1.5, -1.5), float2(1.5, 1.5));
 }
 
+/**
+ * Evaluates both the concentric drip-ripple slope gradient and its symmetric 2x2 Hessian
+ * (Hxx, Hxz, Hzz) in one loop so analytic caustic focusing avoids three separate passes.
+ */
+public void ambientRippleGradHessianAtPush(float2 worldXZ, float sampleTime, float footprint,
+                                           uint worldFlags, uint64_t ambientEffectsAddr,
+                                           out float2 gradient, out float3 hessian) {
+    gradient = float2(0.0, 0.0);
+    hessian = float3(0.0, 0.0, 0.0);
+    if ((worldFlags & WORLD_FLAG_AMBIENT_EFFECTS) == 0u || ambientEffectsAddr == 0) {
+        return;
+    }
+    ConstPtr<AmbientEffects> fx = ConstPtr<AmbientEffects>(ambientEffectsAddr);
+    float4 header = fx.header;
+    uint count = min(uint(max(header.x, 0.0)), AMBIENT_MAX_RIPPLES);
+    if (count == 0u) {
+        return;
+    }
+    float rewind = max(header.z - sampleTime, 0.0);
+    [loop]
+    for (uint i = 0u; i < count; ++i) {
+        AmbientRipple ripple = fx.ripples[i];
+        float age = ripple.centerAge.z - rewind;
+        if (age <= 0.0 || age >= AMBIENT_RIPPLE_LIFETIME) {
+            continue;
+        }
+        float2 delta = worldXZ - ripple.centerAge.xy;
+        delta -= 4096.0 * floor(delta / 4096.0 + 0.5);
+        float distance = length(delta);
+        float2 radial = delta / max(distance, 1.0e-4);
+        float tNorm = saturate(age / AMBIENT_RIPPLE_LIFETIME);
+        float growth = 1.0 - (1.0 - tNorm) * (1.0 - tNorm);
+        float maxRadius = max(ripple.params.x, 0.05);
+        float ringRadius = maxRadius * growth;
+        float width = max(ripple.params.y + 0.028 * age, 0.008);
+        float xNorm = (distance - ringRadius) / width;
+        if (abs(xNorm) > 3.5) {
+            continue;
+        }
+        float envelope = exp(-xNorm * xNorm);
+        float f = -2.0 * xNorm * envelope;
+        float dfdr = (-2.0 + 4.0 * xNorm * xNorm) * envelope / width;
+        float rem = saturate(1.0 - tNorm);
+        float amplitude = rem * sqrt(rem) * max(ripple.centerAge.w, 0.0);
+        float lod = 1.0 - smoothstep(0.35, 0.85, footprint / max(width * 6.0, 0.02));
+        float coeff = amplitude * 0.55 * lod;
+        if (coeff <= 0.0) {
+            continue;
+        }
+        gradient += radial * (coeff * f);
+        float fOverR = distance > 1.0e-4 ? (f / distance) : dfdr;
+        float3 rr = float3(radial.x * radial.x, radial.x * radial.y, radial.y * radial.y);
+        hessian += coeff * ((dfdr - fOverR) * rr + fOverR * float3(1.0, 0.0, 1.0));
+    }
+    gradient = clamp(gradient, float2(-1.5, -1.5), float2(1.5, 1.5));
+}
+
 public float2 ambientRippleGradientAt(float2 worldXZ, float sampleTime, float footprint) {
     return ambientRippleGradientAtPush(worldXZ, sampleTime, footprint,
             worldPush.flags, worldPush.ambientEffectsAddr);

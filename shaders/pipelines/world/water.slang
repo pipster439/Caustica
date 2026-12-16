@@ -187,58 +187,112 @@ public static const float CAUSTIC_HIGH_IOR_G1 = 1.328;
 public static const float CAUSTIC_HIGH_IOR_G2 = 1.338;
 public static const float CAUSTIC_HIGH_IOR_B = 1.349;
 
-// Horizontal landing offset of a refracted sun ray entering the surface at world-stable xz with
-// wave slope gradient g, intersected with the receiver plane h metres below. inc = sunlight travel
-// direction (downward, unit).
-public float2 causticLandingFromGrad(float2 xz, float3 inc, float h, float ior, float2 g) {
+// Horizontal landing offset of a refracted sun ray entering the surface with wave slope gradient g,
+// intersected with the receiver plane h metres below. inc = sunlight travel direction (downward).
+float2 causticOffsetFromGrad(float3 inc, float h, float ior, float2 g) {
     float3 nw = normalize(float3(-g.x, 1.0, -g.y));
     float3 rdw = refract(inc, nw, 1.0 / ior); // air→water: never TIR
-    return xz + rdw.xz * (h / max(-rdw.y, 0.05));
+    return rdw.xz * (h / max(-rdw.y, 0.05));
+}
+
+public float2 causticLandingFromGrad(float2 xz, float3 inc, float h, float ior, float2 g) {
+    return xz + causticOffsetFromGrad(inc, h, ior, g);
 }
 
 public float2 causticLanding(float2 xz, float t, float3 inc, float h) {
     return causticLandingFromGrad(xz, inc, h, WATER_IOR, waterWaveGrad(xz, t));
 }
 
-// Continue the directional wave spectrum by one short-wave octave (lambda ≈ 0.24 m, i = WAVE_COUNT)
-// for High caustics. It adds fold sparkle beyond the visible normal spectrum while staying coherent
-// at CAUSTIC_EPS_HIGH.
-float2 waterCausticExtraGrad(float2 p, float t) {
-    const float lambda = 0.24278; // 14.0 / 1.5^10
-    const int i = WAVE_COUNT;
-    float k = 2.0 * PI / lambda;
-    float w = sqrt(WAVE_G * k);
-    float spread = (0.15 + 0.11 * float(i)) * sin(float(i) * 2.4 + 1.3);
-    float cs = cos(spread), sn = sin(spread);
-    float2 d = float2(WAVE_WIND.x * cs - WAVE_WIND.y * sn, WAVE_WIND.x * sn + WAVE_WIND.y * cs);
-    float ph = k * dot(d, p) - w * (t * WAVE_SPEED) + 1.7 * float(i) * float(i);
-    float S = 1.2 + 0.12 * float(i);
-    float sinPh = sin(ph);
-    float cosPh = cos(ph);
-    float e = exp(S * (sinPh - 1.0));
-    float amplitude = (0.030 / k) * S;
-    return amplitude * cosPh * e * (k * d) * WATER_WAVE_STRENGTH;
-}
-
-float2 waterCausticGradPush(float2 p, float t, int quality,
-                            uint worldFlags, uint64_t ambientEffectsAddr) {
-    float2 grad = waterWaveGradPush(p, t, 0.0, worldFlags, ambientEffectsAddr);
-    if (quality >= 2) {
-        grad += waterCausticExtraGrad(p, t);
+// Single-pass directional wave spectrum gradient and symmetric 2x2 Hessian (Hxx, Hxz, Hzz) with
+// footprint-based wave LOD so underwater caustics evaluate the exact Jacobian in one spectrum walk.
+void waterCausticGradHessianPush(float2 p, float t, float footprint, int quality,
+                                 uint worldFlags, uint64_t ambientEffectsAddr,
+                                 out float2 grad, out float3 hess) {
+    float wt = t * WAVE_SPEED;
+    grad = float2(0.0, 0.0);
+    hess = float3(0.0, 0.0, 0.0);
+    float lambda = 14.0;
+    [loop]
+    for (int i = 0; i < WAVE_COUNT; i++) {
+        float lodWeight = waterWaveLodWeight(lambda, footprint);
+        if (lodWeight <= 0.0) break;
+        float fi = float(i);
+        float qSteepness = 0.028 + 0.038 * exp(-0.095 * (fi - 5.4) * (fi - 5.4));
+        float k = 2.0 * PI / lambda;
+        float w = sqrt(WAVE_G * k);
+        float spread = (0.15 + 0.11 * fi) * sin(fi * 2.4 + 1.3);
+        float cs = cos(spread), sn = sin(spread);
+        float2 d = float2(WAVE_WIND.x * cs - WAVE_WIND.y * sn, WAVE_WIND.x * sn + WAVE_WIND.y * cs);
+        float ph = k * dot(d, p) - w * wt + 1.7 * fi * fi;
+        float2 dph = k * d;
+        float3 ddph = float3(0.0, 0.0, 0.0);
+        if (i < 4) {
+            float2 pd = float2(-d.y, d.x);
+            float mk = 0.4 * k;
+            float wph = mk * dot(pd, p) + 0.5 * w * wt;
+            float sinW = sin(wph);
+            float cosW = cos(wph);
+            ph += WAVE_MEANDER * sinW;
+            dph += (WAVE_MEANDER * cosW * mk) * pd;
+            float m2 = -WAVE_MEANDER * sinW * mk * mk;
+            ddph = m2 * float3(pd.x * pd.x, pd.x * pd.y, pd.y * pd.y);
+        }
+        float S = 1.2 + 0.12 * fi;
+        float sinPh = sin(ph);
+        float cosPh = cos(ph);
+        float e = exp(S * (sinPh - 1.0));
+        float amplitude = lodWeight * (qSteepness / k) * S;
+        grad += amplitude * cosPh * e * dph;
+        float c2 = -sinPh + S * cosPh * cosPh;
+        hess += amplitude * e
+                * (c2 * float3(dph.x * dph.x, dph.x * dph.y, dph.y * dph.y) + cosPh * ddph);
+        lambda /= 1.5;
     }
-    return grad;
+    if (quality >= 2) {
+        const float extraLambda = 0.24278; // 14.0 / 1.5^10
+        float extraLod = waterWaveLodWeight(extraLambda, footprint);
+        if (extraLod > 0.0) {
+            const float fi = float(WAVE_COUNT);
+            float k = 2.0 * PI / extraLambda;
+            float w = sqrt(WAVE_G * k);
+            float spread = (0.15 + 0.11 * fi) * sin(fi * 2.4 + 1.3);
+            float cs = cos(spread), sn = sin(spread);
+            float2 d = float2(WAVE_WIND.x * cs - WAVE_WIND.y * sn,
+                    WAVE_WIND.x * sn + WAVE_WIND.y * cs);
+            float ph = k * dot(d, p) - w * wt + 1.7 * fi * fi;
+            float2 dph = k * d;
+            float S = 1.2 + 0.12 * fi;
+            float sinPh = sin(ph);
+            float cosPh = cos(ph);
+            float e = exp(S * (sinPh - 1.0));
+            float amplitude = extraLod * (0.030 / k) * S;
+            grad += amplitude * cosPh * e * dph;
+            float c2 = -sinPh + S * cosPh * cosPh;
+            hess += amplitude * e * c2 * float3(dph.x * dph.x, dph.x * dph.y, dph.y * dph.y);
+        }
+    }
+    grad *= WATER_WAVE_STRENGTH;
+    hess *= WATER_WAVE_STRENGTH;
+    float2 rippleGrad;
+    float3 rippleHess;
+    ambientRippleGradHessianAtPush(p, t, footprint, worldFlags, ambientEffectsAddr,
+            rippleGrad, rippleHess);
+    grad += rippleGrad;
+    hess += rippleHess;
 }
 
-float causticFocus(float2 base, float3 inc, float h, float ior, float eps,
-                   float2 g0, float2 gx, float2 gz) {
-    float2 p0 = causticLandingFromGrad(base, inc, h, ior, g0);
-    float2 px = causticLandingFromGrad(base + float2(eps, 0.0), inc, h, ior, gx);
-    float2 pz = causticLandingFromGrad(base + float2(0.0, eps), inc, h, ior, gz);
-    float det = abs((px.x - p0.x) * (pz.y - p0.y) - (px.y - p0.y) * (pz.x - p0.x));
-    // Flat water ⇒ all landings displace identically ⇒ det = eps² ⇒ focus = 1 (energy-neutral); the
-    // clamp bounds the fold-line spikes whose energy the surrounding darkening already paid for.
-    float focus = (eps * eps) / max(det, 1.0e-5);
-    return min(focus, CAUSTIC_MAX);
+float causticFocusHessian(float3 inc, float h, float ior, float2 g0, float3 hess) {
+    const float dg = 1.0e-3;
+    float2 l0 = causticOffsetFromGrad(inc, h, ior, g0);
+    float2 dLdgx = (causticOffsetFromGrad(inc, h, ior, g0 + float2(dg, 0.0)) - l0) * (1.0 / dg);
+    float2 dLdgz = (causticOffsetFromGrad(inc, h, ior, g0 + float2(0.0, dg)) - l0) * (1.0 / dg);
+    // J = I + (dL/dg) * H, where H = [[hess.x, hess.y], [hess.y, hess.z]].
+    float j00 = 1.0 + dLdgx.x * hess.x + dLdgz.x * hess.y;
+    float j01 = dLdgx.x * hess.y + dLdgz.x * hess.z;
+    float j10 = dLdgx.y * hess.x + dLdgz.y * hess.y;
+    float j11 = 1.0 + dLdgx.y * hess.y + dLdgz.y * hess.z;
+    float det = abs(j00 * j11 - j01 * j10);
+    return min(1.0 / max(det, 1.0e-4), CAUSTIC_MAX);
 }
 
 [noinline]
@@ -259,24 +313,14 @@ public float3 waterCausticEval(float3 exitPos, float3 lightDir, float waterDist,
     float2 base = exitPos.xz + waterAnchor;  // world-stable wave domain (same as applyWaterWaves)
     float eps = quality == 0 ? CAUSTIC_EPS_LOW
             : (quality == 1 ? CAUSTIC_EPS : CAUSTIC_EPS_HIGH);
-    // The wave slope field does not depend on the spectral IOR, so sample it once per finite-difference
-    // corner and reuse the gradients across every spectral channel without an indexed local array.
-    float2 g0 = float2(0.0);
-    float2 gx = float2(0.0);
-    float2 gz = float2(0.0);
-    [loop]
-    for (int k = 0; k < 3; ++k) {
-        float2 offset = k == 1 ? float2(eps, 0.0) : (k == 2 ? float2(0.0, eps) : float2(0.0, 0.0));
-        float2 g = waterCausticGradPush(base + offset, t, quality, worldFlags, ambientEffectsAddr);
-        if (k == 0) {
-            g0 = g;
-        } else if (k == 1) {
-            gx = g;
-        } else {
-            gz = g;
-        }
-    }
-    float neutral = causticFocus(base, inc, h, WATER_IOR, eps, g0, gx, gz);
+    // Physical solar-disc blur footprint grows with water depth while keeping tier-scaled detail
+    // at shallow depths without finite-difference aliasing.
+    float footprint = max(0.5 * eps, 2.0 * h * 0.026);
+    float2 g0;
+    float3 hess;
+    waterCausticGradHessianPush(base, t, footprint, quality, worldFlags, ambientEffectsAddr,
+            g0, hess);
+    float neutral = causticFocusHessian(inc, h, WATER_IOR, g0, hess);
     if (quality == 0) {
         return float3(lerp(1.0, neutral, fade));
     }
@@ -285,15 +329,15 @@ public float3 waterCausticEval(float3 exitPos, float3 lightDir, float waterDist,
     float3 neutralFocus;
     if (quality == 1) {
         focus = float3(
-                causticFocus(base, inc, h, CAUSTIC_IOR_RED, eps, g0, gx, gz),
+                causticFocusHessian(inc, h, CAUSTIC_IOR_RED, g0, hess),
                 neutral,
-                causticFocus(base, inc, h, CAUSTIC_IOR_BLUE, eps, g0, gx, gz));
+                causticFocusHessian(inc, h, CAUSTIC_IOR_BLUE, g0, hess));
         neutralFocus = float3(neutral);
     } else {
-        float fR = causticFocus(base, inc, h, CAUSTIC_HIGH_IOR_R, eps, g0, gx, gz);
-        float fG1 = causticFocus(base, inc, h, CAUSTIC_HIGH_IOR_G1, eps, g0, gx, gz);
-        float fG2 = causticFocus(base, inc, h, CAUSTIC_HIGH_IOR_G2, eps, g0, gx, gz);
-        float fB = causticFocus(base, inc, h, CAUSTIC_HIGH_IOR_B, eps, g0, gx, gz);
+        float fR = causticFocusHessian(inc, h, CAUSTIC_HIGH_IOR_R, g0, hess);
+        float fG1 = causticFocusHessian(inc, h, CAUSTIC_HIGH_IOR_G1, g0, hess);
+        float fG2 = causticFocusHessian(inc, h, CAUSTIC_HIGH_IOR_G2, g0, hess);
+        float fB = causticFocusHessian(inc, h, CAUSTIC_HIGH_IOR_B, g0, hess);
         focus = float3(fR, 0.5 * (fG1 + fG2), fB);
         neutralFocus = float3(0.5 * (fG1 + fG2));
     }

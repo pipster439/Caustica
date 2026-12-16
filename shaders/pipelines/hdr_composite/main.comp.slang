@@ -51,10 +51,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 worldPq = outputImage[pix].rgb;
     if (alpha > 0.0) {
         float3 worldNits2020 = float3(pqDecode(worldPq.x), pqDecode(worldPq.y), pqDecode(worldPq.z));
-        float3 straight = clamp(ui.rgb / alpha, 0.0, 1.0);
-        float3 uiNits709 = srgbToLinear(straight) * pc.uiNits;
+        // Decode premultiplied sRGB UI directly so translucent nameplates and outlines match the
+        // SDR code-space premultiplied composite instead of brightening by 1/alpha^(gamma-1).
+        float3 uiNits709 = srgbToLinear(clamp(ui.rgb, 0.0, 1.0)) * pc.uiNits;
         float3 uiNits2020 = mul(BT709_TO_BT2020, uiNits709);
-        float3 blended = worldNits2020 * (1.0 - alpha) + uiNits2020 * alpha;
+        float aw = 1.0 - pow(saturate(1.0 - alpha), 2.4);
+        float3 blended = worldNits2020 * (1.0 - aw) + uiNits2020;
         worldPq = float3(pqEncode(blended.x), pqEncode(blended.y), pqEncode(blended.z));
     }
     outputImage[pix] = float4(worldPq, 1.0);

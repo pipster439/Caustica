@@ -400,8 +400,11 @@ public float3 evalSampleContrib(float3 sp, float3 lnrm, float3 le, float area, f
         ndl = abs(ndl);
     }
     float3 contrib = float3(0.0, 0.0, 0.0);
+    // Soften the area-light near-field geometry denominator symmetrically with dynamic-light
+    // source radii so receivers touching emissive block seams cannot blow up 1/dist^2.
+    float soft2 = 0.02 * area;
     if (ndl > 0.0) {
-        float G = ndl * cosL / dist2; // area-light geometry term (x area)
+        float G = ndl * cosL / max(dist2, soft2); // area-light geometry term (x area)
         float3 brdf = diffAlb * INV_PI;
         // twoSided callers are particle billboards, which pass rough=1/F0=0 and want diffuse-only
         // shading: fresnelSchlick still returns up to full white at grazing angles even with F0=0 (that
@@ -420,7 +423,7 @@ public float3 evalSampleContrib(float3 sp, float3 lnrm, float3 le, float area, f
         contrib = brdf * le * (G * area);
     } else if (sss > 0.0) {
         float backNdl = -ndl;
-        float G = backNdl * cosL / dist2;
+        float G = backNdl * cosL / max(dist2, soft2);
         float cosT = dot(wi, rd);
         contrib = diffAlb * sss * SSS_STRENGTH * hg(cosT, SSS_G) * le * (G * area);
     }

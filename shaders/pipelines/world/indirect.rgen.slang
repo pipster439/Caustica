@@ -309,7 +309,13 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
 
             bool miss = payload.hitT < 0.0;
             if (skipDirectLighting && miss && !medium.current.water) {
-                // ReSTIR GI already integrated bounce-1 sky and weather attenuation for this path.
+                // ReSTIR GI already integrated bounce-1 sky radiance attenuated by weather
+                // transmittance, but cloud and fog in-scatter along the miss ray is added here.
+                if (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush)) {
+                    WeatherMediaAces media = evaluateSecondaryMedia(ro, rd, 10000.0, rayConeSpread,
+                            pathSky, pathCelestialLight, pix);
+                    L += throughput * media.color;
+                }
                 break;
             }
             if (skipDirectLighting && !miss && bounce >= maxBounces) {
@@ -964,7 +970,7 @@ void main() {
         waterSkyRadiance += bt709ToAcesCg(
                 float3(pathSky.starLuminance * 0.25 + pathSky.airglowLuminance));
     } else {
-        float3 ambientUp = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), pathSky);
+        float3 ambientUp = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), pathSky, worldPush);
         if (pathSky.skyMode == SKY_MODE_END) {
             ambientUp += float3(END_STAR_LUMINANCE_CDM2 * 0.10);
         }

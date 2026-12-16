@@ -28,6 +28,15 @@ void main(uint3 tid : SV_DispatchThreadID) {
     bool isSun = body == SKY_VIEW_BODY_SUN;
     float3 worldLightDir = isSun ? sky.sunDir : sky.moonDir;
     float3 illuminance = float3(isSun ? sky.sunIlluminance : sky.moonIlluminance);
+    // Skip atmospheric integration for a celestial slice that contributes negligible radiance
+    // (sun deep below astronomical twilight, or moon below twilight / drowned out by full daylight).
+    bool skipSlice = isSun
+            ? (sky.sunIlluminance <= 0.0 || sky.sunDir.y < -0.35)
+            : (sky.moonIlluminance <= 0.0 || sky.moonDir.y < -0.20 || sky.sunDir.y > 0.10);
+    if (skipSlice) {
+        skyViewImage[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
     float angularRadius = isSun ? sky.sunAngularRadius : sky.moonAngularRadius;
 
     // Sampling applies the half-texel correction; the bake must invert exactly that, so it works in the
@@ -66,7 +75,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // limit the rows above the horizon converge to, making both sides meet at the same value.
     float horizonCos = horizonZenithCos(sky.viewerRadiusKm);
     float dip = acos(clamp(viewZenithCos, -1.0, 1.0)) - acos(clamp(horizonCos, -1.0, 1.0));
-    if (dip > 0.0 && sky.horizonSoften > 0.0) {
+    if (dip > 0.0 && dip < sky.horizonSoften) {
         float3 tangentDir;
         float3 tangentLight;
         skyViewLocalDirections(worldLightDir.y, horizonCos, lightViewCos, tangentDir, tangentLight);

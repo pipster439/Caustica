@@ -317,6 +317,24 @@ public float3 weatherStormTint(WorldPush push, float3 color) {
     return color * lerp(float3(1.0), overcast, storm * 0.55);
 }
 
+// Desaturate Rayleigh-blue clear sky toward a neutral cool-grey overcast dome during storms so the
+// sky dome, height fog, and cloud decks share one chromaticity.
+public float3 weatherStormSkyTint(float3 color, float storm) {
+    float y = dot(color, float3(0.2126, 0.7152, 0.0722));
+    return lerp(color, y * float3(0.92, 0.96, 1.02), saturate(storm) * 0.75);
+}
+
+// Azimuth-neutral sky direction perpendicular to the active celestial body (sun by day, moon by
+// night) so overcast sky, fog, and cloud ambient drop solar and lunar Mie aureoles consistently.
+public float3 weatherOvercastDirection(float3 dir, float3 sunDir, float3 moonDir) {
+    float3 refDir = sunDir.y > 0.0 ? sunDir : moonDir;
+    float2 horiz = float2(-refDir.z, refDir.x);
+    float hLen = length(horiz);
+    float2 perpHoriz = hLen > 1.0e-4 ? (horiz / hLen) : float2(1.0, 0.0);
+    float dirHoriz = sqrt(max(1.0 - dir.y * dir.y, 0.0));
+    return float3(perpHoriz.x * dirHoriz, dir.y, perpHoriz.y * dirHoriz);
+}
+
 // Lightning flash helpers. The flash intensity and horizontal strike azimuth are computed
 // deterministically on the CPU from world time and thunder so all stages (clouds, fog, sky, terrain
 // NEE, water, and rain particles) observe the same transient flash in the same frame.

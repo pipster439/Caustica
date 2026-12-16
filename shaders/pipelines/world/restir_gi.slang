@@ -202,7 +202,7 @@ public bool restirGiPrimaryMatches(RestirGiReservoir rec, uint frameTag, float3 
 }
 
 float restirGiCloudDeckTransmittancePush(float3 ro, float3 rd, float tMax, bool high,
-                                         WorldPush push) {
+                                         float lightDirY, WorldPush push) {
     bool enabled = high ? weatherHighCloudsEnabled(push) : weatherLowCloudsEnabled(push);
     if (!enabled) {
         return 1.0;
@@ -233,12 +233,15 @@ float restirGiCloudDeckTransmittancePush(float3 ro, float3 rd, float tMax, bool 
     if (!(t1 > t0)) {
         return 1.0;
     }
-    if (weatherCloudMapActive(push)) {
+    if (weatherCloudMapActive(push) && lightDirY > 1.0e-3) {
         float3 mid = ro + rd * ((t0 + t1) * 0.5);
         bool valid = false;
         float3 mapT = weatherCloudMapSampleRefPoint(cloudTransmittanceMap, mid, push, valid);
         if (valid) {
-            return saturate(high ? mapT.g : mapT.r);
+            float rawMapT = saturate(high ? mapT.g : mapT.r);
+            float pathFrac = clamp((t1 - t0) * abs(rd.y) / max(thickness, 1.0), 0.0, 1.0);
+            float exponent = clamp(lightDirY * pathFrac / max(abs(rd.y), 0.08), 0.0, 6.0);
+            return saturate(pow(max(rawMapT, 1.0e-4), exponent));
         }
     }
     return weatherBroadCloudTransmittance(push);
@@ -267,6 +270,7 @@ float3 restirGiWeatherTransmittancePush(float3 primaryHit, float3 secondaryPos, 
     float dist = sqrt(dist2);
     float3 rd = delta / dist;
     float tMax = sky ? 10000.0 : dist;
+    SkyState state = skyState(push);
     float transmittance = 1.0;
     if (weatherAnyFogEnabled(push)) {
         float fogLimit = max(push.weatherFog.w, 0.0);
@@ -275,7 +279,7 @@ float3 restirGiWeatherTransmittancePush(float3 primaryHit, float3 secondaryPos, 
             float baseY = weatherFogBaseY(push);
             float densityBase = max(push.weatherFog.x, 0.0);
             float falloff = max(push.weatherFog.z, 0.0);
-            float densityScale = weatherFogTimeScale(push, skyState(push));
+            float densityScale = weatherFogTimeScale(push, state);
             float3 mid = primaryHit + rd * (end * 0.5);
             float surfaceSigma;
             float caveSigma;
@@ -296,8 +300,12 @@ float3 restirGiWeatherTransmittancePush(float3 primaryHit, float3 secondaryPos, 
         }
     }
     if (weatherCloudsEnabled(push)) {
-        transmittance *= restirGiCloudDeckTransmittancePush(primaryHit, rd, tMax, false, push);
-        transmittance *= restirGiCloudDeckTransmittancePush(primaryHit, rd, tMax, true, push);
+        float lightDirY = state.sunDir.y > -0.02
+                ? max(state.sunDir.y, 0.0) : max(state.moonDir.y, 0.0);
+        transmittance *= restirGiCloudDeckTransmittancePush(primaryHit, rd, tMax, false,
+                lightDirY, push);
+        transmittance *= restirGiCloudDeckTransmittancePush(primaryHit, rd, tMax, true,
+                lightDirY, push);
     }
     return float3(saturate(transmittance));
 }
@@ -314,6 +322,14 @@ public float3 restirGiSegmentRadiancePush(float3 rawRadiance, bool sky, float3 p
     }
     if (!medium.water) {
         result *= restirGiWeatherTransmittancePush(primaryHit, secondaryPos, sky, push);
+    }
+    // Exposure-relative C1 soft knee on GI secondary radiance compresses extreme glossy NEE spikes
+    // before temporal/spatial reservoir reuse spreads them as fireflies (asymptote 16x white).
+    float lum = luminance(result);
+    float knee = 8.0 / max(push.preExposure, 1.0e-6);
+    if (lum > knee) {
+        float excess = lum / knee - 1.0;
+        result *= (knee * (1.0 + excess / (1.0 + excess))) / lum;
     }
     return result;
 }
