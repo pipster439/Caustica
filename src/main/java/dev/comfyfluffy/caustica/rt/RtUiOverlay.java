@@ -56,6 +56,7 @@ public final class RtUiOverlay {
 
     private static TextureTarget overlay;
     private static TextureTarget handTarget;
+    private static boolean handRedirectActive;
     private static boolean usedThisFrame;
     private static boolean compositeFailed;
     // The overlay is cleared once per frame, before the first thing that renders into it (RT world overlays,
@@ -194,12 +195,19 @@ public final class RtUiOverlay {
         }
         RenderSystem.outputColorTextureOverride = target.getColorTextureView();
         RenderSystem.outputDepthTextureOverride = target.getDepthTextureView();
+        handRedirectActive = true;
         return target;
     }
 
     public static void endHandRedirect() {
+        handRedirectActive = false;
         RenderSystem.outputColorTextureOverride = null;
         RenderSystem.outputDepthTextureOverride = null;
+    }
+
+    /** Whether first-person hand rendering is currently redirected into the dedicated hand target. */
+    public static boolean isHandRedirectActive() {
+        return handRedirectActive;
     }
 
     /** Composites a premultiplied transparent target (such as the FG hand target) over {@code main}. */
@@ -277,6 +285,7 @@ public final class RtUiOverlay {
     public static void destroy() {
         RenderSystem.outputColorTextureOverride = null;
         RenderSystem.outputDepthTextureOverride = null;
+        handRedirectActive = false;
         usedThisFrame = false;
         overlayClearedThisFrame = false;
         if (overlay != null) {

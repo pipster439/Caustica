@@ -152,15 +152,17 @@ public final class RtBarriers {
                         | KHRSynchronization2.VK_ACCESS_2_TRANSFER_READ_BIT_KHR);
     }
 
-    /** Rasterized hand attachments + prior RT/compute guide writes -> FG hand guide and HDR hand composite compute. */
+    /** Rasterized hand attachments + prior RT/compute/transfer writes -> HDR hand composite and FG guide compute. */
     public static void handRasterAndGuidesToCompute(VkCommandBuffer cmd, MemoryStack stack) {
         memory(cmd, stack,
                 KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
                         | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR
                         | KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
                         | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR
-                        | KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+                        | KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
                 KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR
                         | KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR);

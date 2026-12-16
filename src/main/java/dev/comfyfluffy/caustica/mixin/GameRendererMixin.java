@@ -69,6 +69,7 @@ public abstract class GameRendererMixin {
 
 	@Inject(method = "render(Lnet/minecraft/client/DeltaTracker;Z)V", at = @At("TAIL"))
 	private void caustica$endRtFrameStats(DeltaTracker deltaTracker, boolean advanceGameTime, CallbackInfo ci) {
+		RtComposite.INSTANCE.finalizeDisplayIfPending(this.mainRenderTarget);
 		RtComposite.INSTANCE.endFrame();
 	}
 
@@ -79,13 +80,16 @@ public abstract class GameRendererMixin {
 		WorldRenderScaler.INSTANCE.begin(this.mainRenderTarget);
 	}
 
-	// The held item is rasterized into the UI overlay rather than traced, so its vanilla lightmap
-	// only knows static block/sky light. Drive it from the same held-item emission and dynamic point
-	// lights that light the RT world so a glowing held item does not render black in a dark room.
+	// When the first-person hand renders into the dedicated HDR hand target, force neutral full
+	// lightmap coordinates so the HDR hand composite shader receives clean texture albedo instead
+	// of Minecraft's quantized 0-15 lightmap. Fallback frames keep held/dynamic lightmap boosting.
 	@ModifyExpressionValue(method = "renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V",
 			at = @At(value = "INVOKE",
 					target = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;getPackedLightCoords(Lnet/minecraft/world/entity/Entity;F)I"))
 	private int caustica$rtHandLight(int original) {
+		if (RtUiOverlay.isHandRedirectActive()) {
+			return LightCoordsUtil.FULL_BRIGHT;
+		}
 		if (!dev.comfyfluffy.caustica.CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.value()) {
 			return original;
 		}
@@ -103,24 +107,24 @@ public abstract class GameRendererMixin {
 		return boosted == block ? original : LightCoordsUtil.pack(boosted, sky);
 	}
 
-	// When DLSS-FG is active on an RT frame, render the first-person hand into its own transparent
-	// target, composite it into the world target before hudless capture, and patch gDepth/gMotion so
-	// DLSS-FG interpolates the hand smoothly without treating it as a static 2D HUD overlay.
-	// Otherwise redirect into RtUiOverlay so SDR and HDR share one overlay blend.
+	// On RT frames, render the first-person hand into its own transparent RGBA8+D32 target so
+	// RtComposite lights and composites it into the scene-linear HDR buffer before Bloom and ACES
+	// display mapping, and patches gDepth/gMotion for DLSS-FG interpolation while keeping 2D HUD
+	// crisp in RtUiOverlay.
 	@WrapOperation(method = "renderLevel(Lnet/minecraft/client/DeltaTracker;)V",
 			at = @At(value = "INVOKE",
 					target = "Lnet/minecraft/client/renderer/GameRenderer;renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V"))
 	private void caustica$redirectHandToOverlay(GameRenderer self, CameraRenderState cameraState, float deltaPartialTick,
 			Matrix4fc modelViewMatrix, Operation<Void> original) {
 		boolean redirect = RtUiOverlay.enabled();
-		boolean fgHandInWorld = redirect && RtDlssFg.enabled() && RtComposite.INSTANCE.isRtRenderedThisFrame();
+		boolean hdrHandInWorld = redirect && RtComposite.INSTANCE.isPendingDisplayFinalize();
 		// The RT world cancels LevelRenderer.render(), which normally installs the level's cardinal
 		// lighting UBO before the hand renders. Restore it so the vanilla item shader uses world
 		// lighting instead of the previous frame's GUI lighting.
 		self.lighting().setupFor(com.mojang.blaze3d.platform.Lighting.Entry.LEVEL);
-		TextureTarget fgHandTarget = null;
-		if (fgHandInWorld) {
-			fgHandTarget = RtUiOverlay.beginHandRedirect(this.mainRenderTarget);
+		TextureTarget handTarget = null;
+		if (hdrHandInWorld) {
+			handTarget = RtUiOverlay.beginHandRedirect(this.mainRenderTarget);
 		} else if (redirect) {
 			RtUiOverlay.beginOutputRedirect(this.mainRenderTarget);
 		}
@@ -129,27 +133,24 @@ public abstract class GameRendererMixin {
 			original.call(self, cameraState, deltaPartialTick, modelViewMatrix);
 			rendered = true;
 		} finally {
-			if (fgHandTarget != null) {
+			if (handTarget != null) {
 				RtUiOverlay.endHandRedirect();
+				RtComposite.INSTANCE.finalizeDisplay(this.mainRenderTarget, rendered ? handTarget : null);
 			} else if (redirect) {
 				RtUiOverlay.endOutputRedirect();
 			}
 		}
-		if (rendered && fgHandTarget != null) {
-			RtComposite.INSTANCE.compositeHandForFg(this.mainRenderTarget, fgHandTarget);
-		}
 	}
 
 	// Redirect the screen-effect flush (fire, underwater, view-blocking-block overlays submitted by
-	// ScreenEffectRenderer.submit) into the same combined UI overlay as the hand. This is the renderAllFeatures
-	// call in the "screenEffects" section of renderLevel — distinct from the one inside renderItemInHand.
-	// The spyglass scope and worn-pumpkin blur are drawn by the GUI/HUD instead, so they already reach the
-	// overlay via the GuiRenderer redirect.
+	// ScreenEffectRenderer.submit) into the same combined UI overlay as the GUI. Finalizes pending
+	// RT display output first in case renderItemInHand was skipped (third person, spectator, F1).
 	@WrapOperation(method = "renderLevel(Lnet/minecraft/client/DeltaTracker;)V",
 			at = @At(value = "INVOKE",
 					target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;renderAllFeatures(Lnet/minecraft/client/renderer/SubmitNodeStorage;)V"))
 	private void caustica$redirectScreenEffectsToOverlay(FeatureRenderDispatcher self, SubmitNodeStorage storage,
 			Operation<Void> original) {
+		RtComposite.INSTANCE.finalizeDisplayIfPending(this.mainRenderTarget);
 		boolean redirect = RtUiOverlay.enabled();
 		if (redirect) {
 			RtUiOverlay.beginOutputRedirect(this.mainRenderTarget);
@@ -220,9 +221,11 @@ public abstract class GameRendererMixin {
 			RtWorldOverlay.INSTANCE.compositeIntoUiOverlay(
 					this.mainRenderTarget, RtComposite.INSTANCE.currentGraphicsUse());
 		} finally {
-			// The block-outline ray query consumes this frame's TLAS. Signal the shared RT frame token only
-			// after its transient command buffer has been placed later in the same graphics submission.
-			RtComposite.INSTANCE.finishGraphicsUse();
+			// When HDR hand compositing defers bloom/display/copy past renderItemInHand, finishGraphicsUse
+			// runs at the end of finalizeDisplay so the frame token covers both command buffers.
+			if (!RtComposite.INSTANCE.isPendingDisplayFinalize()) {
+				RtComposite.INSTANCE.finishGraphicsUse();
+			}
 		}
 	}
 
@@ -234,8 +237,9 @@ public abstract class GameRendererMixin {
 					target = "Lnet/minecraft/client/gui/render/GuiRenderer;render()V",
 					shift = At.Shift.AFTER))
 	private void caustica$compositeUiOverlay(DeltaTracker deltaTracker, boolean advanceGameTime, CallbackInfo ci) {
+		RtComposite.INSTANCE.finalizeDisplayIfPending(this.mainRenderTarget);
 		// DLSS-FG quality: snapshot the main target before the combined UI overlay composites back below.
-		// Hand/screen effects, world overlays and GUI are carried by the optional DLSSG UI resource.
+		// World overlays, screen effects, and 2D GUI are carried by the optional DLSSG UI resource.
 		RtComposite.INSTANCE.captureFgHudless(this.mainRenderTarget);
 		dev.comfyfluffy.caustica.rt.RtUiOverlay.compositeIfUsed();
 	}

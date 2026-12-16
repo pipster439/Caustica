@@ -20,7 +20,7 @@ final class RtGpuProfiler {
 
     static final String[] PASS_NAMES = {
             "tlas", "skyLut", "cloudMap", "primary", "fogHalf", "risPool",
-            "restirGi", "camMedia", "indirect", "dlssRr", "rain", "exposure", "bloom", "display", "copy"
+            "restirGi", "camMedia", "indirect", "dlssRr", "rain", "exposure", "hand", "bloom", "display", "copy"
     };
 
     private static final int QUERY_COUNT = PASS_NAMES.length + 1;

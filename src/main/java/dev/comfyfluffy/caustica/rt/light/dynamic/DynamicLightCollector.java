@@ -213,6 +213,27 @@ public final class DynamicLightCollector {
         return level;
     }
 
+    /**
+     * Resolve the dynamic-light emission profile for a held item stack, or {@code null} when the
+     * item does not emit light. Used by the HDR first-person hand composite to drive item emission.
+     */
+    public static DynamicLightProfile heldItemLightProfile(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        Item item = stack.getItem();
+        String itemId = String.valueOf(BuiltInRegistries.ITEM.getKey(item));
+        String blockId = itemId;
+        int lightEmission = 0;
+        boolean blockItem = item instanceof BlockItem;
+        if (blockItem) {
+            Block block = ((BlockItem) item).getBlock();
+            blockId = String.valueOf(BuiltInRegistries.BLOCK.getKey(block));
+            lightEmission = block.defaultBlockState().getLightEmission();
+        }
+        return DynamicLightRules.itemProfile(itemId, blockId, lightEmission, blockItem);
+    }
+
     private void offerItem(ClientLevel level, ItemStack stack, long sourceId,
                            double x, double y, double z,
                            float exclusionRadius, int sourceFlags,

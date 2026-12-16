@@ -20,6 +20,8 @@ import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float2;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float3;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Float4;
 import dev.comfyfluffy.caustica.rt.gen.WorldPushData.Int4;
+import dev.comfyfluffy.caustica.rt.light.dynamic.DynamicLightCollector;
+import dev.comfyfluffy.caustica.rt.light.dynamic.DynamicLightProfile;
 import dev.comfyfluffy.caustica.rt.light.dynamic.RtDynamicLightBuffer;
 import dev.comfyfluffy.caustica.rt.ambient.AmbientParticleSystem;
 import dev.comfyfluffy.caustica.rt.ambient.RtAmbientEffectsBuffer;
@@ -31,11 +33,15 @@ import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.resources.model.ModelBakery;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.data.AtlasIds;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.material.FluidState;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -73,6 +79,7 @@ import dev.comfyfluffy.caustica.rt.pipeline.RtDisplayPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDlssRr;
 import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
+import dev.comfyfluffy.caustica.rt.pipeline.RtHandCompositePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtHandFgGuidePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtHdrCompositePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRainPipeline;
@@ -87,6 +94,7 @@ import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtToneLut;
 import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
 import dev.comfyfluffy.caustica.rt.weather.RtRainHeightmap;
+import dev.comfyfluffy.caustica.rt.weather.VanillaRainFallback;
 import dev.comfyfluffy.caustica.rt.weather.WeatherState;
 import dev.comfyfluffy.caustica.rt.weather.WeatherSystem;
 
@@ -264,8 +272,23 @@ public final class RtComposite {
     private RtImage fgHdrHudlessImage;
     // Step C.2: composites the combined UI overlay over hdrDisplayImage at paper white, just before present.
     private RtHdrCompositePipeline hdrCompositePipeline;
+    private RtHandCompositePipeline handCompositePipeline;
     private RtHandFgGuidePipeline handFgGuidePipeline;
     private long hdrUiSampler;
+    private boolean pendingDisplayFinalize;
+    private RtImage pendingDisplayScene;
+    private long pendingDstImage;
+    private int pendingDisplayW;
+    private int pendingDisplayH;
+    private int pendingDebugView;
+    private long pendingPushBufAddress;
+    private long pendingLightBufAddress;
+    private long pendingLightGridCellAddress;
+    private long pendingLightGridSpanAddress;
+    private float smoothedHandSkyOpen = 1.0f;
+    private float smoothedHandBlockFloor = 0.0f;
+    private boolean handLightHistoryValid;
+    private long lastHandLightNanos;
 
     private static final class PushSlot {
         final RtBuffer buffer;
@@ -726,6 +749,9 @@ public final class RtComposite {
         hdrPresentSuppressedThisFrame = false;
         fgUiPopulatedThisFrame = false;
         rtRenderedThisFrame = false;
+        pendingDisplayFinalize = false;
+        pendingDisplayScene = null;
+        pendingDstImage = 0L;
         // Increments once per rendered backbuffer frame (including frames with FG off) so DLSSG's
         // BackbufferFrameID always advances by one between evaluated frame pairs.
         fgBackbufferFrameId++;
@@ -1421,6 +1447,9 @@ public final class RtComposite {
             // rrOutput/gDepth/gNormal are rain descriptor inputs. Their replacement can reuse the
             // old Vulkan handles, so invalidate explicitly instead of relying on handle equality.
             rainPipeline.invalidateImageBindings();
+        }
+        if (handCompositePipeline != null) {
+            handCompositePipeline.invalidateBindings();
         }
         if (handFgGuidePipeline != null) {
             handFgGuidePipeline.invalidateBindings();
@@ -2155,50 +2184,26 @@ public final class RtComposite {
                 exposure.record(ctx, cmd, stack, rrOutput, gDepth, gAlbedo);
                 exposure.recordStateReadback(cmd, stack);
             }
-            RtBarriers.computeAndTransferToCompute(cmd, stack);
             gpuProfiler.mark(cmd, 11);
-            displayPipeline.setImages(displayImage.view, displayScene.view, exposure.image().view,
-                    hdrDisplayImage.view, sdrToneLut.view(), sdrToneLut.sampler(), hdrToneLut.view(),
-                    hdrToneLut.sampler(), lookLut.view(), lookLut.sampler(), bloomLevels[0].view,
-                    bloomPipeline.sampler());
-            bloomPipeline.setImages(displayScene.view, exposure.image().view, bloomLevels);
 
-            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "bloom");
-                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.bloom")) {
-                RtLookPackage.Bloom bloom = LOOK.bloom();
-                bloomPipeline.dispatch(cmd, bloomLevels,
-                        bloom.thresholdSceneLinear(), bloom.softKneeFraction(), bloom.radius());
+            boolean deferDisplayForHand = RtUiOverlay.enabled() && debugView == 0;
+            if (deferDisplayForHand) {
+                pendingDisplayFinalize = true;
+                pendingDisplayScene = displayScene;
+                pendingDstImage = dstImage;
+                pendingDisplayW = displayW;
+                pendingDisplayH = displayH;
+                pendingDebugView = debugView;
+                pendingPushBufAddress = pushBuf.deviceAddress;
+                pendingLightBufAddress = terrain.lightBufferAddress();
+                pendingLightGridCellAddress = terrain.lightGridCellBufferAddress();
+                pendingLightGridSpanAddress = terrain.lightGridSpanBufferAddress();
+            } else {
+                RtBarriers.computeAndTransferToCompute(cmd, stack);
+                gpuProfiler.mark(cmd, 12);
+                recordDisplayBloomAndCopy(ctx, cmd, stack, displayScene, dstImage,
+                        displayW, displayH, debugView);
             }
-            gpuProfiler.mark(cmd, 12);
-
-            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "map RT to display");
-                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.displayMap")) {
-                displayPipeline.dispatch(cmd, displayW, displayH, CausticaConfig.Rt.Hdr.enabled(),
-                        sdrToneLut.size, CausticaConfig.Rt.Tonemap.GAMMA.value(), loadedHdrLutNits,
-                        true, lookLut.size, LOOK.bloom().strength() / bloomLevels.length);
-            }
-            hdrWrittenThisFrame = CausticaConfig.Rt.Hdr.enabled();
-            gpuProfiler.mark(cmd, 13);
-
-            if (debugView != 0) {
-                RtBarriers.computeToCompute(cmd, stack);
-                try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "debug present");
-                     RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.debugPresent")) {
-                    debugPresentPipeline.dispatch(cmd, displayW, displayH, debugView,
-                            CausticaConfig.Rt.Exposure.CENTER_WEIGHT_SIGMA.value(),
-                            CausticaConfig.Rt.Exposure.CENTER_WEIGHT_FLOOR.value());
-                }
-                hdrWrittenThisFrame = false;
-            }
-            RtBarriers.computeToTransferRead(cmd, stack);
-
-            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "copy composite to main target");
-                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.copyOutput")) {
-                VK10.vkCmdCopyImage(cmd, displayImage.image, VK10.VK_IMAGE_LAYOUT_GENERAL,
-                        dstImage, VK10.VK_IMAGE_LAYOUT_GENERAL, copyRegion(stack, displayW, displayH));
-            }
-            RtBarriers.transferToAllDownstream(cmd, stack);
-            gpuProfiler.endFrame(cmd);
         }
         if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
             throw new IllegalStateException("vkEndCommandBuffer(rt composite) failed");
@@ -2209,6 +2214,53 @@ public final class RtComposite {
         RtEntities.INSTANCE.markGraphicsUse(frameEntities, graphicsUse);
         exposure.markStateReadbackUse(graphicsUse);
         rtRenderedThisFrame = true;
+    }
+
+    private void recordDisplayBloomAndCopy(RtContext ctx, VkCommandBuffer cmd, MemoryStack stack,
+                                           RtImage displayScene, long dstImage,
+                                           int displayW, int displayH, int debugView) {
+        displayPipeline.setImages(displayImage.view, displayScene.view, exposure.image().view,
+                hdrDisplayImage.view, sdrToneLut.view(), sdrToneLut.sampler(), hdrToneLut.view(),
+                hdrToneLut.sampler(), lookLut.view(), lookLut.sampler(), bloomLevels[0].view,
+                bloomPipeline.sampler());
+        bloomPipeline.setImages(displayScene.view, exposure.image().view, bloomLevels);
+
+        try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "bloom");
+             RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.bloom")) {
+            RtLookPackage.Bloom bloom = LOOK.bloom();
+            bloomPipeline.dispatch(cmd, bloomLevels,
+                    bloom.thresholdSceneLinear(), bloom.softKneeFraction(), bloom.radius());
+        }
+        gpuProfiler.mark(cmd, 13);
+
+        try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "map RT to display");
+             RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.displayMap")) {
+            displayPipeline.dispatch(cmd, displayW, displayH, CausticaConfig.Rt.Hdr.enabled(),
+                    sdrToneLut.size, CausticaConfig.Rt.Tonemap.GAMMA.value(), loadedHdrLutNits,
+                    true, lookLut.size, LOOK.bloom().strength() / bloomLevels.length);
+        }
+        hdrWrittenThisFrame = CausticaConfig.Rt.Hdr.enabled();
+        gpuProfiler.mark(cmd, 14);
+
+        if (debugView != 0) {
+            RtBarriers.computeToCompute(cmd, stack);
+            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "debug present");
+                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.debugPresent")) {
+                debugPresentPipeline.dispatch(cmd, displayW, displayH, debugView,
+                        CausticaConfig.Rt.Exposure.CENTER_WEIGHT_SIGMA.value(),
+                        CausticaConfig.Rt.Exposure.CENTER_WEIGHT_FLOOR.value());
+            }
+            hdrWrittenThisFrame = false;
+        }
+        RtBarriers.computeToTransferRead(cmd, stack);
+
+        try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "copy composite to main target");
+             RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.copyOutput")) {
+            VK10.vkCmdCopyImage(cmd, displayImage.image, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    dstImage, VK10.VK_IMAGE_LAYOUT_GENERAL, copyRegion(stack, displayW, displayH));
+        }
+        RtBarriers.transferToAllDownstream(cmd, stack);
+        gpuProfiler.endFrame(cmd);
     }
 
     /**
@@ -2560,10 +2612,18 @@ public final class RtComposite {
             hdrCompositePipeline.destroy();
             hdrCompositePipeline = null;
         }
+        if (handCompositePipeline != null) {
+            handCompositePipeline.destroy();
+            handCompositePipeline = null;
+        }
         if (handFgGuidePipeline != null) {
             handFgGuidePipeline.destroy();
             handFgGuidePipeline = null;
         }
+        pendingDisplayFinalize = false;
+        pendingDisplayScene = null;
+        pendingDstImage = 0L;
+        handLightHistoryValid = false;
         if (hdrUiSampler != 0L) {
             RtContext hdrCtx = RtContext.currentOrNull();
             if (hdrCtx != null) {
@@ -2693,60 +2753,183 @@ public final class RtComposite {
         return rtRenderedThisFrame && !failed;
     }
 
+    /** Whether bloom, display mapping, and copy-to-main are deferred pending first-person hand rendering. */
+    public boolean isPendingDisplayFinalize() {
+        return pendingDisplayFinalize && !failed;
+    }
+
+    /** Completes deferred display mapping without a hand layer (e.g. third-person, spectator, F1). */
+    public void finalizeDisplayIfPending(RenderTarget main) {
+        if (pendingDisplayFinalize) {
+            finalizeDisplay(main, null);
+        }
+    }
+
+    private record HandEmissiveSpec(float intensityCd, float r, float g, float b, float threshold) {
+        static final HandEmissiveSpec NONE = new HandEmissiveSpec(0.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    private static HandEmissiveSpec heldEmissiveSpec(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return HandEmissiveSpec.NONE;
+        }
+        DynamicLightProfile profile = DynamicLightCollector.heldItemLightProfile(stack);
+        if (profile == null || profile.intensityCd() <= 0.0f) {
+            return HandEmissiveSpec.NONE;
+        }
+        String id = String.valueOf(BuiltInRegistries.ITEM.getKey(stack.getItem()));
+        boolean partialEmitter = profile.waterSensitive()
+                || id.contains("torch")
+                || (id.contains("lantern") && !id.contains("sea_lantern") && !id.contains("jack_o_lantern"))
+                || id.contains("candle")
+                || id.contains("campfire")
+                || id.contains("rod")
+                || id.contains("powder")
+                || id.contains("arrow")
+                || id.contains("rocket")
+                || id.contains("berries")
+                || id.contains("cluster")
+                || id.contains("eye")
+                || id.contains("charge");
+        float threshold = partialEmitter ? 0.34f : 0.14f;
+        return new HandEmissiveSpec(profile.intensityCd(), profile.r(), profile.g(), profile.b(), threshold);
+    }
+
+    private void updateSmoothedHandEnvironmentLight(Minecraft mc) {
+        float targetSky = 1.0f;
+        float targetBlock = 0.0f;
+        if (mc != null && mc.level != null && mc.player != null) {
+            BlockPos eyePos = BlockPos.containing(mc.player.getEyePosition());
+            int sky = mc.level.getBrightness(LightLayer.SKY, eyePos);
+            int block = mc.level.getBrightness(LightLayer.BLOCK, eyePos);
+            targetSky = (float) Math.pow(Math.clamp(sky / 15.0f, 0.0f, 1.0f), 1.8);
+            targetBlock = (float) Math.pow(Math.clamp(block / 15.0f, 0.0f, 1.0f), 2.0);
+        }
+        long now = System.nanoTime();
+        if (!handLightHistoryValid) {
+            smoothedHandSkyOpen = targetSky;
+            smoothedHandBlockFloor = targetBlock;
+            handLightHistoryValid = true;
+        } else {
+            float dt = Math.clamp((now - lastHandLightNanos) * 1.0e-9f, 0.0f, 0.25f);
+            float blend = 1.0f - (float) Math.exp(-dt / 0.08f);
+            smoothedHandSkyOpen += (targetSky - smoothedHandSkyOpen) * blend;
+            smoothedHandBlockFloor += (targetBlock - smoothedHandBlockFloor) * blend;
+        }
+        lastHandLightNanos = now;
+    }
+
     /**
-     * Composites the rasterized first-person hand into the world target before DLSS-FG hudless
-     * capture and patches {@code gDepth}/{@code gMotion} with foreground hand depth and zero
-     * camera-reprojection motion so DLSS-FG interpolates the hand smoothly without ghosting.
+     * Lights and composites the optional first-person hand target into the pre-exposed linear HDR
+     * scene image, updates DLSS-FG hand guides when FG is active, and runs the single shared Bloom,
+     * ACES display mapping, copy-to-main, vanilla-rain fallback, and graphics-use completion.
      */
-    public void compositeHandForFg(RenderTarget main, TextureTarget hand) {
+    public void finalizeDisplay(RenderTarget main, TextureTarget hand) {
         RenderSystem.assertOnRenderThread();
-        if (failed || !rtRenderedThisFrame || !RtDlssFg.enabled()
-                || gDepth == null || gMotion == null
-                || main == null || hand == null
-                || hand.getColorTextureView() == null || hand.getDepthTextureView() == null) {
+        if (!pendingDisplayFinalize) {
             return;
         }
-        RtContext ctx = RtContext.currentOrNull();
-        if (ctx == null) {
-            return;
-        }
-        boolean hdr = isHdrPresentActive();
-        if (!hdr) {
-            RtUiOverlay.compositeHandOverMain(main, hand);
-        }
-        long handColorView;
-        long handDepthView;
+        RtImage displayScene = pendingDisplayScene;
+        long dstImage = pendingDstImage;
+        int displayW = pendingDisplayW;
+        int displayH = pendingDisplayH;
+        int debugView = pendingDebugView;
+        long pushAddr = pendingPushBufAddress;
+        long lightBufAddr = pendingLightBufAddress;
+        long lightGridCellAddr = pendingLightGridCellAddress;
+        long lightGridSpanAddr = pendingLightGridSpanAddress;
+        pendingDisplayFinalize = false;
+        pendingDisplayScene = null;
+        pendingDstImage = 0L;
+
         try {
-            handColorView = vkImageView(hand.getColorTextureView());
-            handDepthView = vkImageView(hand.getDepthTextureView());
-        } catch (IllegalStateException e) {
-            return;
-        }
-        if (handFgGuidePipeline == null) {
-            handFgGuidePipeline = RtHandFgGuidePipeline.create(ctx);
-        }
-        if (hdr) {
-            ensureHdrUiResources();
-        }
-        var encoder = (VulkanCommandEncoder) ((CommandEncoderAccessor) RenderSystem.getDevice().createCommandEncoder()).caustica$getBackend();
-        VkCommandBuffer cmd = encoder.allocateAndBeginTransientCommandBuffer();
-        try (MemoryStack stack = MemoryStack.stackPush();
-             RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "fg hand composite + guides")) {
-            RtBarriers.handRasterAndGuidesToCompute(cmd, stack);
-            if (hdr && hdrCompositePipeline != null && hdrDisplayImage != null) {
-                hdrCompositePipeline.setImages(RtHdrCompositePipeline.SLOT_HAND,
-                        hdrDisplayImage.view, handColorView, hdrUiSampler);
-                hdrCompositePipeline.dispatch(cmd, RtHdrCompositePipeline.SLOT_HAND,
-                        hdrDisplayImage.width, hdrDisplayImage.height, true, CausticaConfig.Rt.Hdr.uiNits());
+            if (failed || displayScene == null || dstImage == 0L) {
+                return;
             }
-            handFgGuidePipeline.dispatch(cmd, gDepth, gMotion, handColorView, handDepthView,
-                    hand.width, hand.height, 0.0f, 0.0f);
-            RtBarriers.computeToComputeAndTransfer(cmd, stack);
+            RtContext ctx = RtContext.currentOrNull();
+            if (ctx == null) {
+                return;
+            }
+            long handColorView = 0L;
+            long handDepthView = 0L;
+            if (hand != null && debugView == 0
+                    && hand.getColorTextureView() != null && hand.getDepthTextureView() != null) {
+                try {
+                    handColorView = vkImageView(hand.getColorTextureView());
+                    handDepthView = vkImageView(hand.getDepthTextureView());
+                } catch (IllegalStateException ignored) {
+                    handColorView = 0L;
+                    handDepthView = 0L;
+                }
+            }
+            boolean compositeHand = handColorView != 0L && handDepthView != 0L
+                    && skyLut != null && exposure.image() != null;
+            if (compositeHand) {
+                if (handCompositePipeline == null) {
+                    handCompositePipeline = RtHandCompositePipeline.create(ctx);
+                }
+                if (RtDlssFg.enabled() && handFgGuidePipeline == null) {
+                    handFgGuidePipeline = RtHandFgGuidePipeline.create(ctx);
+                }
+            }
+
+            Minecraft mc = Minecraft.getInstance();
+            HandEmissiveSpec rightSpec = HandEmissiveSpec.NONE;
+            HandEmissiveSpec leftSpec = HandEmissiveSpec.NONE;
+            if (compositeHand) {
+                updateSmoothedHandEnvironmentLight(mc);
+                if (mc != null && mc.player != null) {
+                    boolean mainRight = mc.options.mainHand().get() == HumanoidArm.RIGHT;
+                    HandEmissiveSpec mainSpec = heldEmissiveSpec(mc.player.getMainHandItem());
+                    HandEmissiveSpec offSpec = heldEmissiveSpec(mc.player.getOffhandItem());
+                    rightSpec = mainRight ? mainSpec : offSpec;
+                    leftSpec = mainRight ? offSpec : mainSpec;
+                }
+            }
+
+            var encoder = (VulkanCommandEncoder) ((CommandEncoderAccessor) RenderSystem.getDevice()
+                    .createCommandEncoder()).caustica$getBackend();
+            VkCommandBuffer cmd = encoder.allocateAndBeginTransientCommandBuffer();
+            try (MemoryStack stack = MemoryStack.stackPush();
+                 RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "hand HDR + bloom + display")) {
+                RtBarriers.handRasterAndGuidesToCompute(cmd, stack);
+                if (compositeHand) {
+                    int handFlags = RtHandCompositePipeline.FLAG_SKY_LUT
+                            | RtHandCompositePipeline.FLAG_TRANSMITTANCE_LUT;
+                    try (RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.hand")) {
+                        handCompositePipeline.dispatch(cmd, displayScene,
+                                handColorView, handDepthView,
+                                skyLut.skyViewView(), skyLut.transmittanceView(), skyLut.sampler(),
+                                exposure.image().view,
+                                pushAddr, dynamicLights.bufferAddress(),
+                                lightBufAddr, lightGridCellAddr, lightGridSpanAddr,
+                                smoothedHandSkyOpen, smoothedHandBlockFloor,
+                                rightSpec.intensityCd(), rightSpec.r(), rightSpec.g(), rightSpec.b(),
+                                rightSpec.threshold(),
+                                leftSpec.intensityCd(), leftSpec.r(), leftSpec.g(), leftSpec.b(),
+                                leftSpec.threshold(),
+                                handFlags, hand.width, hand.height);
+                    }
+                    if (RtDlssFg.enabled() && handFgGuidePipeline != null && gDepth != null && gMotion != null) {
+                        handFgGuidePipeline.dispatch(cmd, gDepth, gMotion, handColorView, handDepthView,
+                                hand.width, hand.height, 0.0f, 0.0f);
+                    }
+                    RtBarriers.computeToCompute(cmd, stack);
+                }
+                gpuProfiler.mark(cmd, 12);
+                recordDisplayBloomAndCopy(ctx, cmd, stack, displayScene, dstImage,
+                        displayW, displayH, debugView);
+            }
+            if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
+                throw new IllegalStateException("vkEndCommandBuffer(display finalize) failed");
+            }
+            encoder.execute(cmd);
+            if (main != null) {
+                VanillaRainFallback.renderAfterComposite(main);
+            }
+        } finally {
+            finishGraphicsUse();
         }
-        if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
-            throw new IllegalStateException("vkEndCommandBuffer(fg hand composite) failed");
-        }
-        encoder.execute(cmd);
     }
 
     /**

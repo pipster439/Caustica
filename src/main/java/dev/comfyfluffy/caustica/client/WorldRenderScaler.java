@@ -51,9 +51,9 @@ public final class WorldRenderScaler {
 			}
 			boolean success = RtComposite.INSTANCE.composite(mainTarget.getColorTexture(), mainTarget.width, mainTarget.height);
 			VanillaRenderController.INSTANCE.markRtCompositeResult(success);
-			if (success) {
+			if (success && !RtComposite.INSTANCE.isPendingDisplayFinalize()) {
 				VanillaRainFallback.renderAfterComposite(mainTarget);
-			} else {
+			} else if (!success) {
 				VanillaRainFallback.discard();
 			}
 		}
