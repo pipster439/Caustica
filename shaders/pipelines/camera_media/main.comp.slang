@@ -45,7 +45,7 @@ MediaShadowVisibility mediaShadowVisibility(float3 origin, float3 dir, float tma
     ray.TMin = RAY_TMIN;
     ray.Direction = dir;
     ray.TMax = tmax;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(topLevelAS, RAY_FLAG_NONE,
             excludeSelf ? MEDIA_CULL_SECONDARY_NO_SELF : MEDIA_CULL_SECONDARY, ray);
     [loop]

@@ -139,7 +139,9 @@ void main(inout Payload payload) {
             float2 perpHoriz = hLen > 1.0e-4 ? (horiz / hLen) : float2(1.0, 0.0);
             float dirHoriz = sqrt(max(1.0 - dir.y * dir.y, 0.0));
             float3 overcastDir = float3(perpHoriz.x * dirHoriz, dir.y, perpHoriz.y * dirHoriz);
-            color = lerp(skyDome(overcastDir, state), color, directVis);
+            color = directVis > 0.0
+                    ? lerp(skyDome(overcastDir, state), color, directVis)
+                    : skyDome(overcastDir, state);
         }
 
         // Airglow plus integrated unresolved starlight: the real floor of a moonless night sky (~1e-3 cd/m²),

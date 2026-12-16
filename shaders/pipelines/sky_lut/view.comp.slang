@@ -84,5 +84,5 @@ void main(uint3 tid : SV_DispatchThreadID) {
         luminance = exp2(lerp(low, high, smoothstep(0.0, sky.horizonSoften, dip)));
     }
 
-    skyViewImage[tid.xy] = float4(max(luminance, float3(0.0)), 1.0);
+    skyViewImage[tid.xy] = float4(clamp(luminance, float3(0.0), float3(65504.0)), 1.0);
 }

@@ -191,7 +191,7 @@ public VisibilityResult visibility(float3 origin, float3 dir, float tmax, uint c
     VisibilityResult result;
     result.transmittance = float3(1.0, 1.0, 1.0);
     result.waterHitT = -1.0;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(topLevelAS, RAY_FLAG_NONE, cullMask,
             makeRay(origin, RAY_TMIN, dir, tmax));
     [loop]

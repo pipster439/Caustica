@@ -861,7 +861,9 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             }
             ro = p;
             rd = l;
-            showCelestial = true; // specular lobe: this ray is a (glossy) mirror — show the disc
+            // Only delta mirrors rely on the continuation ray for celestial discs and light-list
+            // emitters; finite GGX lobes already integrate both through NEE/RIS.
+            showCelestial = exactSpecular;
         } else {
             throughput *= diffAlb / (1.0 - ps);
             ro = p;

@@ -156,7 +156,14 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     float3 exposedAcesCg = max(rt.rgb * exposure, float3(0.0));
     exposedAcesCg += sampleBloom(pix, w, h) * max(pc.bloomStrength, 0.0);
     float3 lookedAcesCg = applyLook(exposedAcesCg);
-    outputImage[pix] = float4(tonemap(lookedAcesCg), 1.0);
+    // Static spatial TPDF dither (two IGN draws, no frame index) prevents 8-bit sky/fog/bloom
+    // banding without injecting temporal shimmer into DLSS-FG or static scenes.
+    float2 ditherPos = float2(pix) + 0.5;
+    float dither1 = frac(52.9829189 * frac(dot(ditherPos, float2(0.06711056, 0.00583715))));
+    float dither2 = frac(52.9829189 * frac(dot(ditherPos + float2(5.588238, 5.588238),
+            float2(0.06711056, 0.00583715))));
+    float3 sdr = saturate(tonemap(lookedAcesCg) + (dither1 + dither2 - 1.0) / 255.0);
+    outputImage[pix] = float4(sdr, 1.0);
 
     if (pc.hdrEnabled != 0) {
         hdrImage[pix] = float4(tonemapHdr(lookedAcesCg), 1.0);

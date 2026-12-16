@@ -510,7 +510,7 @@ public void weatherFogSigmas(float3 p, WorldPush push, float densityBase, float 
 /** Sky-view atmosphere without the visible celestial sprites. Used as the cloud/fog/water ambient source. */
 public float3 weatherSkyAmbient(Sampler2D skyViewLut, float3 dir, SkyState state) {
     if (state.skyMode != SKY_MODE_EARTH) {
-        return max(dimensionSkyRadiance(dir, state), float3(0.0));
+        return clamp(dimensionSkyRadiance(dir, state), float3(0.0), float3(65504.0));
     }
     float2 sunUv = skyViewLutUv(state.viewerRadiusKm, dir.y,
             lightViewCosine(dir, state.sunDir), SKY_VIEW_BODY_SUN);
@@ -518,7 +518,7 @@ public float3 weatherSkyAmbient(Sampler2D skyViewLut, float3 dir, SkyState state
             lightViewCosine(dir, state.moonDir), SKY_VIEW_BODY_MOON);
     float3 color = skyViewLut.SampleLevel(sunUv, 0.0).rgb
             + skyViewLut.SampleLevel(moonUv, 0.0).rgb;
-    return max(color + state.airglowLuminance, float3(0.0));
+    return clamp(color + state.airglowLuminance, float3(0.0), float3(65504.0));
 }
 
 float weatherPhase(float cosTheta, float g) {
@@ -544,17 +544,14 @@ float weatherMultipleScatterTransmittance(float transmittance) {
 }
 
 // Interleaved gradient noise dither with a golden-ratio temporal rotation. The salt shifts the
-// spatial phase so the cloud march, light march, and two decks do not share one sample pattern,
-// without materializing a lookup table into per-thread local memory.
-// High-frequency spatial hash plus golden-ratio temporal rotation so half-resolution cloud and
-// light marches avoid directional banding while decorrelating across frames for DLSS-RR.
-float weatherBlueNoiseJitter(uint2 pixel, uint frameIndex, uint salt) {
-    uint h = pixel.x * 374761393u + pixel.y * 668265263u + salt * 2147483647u;
-    h = (h ^ (h >> 13u)) * 1274126177u;
-    float spatial = float((h ^ (h >> 16u)) & 0x00FFFFFFu) * (1.0 / 16777216.0);
+// temporal and fractional phase so the cloud march, light march, and two decks do not share one
+// sample pattern without materializing a lookup table into per-thread local memory.
+public float weatherBlueNoiseJitter(uint2 pixel, uint frameIndex, uint salt) {
+    float ign = frac(52.9829189 * frac(dot(float2(pixel) + 0.5,
+            float2(0.06711056, 0.00583715))));
     float temporal = frac(float(frameIndex & 1023u) * 0.61803398875
             + float(salt) * 0.271828);
-    return frac(spatial + temporal);
+    return frac(ign + temporal + float(salt & 7u) * 0.125);
 }
 
 // Two-octave variants used by the fast-high cloud path. They keep the same unit range and mean as
@@ -1318,7 +1315,8 @@ float3 weatherCloudAmbient(WorldPush push, SkyState state, float3 dir, Sampler2D
     ambient *= weatherStormSkyScale(push);
     ambient *= lerp(1.0, 0.58, storm);
     float snow = weatherSnowAmount(push);
-    return ambient * lerp(float3(1.0), float3(0.94, 0.98, 1.06), snow * 0.60);
+    return clamp(ambient * lerp(float3(1.0), float3(0.94, 0.98, 1.06), snow * 0.60),
+            float3(0.0), float3(65504.0));
 }
 
 // Per-ray cloud shading terms hoisted out of the per-sample source loop. Phase, silver-lining
@@ -1862,6 +1860,24 @@ float3 weatherLightHalfV(Light light) {
 }
 
 void weatherInsertStaticLight(inout WeatherLocalLightSet set, WeatherLocalLight cand) {
+    [loop]
+    for (int i = 0; i < set.staticCount; ++i) {
+        float3 diff = cand.pos - set.staticLights[i].pos;
+        if (dot(diff, diff) < 1.0e-4) {
+            if (cand.weight > set.staticLights[i].weight) {
+                set.staticLights[i] = cand;
+                int posIdx = i;
+                [loop]
+                while (posIdx > 0 && set.staticLights[posIdx].weight > set.staticLights[posIdx - 1].weight) {
+                    WeatherLocalLight tmp = set.staticLights[posIdx - 1];
+                    set.staticLights[posIdx - 1] = set.staticLights[posIdx];
+                    set.staticLights[posIdx] = tmp;
+                    posIdx--;
+                }
+            }
+            return;
+        }
+    }
     if (set.staticCount >= WEATHER_LOCAL_LIGHT_STATIC_MAX
             && cand.weight <= set.staticLights[WEATHER_LOCAL_LIGHT_STATIC_MAX - 1].weight) {
         return;
@@ -1952,6 +1968,17 @@ void weatherGatherStaticLightsAt(inout WeatherLocalLightSet set, float3 query, f
             if (distSq > queryRadiusSq) {
                 continue;
             }
+            float segT = clamp(dot(pos - ro, rd), start, end);
+            float3 segDelta = pos - (ro + rd * segT);
+            float segDistSq = dot(segDelta, segDelta);
+            float radius = WEATHER_LOCAL_LIGHT_RADIUS;
+            if (segDistSq >= radius * radius) {
+                continue;
+            }
+            float window = 1.0 - smoothstep(0.72, 1.0, sqrt(segDistSq) / radius);
+            if (window <= 0.0) {
+                continue;
+            }
             float3 le = weatherLightRadiance(l);
             float lum = dot(le, ACESCG_LUMA);
             if (!(lum > 1.0e-6)) {
@@ -1968,16 +1995,13 @@ void weatherGatherStaticLightsAt(inout WeatherLocalLightSet set, float3 query, f
             if ((l.section & 0x40000000u) != 0u) {
                 normal = -normal;
             }
-            float segT = clamp(dot(pos - ro, rd), start, end);
-            float3 segDelta = pos - (ro + rd * segT);
-            float segDistSq = dot(segDelta, segDelta);
             WeatherLocalLight cand;
             cand.pos = pos;
             cand.intensity = le * area;
             cand.normal = normal;
-            cand.radius = WEATHER_LOCAL_LIGHT_RADIUS;
+            cand.radius = radius;
             cand.sourceRadius = clamp(0.5 * sqrt(area), 0.15, 1.0);
-            cand.weight = lum * area / max(segDistSq, 1.0);
+            cand.weight = lum * area * window / max(segDistSq, 1.0);
             cand.areaLight = true;
             cand.excludeSelf = false;
             weatherInsertStaticLight(set, cand);
@@ -1998,7 +2022,6 @@ void weatherGatherDynamicLightsOnSegment(inout WeatherLocalLightSet set, float3 
     }
     ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(dynamicLightAddr);
     uint maxLights = min(count, 64u);
-    float queryRadiusSq = WEATHER_LOCAL_LIGHT_QUERY_RADIUS * WEATHER_LOCAL_LIGHT_QUERY_RADIUS;
     [loop]
     for (uint i = 0u; i < maxLights; ++i) {
         DynamicLight l = lights[i];
@@ -2009,7 +2032,11 @@ void weatherGatherDynamicLightsOnSegment(inout WeatherLocalLightSet set, float3 
         float segT = clamp(dot(l.pos - ro, rd), start, end);
         float3 segDelta = l.pos - (ro + rd * segT);
         float distSq = dot(segDelta, segDelta);
-        if (distSq > queryRadiusSq) {
+        if (distSq >= radius * radius) {
+            continue;
+        }
+        float window = 1.0 - smoothstep(0.72, 1.0, sqrt(distSq) / radius);
+        if (window <= 0.0) {
             continue;
         }
         float lum = dot(l.intensity, ACESCG_LUMA);
@@ -2022,7 +2049,7 @@ void weatherGatherDynamicLightsOnSegment(inout WeatherLocalLightSet set, float3 
         cand.normal = float3(0.0);
         cand.radius = radius;
         cand.sourceRadius = float((l.flags >> 8u) & 0xFFu) * 0.01;
-        cand.weight = lum / max(distSq, 1.0);
+        cand.weight = lum * window / max(distSq, 1.0);
         cand.areaLight = false;
         cand.excludeSelf = (l.flags & (1u << 3u)) != 0u;
         weatherInsertDynamicLight(set, cand);
@@ -2042,21 +2069,28 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 ro, float3 rd, float start,
     set.dynamicCount = 0;
     float localEnd = min(end, start + WEATHER_LOCAL_LIGHT_MAX_SEGMENT);
     float span = max(localEnd - start, 0.0);
-    if (span <= 0.0) {
+    bool hasStatic = totalLightCount > 0u && lightGridOrigin.w > 0.0
+            && lightGridDims.x > 0 && lightGridDims.y > 0 && lightGridDims.z > 0;
+    bool hasDynamic = dynamicLightsOn && dynamicCount > 0u && dynamicLightAddr != 0;
+    if (span <= 0.0 || (!hasStatic && !hasDynamic)) {
         return set;
     }
-    int intervals = span <= 32.0 ? 0
-            : min(int(ceil(span / 32.0)), WEATHER_LOCAL_LIGHT_QUERY_INTERVAL_MAX);
-    int queryCount = intervals <= 0 ? 1 : (intervals + 1);
-    [loop]
-    for (int i = 0; i < queryCount; ++i) {
-        float t = intervals <= 0 ? (start + span * 0.5)
-                : (start + span * float(i) / float(intervals));
-        weatherGatherStaticLightsAt(set, ro + rd * t, ro, rd, start, localEnd,
-                lightRebase, lightGridOrigin, lightGridDims, totalLightCount);
+    if (hasStatic) {
+        int intervals = span <= 32.0 ? 0
+                : min(int(ceil(span / 32.0)), WEATHER_LOCAL_LIGHT_QUERY_INTERVAL_MAX);
+        int queryCount = intervals <= 0 ? 1 : (intervals + 1);
+        [loop]
+        for (int i = 0; i < queryCount; ++i) {
+            float t = intervals <= 0 ? (start + span * 0.5)
+                    : (start + span * float(i) / float(intervals));
+            weatherGatherStaticLightsAt(set, ro + rd * t, ro, rd, start, localEnd,
+                    lightRebase, lightGridOrigin, lightGridDims, totalLightCount);
+        }
     }
-    weatherGatherDynamicLightsOnSegment(set, ro, rd, start, localEnd, dynamicCount, dynamicLightsOn,
-            dynamicLightAddr);
+    if (hasDynamic) {
+        weatherGatherDynamicLightsOnSegment(set, ro, rd, start, localEnd, dynamicCount,
+                dynamicLightsOn, dynamicLightAddr);
+    }
     return set;
 }
 
