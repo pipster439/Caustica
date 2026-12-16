@@ -79,6 +79,7 @@ public final class RtFrameStats {
                     "frame.rain",
                     "frame.dlssRr",
                     "frame.upscale",
+                    "frame.hand",
                     "frame.bloom",
                     "frame.displayMap",
                     "frame.debugPresent",

@@ -710,12 +710,10 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                 continue;
             }
 
-            float pxPerBlock = max(focalPx / bandDistance, 1.0e-3);
-            float cellScale = 1.0 + 42.0 / pxPerBlock;
-            float2 cellSize = baseCellSize * (1.0 + 0.09 * float(band)) * cellScale;
+            float2 cellSize = baseCellSize * (1.0 + 0.09 * float(band));
 
             // Per-band reference projection at screen centre gives a stable screen-space fall
-            // velocity while cellSize compensates the perspective gradient of worldScroll.
+            // velocity and band-uniform worldScroll parallax without per-pixel perspective warp.
             float2 referenceDelta = float2(0.0, baseCellSize.y * 0.55);
             float3 referenceHead = eye + forward * bandDistance;
             float3 referenceTail = referenceHead - velocityDir * streakLength;
@@ -751,7 +749,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float bandAttenuation = exp(-bandRayDistance / maxDistance * 1.25)
                     * lerp(1.0, 0.58, float(band) * 0.5) * distanceFade;
             float bandWidth = lerp(1.55, 0.65, saturate(bandRayDistance / maxDistance));
-            float2 worldScroll = (bandPoint.xz + push.camOffset.xz + weather.occlusion.xz) * 42.0;
+            float2 worldScroll = (referenceHead.xz + push.camOffset.xz + weather.occlusion.xz) * 42.0;
             // Decorrelate the depth bands' lattices so they do not beat against one another as
             // regular grids at distance.
             float2 bandSeed = float2(float(band) * 13.7 + 1.3, float(band) * 7.9 + 5.1);
@@ -856,11 +854,11 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             }
             velocityPixelsPerSecond = clamp(velocityPixelsPerSecond,
                     float2(-2000.0, -2000.0), float2(2000.0, 2000.0));
-            float pxPerBlock = max(focalPx / bandDistance, 1.0e-3);
-            float2 cellSize = baseSnowCellSize * (1.0 + 32.0 / pxPerBlock);
+            float3 referenceSnowHead = eye + forward * bandDistance;
+            float2 cellSize = baseSnowCellSize;
             float bandAttenuation = exp(-bandRayDistance / maxDistance * 1.05)
                     * lerp(1.0, 0.55, float(band) / float(max(snowBands - 1, 1)));
-            float2 worldScroll = (bandPoint.xz + push.camOffset.xz + weather.occlusion.xz) * 32.0;
+            float2 worldScroll = (referenceSnowHead.xz + push.camOffset.xz + weather.occlusion.xz) * 32.0;
             float2 centerCell = floor((pixelCenter + worldScroll) / cellSize);
             float depthFactor = saturate(bandRayDistance / maxDistance);
 

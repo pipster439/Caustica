@@ -336,7 +336,7 @@ float3 handDynamicLightRadiance(float3 handPos, float3 n, float3 v, float3 albed
         float sourceR = max(float((l.flags >> 8u) & 0xFFu) * 0.01, 0.22);
         // Keep held-item self-illumination warm and sculpted without blowing out at dist -> 0.
         float effDist = max(dist, isHeld ? 0.54 : max(sourceR, 0.28));
-        float ndl = isHeld ? (0.35 + 0.65 * saturate(dot(n, wi)))
+        float ndl = isHeld ? (0.42 + 0.58 * saturate(dot(n, wi)))
                            : (0.18 + 0.82 * saturate(dot(n, wi)));
         float3 irrad = l.intensity * (window / (effDist * effDist));
         float spec = handGgxSpec(n, v, wi, 0.44) * (isHeld ? 0.35 : 0.70);
