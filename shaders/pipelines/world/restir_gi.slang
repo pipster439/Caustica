@@ -420,12 +420,9 @@ float3 restirGiSecondaryDirectRadiance(float3 hitPos, float3 n, float3 rd, float
             bool perHitProbe = (worldPush.flags & WORLD_FLAG_WETNESS_SECONDARY_PROBE) != 0u;
             float skyExposure = perHitProbe ? rainSkyExposureFromPosition(hitPos)
                     : rainSkyExposureFromGuideDepth();
-            float3 geometricNormal = normalize(float3(n.x, geoNormalY, n.z));
-            if (dot(geometricNormal, geometricNormal) <= 1.0e-6) {
-                geometricNormal = n;
-            }
+            float3 rawGeometricNormal = float3(n.x, geoNormalY, n.z);
             RainSurface wet = rainApplySurfaceWetness(rain, MATERIAL_OPAQUE, albedo, F0, rough,
-                    metal, n, geometricNormal, hitPos, skyExposure, porosity);
+                    metal, n, rawGeometricNormal, hitPos, skyExposure, porosity, false, 0.08);
             albedo = wet.albedo;
             F0 = wet.f0;
             rough = wet.roughness;

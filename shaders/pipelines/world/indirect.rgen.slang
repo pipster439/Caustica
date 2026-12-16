@@ -621,12 +621,13 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                                     ? weatherColumnOpen(hitPos, worldPush)
                                     : rainSkyExposureFromPosition(hitPos))
                             : rainSkyExposureFromGuideDepth();
-                    float3 geometricNormal = normalize(float3(n.x, rainPayloadGeometricNormalY(payload), n.z));
-                    if (dot(geometricNormal, geometricNormal) <= 1.0e-6) {
-                        geometricNormal = n;
-                    }
+                    float3 rawGeometricNormal = float3(n.x, rainPayloadGeometricNormalY(payload), n.z);
+                    float rippleFootprint = clamp(
+                            (rayConeWidth + payload.hitT * rayConeSpread) / max(abs(rd.y), 0.20),
+                            0.0, 0.5);
                     RainSurface wet = rainApplySurfaceWetness(rain, MATERIAL_OPAQUE, albedo, F0, rough,
-                            metal, n, geometricNormal, hitPos, skyExposure, rainPayloadPorosity(payload));
+                            metal, n, rawGeometricNormal, hitPos, skyExposure,
+                            rainPayloadPorosity(payload), false, rippleFootprint);
                     albedo = wet.albedo;
                     F0 = wet.f0;
                     rough = wet.roughness;

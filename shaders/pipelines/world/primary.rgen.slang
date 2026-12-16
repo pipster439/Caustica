@@ -119,10 +119,9 @@ public PathSegment tracePrimary(PathSegment seg,
                     ? 0.0 : clamp(payloadMetalness(), 0.0, 1.0);
             float3 hitAlbedo = payloadAlbedo();
             float3 hitF0 = float3(payload.f0);
-            float3 geometricNormal = normalize(float3(n.x, rainPayloadGeometricNormalY(payload), n.z));
-            if (dot(geometricNormal, geometricNormal) <= 1.0e-6) {
-                geometricNormal = n;
-            }
+            float3 rawGeometricNormal = float3(n.x, rainPayloadGeometricNormalY(payload), n.z);
+            float3 geometricNormal = dot(rawGeometricNormal, rawGeometricNormal) > 1.0e-6
+                    ? normalize(rawGeometricNormal) : n;
             RainSurface rainSurface;
             rainSurface.albedo = hitAlbedo;
             rainSurface.f0 = hitF0;
@@ -135,9 +134,12 @@ public PathSegment tracePrimary(PathSegment seg,
             rainSurface.snow = 0.0;
             if (material == MATERIAL_OPAQUE && !medium.current.water
                     && rainSurfaceResponseActive(primaryRain)) {
+                float rippleFootprint = clamp(
+                        (rayConeWidth + payload.hitT * rayConeSpread) / max(abs(rd.y), 0.20),
+                        0.0, 0.5);
                 rainSurface = rainApplySurfaceWetness(primaryRain, material, hitAlbedo, hitF0, rough,
-                        metal, n, geometricNormal, hitPos, primarySkyExposure,
-                        rainPayloadPorosity(payload));
+                        metal, n, rawGeometricNormal, hitPos, primarySkyExposure,
+                        rainPayloadPorosity(payload), bounce == 0, rippleFootprint);
             }
             float3 diffAlb = material == MATERIAL_PARTICLE
                     ? rainSurface.albedo : rainSurface.albedo * (1.0 - rainSurface.metalness);
