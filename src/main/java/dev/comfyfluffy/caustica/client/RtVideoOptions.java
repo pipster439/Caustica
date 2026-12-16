@@ -209,9 +209,12 @@ public final class RtVideoOptions {
             OptionInstance.cachedConstantTooltip(Component.translatable("caustica.options.rt.fg.tooltip")),
             setting.value(),
             enabled -> {
-                setting.set(enabled);
-                if (enabled) {
-                    RtDlssFg.INSTANCE.probeAvailabilityOnce();
+                if (setting.value() != enabled) {
+                    setting.set(enabled);
+                    if (enabled) {
+                        RtDlssFg.INSTANCE.probeAvailabilityOnce();
+                    }
+                    Minecraft.getInstance().invalidateSurfaceConfiguration();
                 }
             });
     }
@@ -238,7 +241,14 @@ public final class RtVideoOptions {
                     Integer.toString(value + 1)),
             new OptionInstance.Enum<>(choices, Codec.INT),
             initial,
-            setting::set);
+            value -> {
+                if (setting.value() != value) {
+                    setting.set(value);
+                    if (CausticaConfig.Rt.Fg.ENABLED.value()) {
+                        Minecraft.getInstance().invalidateSurfaceConfiguration();
+                    }
+                }
+            });
     }
 
     private static OptionInstance<Boolean> hdrEnabled() {

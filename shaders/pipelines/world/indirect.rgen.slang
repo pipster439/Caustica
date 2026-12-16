@@ -357,14 +357,17 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             if (!medium.current.water
                     && (weatherCloudsEnabled(worldPush) || weatherAnyFogEnabled(worldPush))) {
                 bool primaryCameraMedia = bounce == 0 && weatherCameraMediaActive(worldPush);
-                bool skipNegligibleSecondary = !primaryCameraMedia && !miss && segmentT < 32.0
-                        && !ambientMistActive(worldPush)
-                        && worldPush.weatherFogExtra.z <= 0.0
-                        && worldPush.weatherFog.x <= 5.0e-4
-                        && (!weatherLowCloudsEnabled(worldPush)
-                                || ro.y < weatherLowCloudBaseY(worldPush) - 32.0)
-                        && (!weatherHighCloudsEnabled(worldPush)
-                                || ro.y < weatherHighCloudBaseY(worldPush) - 32.0);
+                bool shortDeepBounce = !primaryCameraMedia && !miss && bounce >= 2 && segmentT < 48.0;
+                bool skipNegligibleSecondary = shortDeepBounce
+                        || (!primaryCameraMedia && !miss && segmentT < 32.0
+                                && !ambientMistActive(worldPush)
+                                && worldPush.weatherFog.x <= 5.0e-4
+                                && (worldPush.weatherFogExtra.z <= 0.0
+                                        || weatherColumnOpen(ro, worldPush) > 0.99)
+                                && (!weatherLowCloudsEnabled(worldPush)
+                                        || ro.y < weatherLowCloudBaseY(worldPush) - 32.0)
+                                && (!weatherHighCloudsEnabled(worldPush)
+                                        || ro.y < weatherHighCloudBaseY(worldPush) - 32.0));
                 if (!skipNegligibleSecondary) {
                     WeatherMediaAces media = primaryCameraMedia
                             ? sampleCameraMedia(pix)
@@ -607,15 +610,16 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             float metal = clamp(payloadMetalness(), 0.0, 1.0);
             F0 = payload.f0;
 
-            if (!medium.current.water) {
+            if (!medium.current.water && (bounce == 0 || (bounce == 1 && rayConeSpread < 0.25))) {
                 RainState rain = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
                 if (rainSurfaceResponseActive(rain)) {
                     bool perHitProbe = (worldPush.flags & WORLD_FLAG_WETNESS_SECONDARY_PROBE) != 0u;
                     bool primaryHit = bounce == 0 && hitDepth == 0;
-                    bool probeThisHit = perHitProbe && !primaryHit && !skipDirectLighting
-                            && (bounce <= 1 || rayConeSpread < 0.30);
+                    bool probeThisHit = perHitProbe && !primaryHit && !skipDirectLighting;
                     float skyExposure = probeThisHit
-                            ? rainSkyExposureFromPosition(hitPos)
+                            ? (worldPush.roofHeightmapAddr != 0
+                                    ? weatherColumnOpen(hitPos, worldPush)
+                                    : rainSkyExposureFromPosition(hitPos))
                             : rainSkyExposureFromGuideDepth();
                     float3 geometricNormal = normalize(float3(n.x, rainPayloadGeometricNormalY(payload), n.z));
                     if (dot(geometricNormal, geometricNormal) <= 1.0e-6) {
@@ -670,35 +674,30 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                         lightDir, worldPush, pc.worldPushAddr, cloudTransmittanceMap)
                 : 1.0;
         if (evalFrontCelestial) {
-            VisibilityResult shadow = visibility(p, lightDir, 10000.0);
-            float3 vis = shadow.transmittance;
-            // Underwater receiver whose shadow ray crossed the water surface. The water any-hit only
-            // records the nearest crossing distance (waterHitT) and never multiplies a tint into the
-            // shadow transmittance, so this single Beer-Lambert term carries the full per-channel
-            // absorption of the traversed water column. Chromatic caustics focus the refracted light
-            // through the same wave field before attenuation.
-            if (medium.current.water && shadow.waterHitT > 0.0) {
-                if (waterWaves && bounce <= 1) {
-                    vis *= waterCaustic(p + lightDir * shadow.waterHitT, lightDir, shadow.waterHitT);
+            float3 brdf = diffAlb * INV_PI; // Lambertian diffuse (f = albedo/PI)
+            float3 h = normalize(lightDir + v);
+            float ndh = max(0.0, dot(n, h));
+            float ndv = max(1.0e-4, dot(n, v));
+            float vdh = max(0.0, dot(v, h));
+            float D = ggxD(ndh, rough);
+            float G = ggxG1(ndv, rough) * ggxG1(ndl, rough); // separable Smith masking
+            float3 F = fresnelSchlick(vdh, F0);
+            brdf += ((D * G) * F / (4.0 * ndv * ndl))
+                    * weatherCelestialDirectVisibility(worldPush); // Cook–Torrance specular
+            float3 unshadowedSun = throughput * brdf * celestialLight.illuminance
+                    * (ndl * celestialCloudT * radianceWeight);
+            if (luminance(unshadowedSun) * max(worldPush.preExposure, 1.0e-6) >= 1.0e-4) {
+                VisibilityResult shadow = visibility(p, lightDir, 10000.0);
+                float3 vis = shadow.transmittance;
+                if (medium.current.water && shadow.waterHitT > 0.0) {
+                    if (waterWaves && bounce <= 1) {
+                        vis *= waterCaustic(p + lightDir * shadow.waterHitT, lightDir, shadow.waterHitT);
+                    }
+                    vis *= exp(-medium.current.extinction * shadow.waterHitT);
                 }
-                vis *= exp(-medium.current.extinction * shadow.waterHitT);
-            }
-            // Cloud shadows belong only to the celestial NEE term. RIS/local emitters are sampled below
-            // with their own visibility and are intentionally unaffected.
-            vis *= celestialCloudT;
-            vis *= radianceWeight;
-            if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
-                float3 brdf = diffAlb * INV_PI; // Lambertian diffuse (f = albedo/PI)
-                float3 h = normalize(lightDir + v);
-                float ndh = max(0.0, dot(n, h));
-                float ndv = max(1.0e-4, dot(n, v));
-                float vdh = max(0.0, dot(v, h));
-                float D = ggxD(ndh, rough);
-                float G = ggxG1(ndv, rough) * ggxG1(ndl, rough); // separable Smith masking
-                float3 F = fresnelSchlick(vdh, F0);
-                brdf += ((D * G) * F / (4.0 * ndv * ndl))
-                        * weatherCelestialDirectVisibility(worldPush); // Cook–Torrance specular
-                L += throughput * brdf * celestialLight.illuminance * ndl * vis;
+                if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
+                    L += unshadowedSun * vis;
+                }
             }
         }
 
@@ -757,6 +756,9 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                 if (bounce == 0 && hitDepth == 0) {
                     r = risInitialPrimary(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
                             pix, dimensions, seed, proposalSeed);
+                } else if (bounce >= 2) {
+                    r = risInitialDeepBounce(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
+                            pix, dimensions, seed, proposalSeed);
                 } else {
                     r = risInitialDeep(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
                             pix, dimensions, seed, proposalSeed);
@@ -770,8 +772,11 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
         // selected light per vertex and a finite support radius. Their shadow rays go through the same
         // TLAS, so held items and burning mobs cast real ray-traced shadows.
         if (!skipDirectLighting && (!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u)) {
-            L += throughput * shadeDynamicLightsNeeUnderwater(hitPos, n, v, diffAlb, F0, rough,
-                    false, seed, medium.current.water, medium.current.extinction);
+            L += throughput * (bounce >= 2
+                    ? shadeDynamicLightsNeeDeepUnderwater(hitPos, n, v, diffAlb, F0, rough,
+                            false, seed, medium.current.water, medium.current.extinction)
+                    : shadeDynamicLightsNeeUnderwater(hitPos, n, v, diffAlb, F0, rough,
+                            false, seed, medium.current.water, medium.current.extinction));
         }
 
         // Thin-surface SSS transmission. Light entering from the back face scatters through toward the
@@ -865,11 +870,13 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
             underwaterSkyFill = medium.current.water;
             if (giCoveredDiffuse) {
+                if (bounce + 1 >= maxBounces) {
+                    // Bounce 1 direct lighting and sky fill are already covered by ReSTIR GI and
+                    // no deeper bounce can follow; terminate without tracing a discarded bounce.
+                    break;
+                }
                 giSkipDirectBounce = bounce + 1;
-                // ReSTIR GI already covers bounce-1 direct lighting and sky fill; this continuation
-                // only carries bounce-2+ indirect light. Keep a moderate roulette floor (>= 0.35)
-                // so dark shadowed surfaces never spike single-sample sky outliers.
-                float qGi = clamp(max(throughput.r, max(throughput.g, throughput.b)) * 0.75, 0.35, 0.75);
+                float qGi = clamp(max(throughput.r, max(throughput.g, throughput.b)) * 0.40, 0.15, 0.50);
                 if (rndf(seed) > qGi) {
                     break;
                 }
@@ -879,7 +886,8 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
 
         // Russian roulette on deeper bounces: survive with prob = max channel, rescale survivors.
         if (bounce >= rrStart) {
-            float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+            float maxSurvival = bounce >= 2 ? 0.85 : 0.95;
+            float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, maxSurvival);
             if (rndf(seed) > q) {
                 break;
             }

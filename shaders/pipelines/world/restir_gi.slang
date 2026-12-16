@@ -104,7 +104,7 @@ public RestirGiSettings restirGiSettings() {
     } else if (s.quality == 1u) {
         s.candidateCount = 1u;
         s.spatialRadius = 2u;
-        s.spatialSamples = 6u;
+        s.spatialSamples = 4u;
         s.reuseStrength = 0.75;
         s.maxM = 16.0;
     } else {
@@ -910,7 +910,8 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
             bool checkedSpatialVis = false;
             float3 spatialVis = float3(1.0);
             if (settings.visibilityReuse
-                    && mergeWeight > wSum * RESTIR_GI_VISIBILITY_REUSE_FRACTION) {
+                    && mergeWeight > wSum * RESTIR_GI_VISIBILITY_REUSE_FRACTION
+                    && phat * neighbor.W * max(worldPush.preExposure, 1.0e-6) >= 1.0e-4) {
                 spatialVis = restirGiSampleTransmittance(primaryHit, primaryNormal, secondaryPos);
                 checkedSpatialVis = true;
                 if (max(spatialVis.r, max(spatialVis.g, spatialVis.b)) <= 0.0) {

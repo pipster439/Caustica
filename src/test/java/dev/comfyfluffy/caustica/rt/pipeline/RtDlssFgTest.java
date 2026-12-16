@@ -209,6 +209,57 @@ final class RtDlssFgTest {
         }
     }
 
+    @Test
+    void swapchainMinImageCountScalesWithFgMultiplierAndAvoidsOverBuffering() {
+        assertEquals(0, RtFramePresenter.requiredSwapchainMinImageCount(false, 3));
+        assertEquals(3, RtFramePresenter.requiredSwapchainMinImageCount(true, 1));
+        assertEquals(4, RtFramePresenter.requiredSwapchainMinImageCount(true, 2));
+        assertEquals(5, RtFramePresenter.requiredSwapchainMinImageCount(true, 3));
+        assertEquals(5, RtFramePresenter.requiredSwapchainMinImageCount(true, 9));
+        assertEquals(3, RtFramePresenter.requiredSwapchainMinImageCount(true, 0));
+    }
+
+    @Test
+    void swapchainPresentModeAvoidsForcedFifoWhenVsyncIsOff() {
+        int immediate = 0; // VK_PRESENT_MODE_IMMEDIATE_KHR
+        int mailbox = 1; // VK_PRESENT_MODE_MAILBOX_KHR
+        int fifo = 2; // VK_PRESENT_MODE_FIFO_KHR
+        int fifoRelaxed = 3; // VK_PRESENT_MODE_FIFO_RELAXED_KHR
+        int[] allModes = {immediate, mailbox, fifo, fifoRelaxed};
+        int[] fifoOnly = {fifo};
+
+        // FG off preserves the requested mode untouched.
+        assertEquals(mailbox, RtFramePresenter.selectSwapchainPresentMode(false, mailbox, allModes));
+        assertEquals(immediate, RtFramePresenter.selectSwapchainPresentMode(false, immediate, allModes));
+        assertEquals(fifo, RtFramePresenter.selectSwapchainPresentMode(false, fifo, allModes));
+
+        // FG on with VSync off keeps IMMEDIATE (never forces refresh-locked FIFO) and avoids MAILBOX drops.
+        assertEquals(immediate, RtFramePresenter.selectSwapchainPresentMode(true, immediate, allModes));
+        assertEquals(immediate, RtFramePresenter.selectSwapchainPresentMode(true, mailbox, allModes));
+        // Fallback to FIFO only if IMMEDIATE is unsupported.
+        assertEquals(fifo, RtFramePresenter.selectSwapchainPresentMode(true, immediate, fifoOnly));
+
+        // FG on with VSync on prefers FIFO_RELAXED when available, otherwise FIFO.
+        assertEquals(fifoRelaxed, RtFramePresenter.selectSwapchainPresentMode(true, fifo, allModes));
+        assertEquals(fifo, RtFramePresenter.selectSwapchainPresentMode(true, fifo, fifoOnly));
+    }
+
+    @Test
+    void reflexRealAndGeneratedPresentIdsStayStrictlyMonotonic() {
+        RtReflex reflex = RtReflex.INSTANCE;
+        reflex.destroy(null);
+        try {
+            long real1 = reflex.advancePresentId();
+            long gen1a = reflex.advancePresentId();
+            long gen1b = reflex.advancePresentId();
+            assertTrue(real1 > 0L);
+            assertEquals(real1 + 1L, gen1a);
+            assertEquals(real1 + 2L, gen1b);
+        } finally {
+            reflex.destroy(null);
+        }
+    }
+
     private static void setField(Object target, String name, Object value) throws Exception {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);

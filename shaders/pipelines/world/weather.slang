@@ -1580,7 +1580,7 @@ WeatherCloudSample weatherMarchDeckInternalAt(float3 ro, float3 rd, SkyState sta
 
     int steps = weatherDeckSteps(push, high, rayConeSpread, t1 - t0);
     if (fastSecondary) {
-        steps = min(steps, 10);
+        steps = min(steps, 8);
     }
     if (steps <= 0) {
         return result;
@@ -2080,46 +2080,53 @@ public float3 weatherLocalLightSource<T : IWeatherShadowTracer>(
     int staticCount = min(set.staticCount, maxStatic);
     int dynamicCount = min(set.dynamicCount, maxDynamic);
     int count = staticCount + dynamicCount;
-    float3 sum = float3(0.0);
-    [loop]
-    for (int i = 0; i < count; ++i) {
-        WeatherLocalLight l = i < staticCount
-                ? set.staticLights[i] : set.dynamicLights[i - staticCount];
-        float3 toLight = l.pos - p;
-        float distSq = dot(toLight, toLight);
-        float radius = max(l.radius, 0.01);
-        if (distSq <= 1.0e-6 || distSq >= radius * radius) {
-            continue;
-        }
-        float dist = sqrt(distSq);
-        float3 wi = toLight / dist;
-        float cosLight = l.areaLight ? saturate(dot(l.normal, -wi)) : 1.0;
-        if (cosLight <= 0.0) {
-            continue;
-        }
-        float window = 1.0 - smoothstep(0.72, 1.0, dist / radius);
-        if (window <= 0.0) {
-            continue;
-        }
-        float phase = 0.35 * WEATHER_INV_PI + 0.65 * weatherPhase(dot(wi, rd), 0.55);
-        float sourceRadius = max(l.sourceRadius, 0.05);
-        float scatterDist = max(dist, sourceRadius);
-        float pathExtinction = exp(-min(sigma * scatterDist, 20.0));
-        float3 contribution = l.intensity
-                * (window * cosLight * phase * pathExtinction / (scatterDist * scatterDist));
-        float lum = dot(contribution, ACESCG_LUMA);
-        if (!(lum * strength * stepWeight > 1.0e-5)) {
-            continue;
-        }
-        float shadowMax = dist - sourceRadius - 0.05;
-        if (shadowMax > 0.02) {
-            VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax,
-                    l.excludeSelf);
-            contribution *= vis.transmittance;
-        }
-        sum += contribution;
+    if (count <= 0) {
+        return float3(0.0);
     }
-    sum *= strength;
+    // Stochastically select one gathered light per fog step (scaled by count) so fog marches keep
+    // unbiased local-light cones with one RayQuery instead of tracing every light at every step.
+    int pick = 0;
+    float weightScale = 1.0;
+    if (count > 1) {
+        float h = weatherHash13(p * 0.317 + rd * 5.71 + float(push.frameIndex & 1023u) * 0.618);
+        pick = min(int(h * float(count)), count - 1);
+        weightScale = float(count);
+    }
+    WeatherLocalLight l = pick < staticCount
+            ? set.staticLights[pick] : set.dynamicLights[pick - staticCount];
+    float3 toLight = l.pos - p;
+    float distSq = dot(toLight, toLight);
+    float radius = max(l.radius, 0.01);
+    if (distSq <= 1.0e-6 || distSq >= radius * radius) {
+        return float3(0.0);
+    }
+    float dist = sqrt(distSq);
+    float3 wi = toLight / dist;
+    float cosLight = l.areaLight ? saturate(dot(l.normal, -wi)) : 1.0;
+    if (cosLight <= 0.0) {
+        return float3(0.0);
+    }
+    float window = 1.0 - smoothstep(0.72, 1.0, dist / radius);
+    if (window <= 0.0) {
+        return float3(0.0);
+    }
+    float phase = 0.35 * WEATHER_INV_PI + 0.65 * weatherPhase(dot(wi, rd), 0.55);
+    float sourceRadius = max(l.sourceRadius, 0.05);
+    float scatterDist = max(dist, sourceRadius);
+    float pathExtinction = exp(-min(sigma * scatterDist, 20.0));
+    float3 contribution = l.intensity
+            * (window * cosLight * phase * pathExtinction / (scatterDist * scatterDist));
+    float lum = dot(contribution, ACESCG_LUMA);
+    if (!(lum * strength * weightScale * stepWeight * max(push.preExposure, 1.0e-6) > 5.0e-5)) {
+        return float3(0.0);
+    }
+    float shadowMax = dist - sourceRadius - 0.05;
+    if (shadowMax > 0.02) {
+        VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax,
+                l.excludeSelf);
+        contribution *= vis.transmittance;
+    }
+    float3 sum = contribution * (strength * weightScale);
     return min(max(acesCgToBt709(sum), float3(0.0)), float3(HALF_MAX));
 }
 
@@ -2201,7 +2208,7 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
 
     int quality = qualityOverride >= 0 ? clamp(qualityOverride, 0, 2)
             : clamp(int(push.weatherFogExtra.x), 0, 2);
-    int steps = 4 + quality * 4;
+    int steps = quality == 0 ? 4 : (quality == 1 ? 6 : 10);
     float dt = (end - start) / float(steps);
     float baseY = weatherFogBaseY(push);
     float densityBase = max(push.weatherFog.x, 0.0);
@@ -2256,16 +2263,10 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
     // into local cones; with static-only cones (or no candidates) the midpoint dynamic sum remains
     // so long-segment held/entity lights are not lost from cave dust or mist.
     bool localDynamicActive = localCones && localLights.dynamicCount > 0;
-    float3 caveSource = caveOn
-            ? weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, !localDynamicActive)
-            : float3(0.0);
+    float3 caveSource = float3(0.0);
+    bool caveSourceComputed = false;
     float3 mistSource = float3(0.0);
-    if (mistOn) {
-        float3 baseMist = surfaceOn ? fogSource
-                : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, fogMid);
-        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, !localDynamicActive) * 0.65,
-                float3(HALF_MAX));
-    }
+    bool mistSourceComputed = false;
 
     float transmittance = 1.0;
     float3 color = float3(0.0);
@@ -2282,6 +2283,22 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
         float sigma = surfaceSigma + caveSigma + mistSigma;
         if (sigma <= 1.0e-7) {
             continue;
+        }
+        if (caveSigma > 0.0 && !caveSourceComputed) {
+            caveSource = weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr,
+                    !localDynamicActive);
+            caveSourceComputed = true;
+        }
+        if (mistSigma > 0.0 && !mistSourceComputed) {
+            if (!caveSourceComputed) {
+                caveSource = weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr,
+                        !localDynamicActive);
+                caveSourceComputed = true;
+            }
+            float3 baseMist = surfaceOn ? fogSource
+                    : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, fogMid);
+            mistSource = min(baseMist + caveSource * 0.65, float3(HALF_MAX));
+            mistSourceComputed = true;
         }
         float stepT = exp(-min(sigma * dt, 60.0));
         float3 source = (fogSource * surfaceSigma + caveSource * caveSigma + mistSource * mistSigma) / sigma;
@@ -2356,7 +2373,7 @@ WeatherFogSample weatherMarchFogSecondary(float3 ro, float3 rd, float tMin, floa
     }
 
     int quality = clamp(int(push.weatherFogExtra.x), 0, 2);
-    int steps = (end - start) < 48.0 ? 1 : (2 + quality * 2);
+    int steps = (end - start) < 64.0 ? 1 : 2;
     float dt = (end - start) / float(steps);
     float baseY = weatherFogBaseY(push);
     float densityBase = max(push.weatherFog.x, 0.0);
@@ -2377,16 +2394,10 @@ WeatherFogSample weatherMarchFogSecondary(float3 ro, float3 rd, float tMin, floa
     float3 fogSource = surfaceOn
             ? weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, fogMid)
             : float3(0.0);
-    float3 caveSource = caveOn
-            ? weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, true)
-            : float3(0.0);
+    float3 caveSource = float3(0.0);
+    bool caveSourceComputed = false;
     float3 mistSource = float3(0.0);
-    if (mistOn) {
-        float3 baseMist = surfaceOn ? fogSource
-                : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, fogMid);
-        mistSource = min(baseMist + weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, true) * 0.65,
-                float3(HALF_MAX));
-    }
+    bool mistSourceComputed = false;
 
     float transmittance = 1.0;
     float3 color = float3(0.0);
@@ -2404,6 +2415,20 @@ WeatherFogSample weatherMarchFogSecondary(float3 ro, float3 rd, float tMin, floa
         if (sigma <= 1.0e-7) {
             continue;
         }
+        if (caveSigma > 0.0 && !caveSourceComputed) {
+            caveSource = weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, true);
+            caveSourceComputed = true;
+        }
+        if (mistSigma > 0.0 && !mistSourceComputed) {
+            if (!caveSourceComputed) {
+                caveSource = weatherCaveDustSource(push, state, rd, fogMid, dynamicLightAddr, true);
+                caveSourceComputed = true;
+            }
+            float3 baseMist = surfaceOn ? fogSource
+                    : weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, fogMid);
+            mistSource = min(baseMist + caveSource * 0.65, float3(HALF_MAX));
+            mistSourceComputed = true;
+        }
         float stepT = exp(-min(sigma * dt, 60.0));
         float3 source = (fogSource * surfaceSigma + caveSource * caveSigma + mistSource * mistSigma) / sigma;
         color += transmittance * source * (1.0 - stepT);
@@ -2418,26 +2443,15 @@ WeatherFogSample weatherMarchFogSecondary(float3 ro, float3 rd, float tMin, floa
         float tailLimit = max(fogLimit, 512.0);
         float tailEnd = min(tMax, fogLimit + tailLimit);
         float tailLen = tailEnd - fogLimit;
-        int tailSamples = 1 + quality;
-        float tailDt = tailLen / float(tailSamples);
-        [loop]
-        for (int j = 0; j < tailSamples; j++) {
-            float t = fogLimit + (float(j) + 0.5) * tailDt;
-            float3 p = ro + rd * t;
-            float surfaceSigma;
-            float caveSigma;
-            weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
-                    surfaceSigma, caveSigma);
-            if (surfaceSigma <= 1.0e-7) {
-                continue;
-            }
-            float stepT = exp(-min(surfaceSigma * tailDt, 60.0));
+        float3 p = ro + rd * (fogLimit + 0.5 * tailLen);
+        float surfaceSigma;
+        float caveSigma;
+        weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
+                surfaceSigma, caveSigma);
+        if (surfaceSigma > 1.0e-7) {
+            float stepT = exp(-min(surfaceSigma * tailLen, 60.0));
             color += transmittance * fogSource * (1.0 - stepT);
             transmittance *= stepT;
-            if (transmittance < 0.01) {
-                transmittance = 0.0;
-                break;
-            }
         }
     }
 
@@ -2552,43 +2566,38 @@ public WeatherMediaSample weatherCompositeSecondarySegmentAt(float3 ro, float3 r
     media.transmittance = 1.0;
     tMax = max(tMax, 0.0);
     float fogLimit = min(max(push.weatherFog.w, 0.0), tMax);
-    bool marchVolumetricClouds = rayConeSpread < 0.04 && tMax >= 64.0;
-    WeatherCloudSample low;
-    WeatherCloudSample high;
-    if (!marchVolumetricClouds) {
-        low = weatherApproxDiffuseCloudDeck(ro, rd, tMax, push, state, light, false,
-                skyViewLut, cloudTransmittanceMap);
-        high = weatherApproxDiffuseCloudDeck(ro, rd, tMax, push, state, light, true,
-                skyViewLut, cloudTransmittanceMap);
-    } else {
-        low = weatherMarchDeckInternalAt(ro, rd, state, light, rayConeSpread, tMax, false, true,
-                true, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr,
-                jitterPixel);
-        high = weatherMarchDeckInternalAt(ro, rd, state, light, rayConeSpread, tMax, true, true,
-                true, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr,
-                jitterPixel);
-    }
+    WeatherCloudSample low = weatherApproxDiffuseCloudDeck(ro, rd, tMax, push, state, light, false,
+            skyViewLut, cloudTransmittanceMap);
+    WeatherCloudSample high = weatherApproxDiffuseCloudDeck(ro, rd, tMax, push, state, light, true,
+            skyViewLut, cloudTransmittanceMap);
 
     if (low.intersects && high.intersects) {
         bool lowFirst = low.entryDistance <= high.entryDistance;
         WeatherCloudSample nearDeck = lowFirst ? low : high;
         WeatherCloudSample farDeck = lowFirst ? high : low;
+        if (lowFirst) {
+            media = weatherApplyDeck(media, farDeck);
+            media = weatherApplyDeck(media, nearDeck);
+            return weatherApplyFogSecondary(media, ro, rd, 0.0, min(fogLimit, nearDeck.entryDistance),
+                    push, state, light, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
+        }
         media = weatherApplyFogSecondary(media, ro, rd, farDeck.exitDistance, fogLimit, push, state,
                 light, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
         media = weatherApplyDeck(media, farDeck);
-        media = weatherApplyFogSecondary(media, ro, rd, nearDeck.exitDistance, farDeck.entryDistance,
-                push, state, light, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
         media = weatherApplyDeck(media, nearDeck);
-        return weatherApplyFogSecondary(media, ro, rd, 0.0, nearDeck.entryDistance, push, state,
-                light, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
+        return weatherApplyFogSecondary(media, ro, rd, 0.0, min(fogLimit, nearDeck.entryDistance),
+                push, state, light, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
     }
     if (low.intersects || high.intersects) {
         WeatherCloudSample deck = low.intersects ? low : high;
+        if (deck.entryDistance > 0.0) {
+            media = weatherApplyDeck(media, deck);
+            return weatherApplyFogSecondary(media, ro, rd, 0.0, min(fogLimit, deck.entryDistance),
+                    push, state, light, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
+        }
         media = weatherApplyFogSecondary(media, ro, rd, deck.exitDistance, fogLimit, push, state,
                 light, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
-        media = weatherApplyDeck(media, deck);
-        return weatherApplyFogSecondary(media, ro, rd, 0.0, deck.entryDistance, push, state,
-                light, skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
+        return weatherApplyDeck(media, deck);
     }
     return weatherApplyFogSecondary(media, ro, rd, 0.0, fogLimit, push, state, light,
             skyViewLut, dynamicLightAddr, cloudTransmittanceMap, worldPushAddr);
@@ -2631,7 +2640,7 @@ WeatherCloudSample weatherMarchDeckCloudOnlyAt(float3 ro, float3 rd, SkyState st
 
     int steps = weatherDeckSteps(push, high, rayConeSpread, t1 - t0);
     if (fastSecondary) {
-        steps = min(steps, 10);
+        steps = min(steps, 8);
     }
     if (steps <= 0) {
         return result;

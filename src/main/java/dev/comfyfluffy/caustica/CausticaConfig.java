@@ -921,7 +921,7 @@ public final class CausticaConfig {
             public static final IntSetting DEBUG_VIEW = intValue("caustica.rt.debugView", "composite.debug-view", 0);
             public static final IntSetting SPP = intAtLeast("caustica.rt.spp", "composite.spp", 1, 1);
             public static final IntSetting MAX_BOUNCES =
-                    clampedInt("caustica.rt.maxBounces", "composite.max-bounces", 4, 2, 8);
+                    clampedInt("caustica.rt.maxBounces", "composite.max-bounces", 3, 2, 8);
             public static final BooleanSetting WATER_WAVES =
                     bool("caustica.rt.waterWaves", "composite.water-waves", true);
             // Sun/moon angular radii and the noon south tilt moved into the versioned look package
@@ -1140,7 +1140,7 @@ public final class CausticaConfig {
             public static final BooleanSetting CLOUD_BLENDED_STYLE =
                     bool("caustica.rt.weather.cloudBlendedStyle", "clouds.blended-style", true);
             public static final IntSetting CLOUD_STEPS =
-                    clampedInt("caustica.rt.weather.cloudSteps", "clouds.steps", 24, 8, 64);
+                    clampedInt("caustica.rt.weather.cloudSteps", "clouds.steps", 16, 8, 64);
             public static final IntSetting CLOUD_LIGHT_STEPS =
                     clampedInt("caustica.rt.weather.cloudLightSteps", "clouds.light-steps", 4, 0, 16);
             public static final FloatSetting WIND_SPEED =
@@ -1575,12 +1575,11 @@ public final class CausticaConfig {
         }
 
         /**
-         * NVIDIA Reflex ({@code VK_NV_low_latency2}). Default off; gated additionally by device support.
-         * The renderer configures the swapchain latency mode, paces frames with {@code vkLatencySleepNV},
-         * and emits simulation, render-submit, and present latency markers.
+         * NVIDIA Reflex ({@code VK_NV_low_latency2}). Enabled by default when the Vulkan device
+         * advertises {@code VK_NV_low_latency2}; ignored on unsupported hardware/drivers.
          */
         public static final class Reflex {
-            public static final BooleanSetting ENABLED = bool("caustica.rt.reflex", "reflex.enabled", false);
+            public static final BooleanSetting ENABLED = bool("caustica.rt.reflex", "reflex.enabled", true);
             public static final BooleanSetting LOW_LATENCY_BOOST =
                     bool("caustica.rt.reflex.boost", "reflex.low-latency-boost", false);
             public static final IntSetting MINIMUM_INTERVAL_US =

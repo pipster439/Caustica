@@ -42,7 +42,9 @@ public final class RtHdrCompositePipeline {
     private static final String HDR_SHADER_DIR = "/caustica/shaders/pipelines/hdr_composite/";
     private static final String SDR_SHADER_DIR = "/caustica/shaders/pipelines/sdr_ui_composite/";
     private static final int PUSH_BYTES = Float.BYTES; // float uiNits
-    public static final int SLOT_COUNT = 1 + RtDlssFg.MAX_MULTI_FRAME_COUNT;
+    /** Dedicated descriptor slot for compositing the first-person hand into the HDR world before FG hudless capture. */
+    public static final int SLOT_HAND = 1 + RtDlssFg.MAX_MULTI_FRAME_COUNT;
+    public static final int SLOT_COUNT = SLOT_HAND + 1;
 
     private final RtContext ctx;
     private final long descriptorSetLayout;

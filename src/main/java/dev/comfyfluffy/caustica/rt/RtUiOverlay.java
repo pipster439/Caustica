@@ -55,6 +55,7 @@ public final class RtUiOverlay {
             .build();
 
     private static TextureTarget overlay;
+    private static TextureTarget handTarget;
     private static boolean usedThisFrame;
     private static boolean compositeFailed;
     // The overlay is cleared once per frame, before the first thing that renders into it (RT world overlays,
@@ -179,6 +180,49 @@ public final class RtUiOverlay {
     }
 
     /**
+     * Redirects first-person hand rendering into a dedicated transparent RGBA8+D32 target so DLSS-FG
+     * can composite the hand into the world target before hudless capture and patch FG depth/motion
+     * guides without mixing the hand into the static 2D UI overlay.
+     */
+    public static TextureTarget beginHandRedirect(RenderTarget main) {
+        TextureTarget target = ensureHandSized(main);
+        CommandEncoder enc = RenderSystem.getDevice().createCommandEncoder();
+        if (target.useDepth && target.getDepthTexture() != null) {
+            enc.clearColorAndDepthTextures(target.getColorTexture(), TRANSPARENT, target.getDepthTexture(), 0.0);
+        } else {
+            enc.clearColorTexture(target.getColorTexture(), TRANSPARENT);
+        }
+        RenderSystem.outputColorTextureOverride = target.getColorTextureView();
+        RenderSystem.outputDepthTextureOverride = target.getDepthTextureView();
+        return target;
+    }
+
+    public static void endHandRedirect() {
+        RenderSystem.outputColorTextureOverride = null;
+        RenderSystem.outputDepthTextureOverride = null;
+    }
+
+    /** Composites a premultiplied transparent target (such as the FG hand target) over {@code main}. */
+    public static void compositeHandOverMain(RenderTarget main, TextureTarget hand) {
+        if (main == null || main.getColorTextureView() == null
+                || hand == null || hand.getColorTextureView() == null) {
+            return;
+        }
+        CommandEncoder enc = RenderSystem.getDevice().createCommandEncoder();
+        try (RenderPass pass = enc.createRenderPass(() -> "FG hand composite", main.getColorTextureView(), Optional.empty())) {
+            pass.setPipeline(COMPOSITE_PIPELINE);
+            RenderSystem.bindDefaultUniforms(pass);
+            pass.bindTexture("InSampler", hand.getColorTextureView(),
+                    RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
+            pass.draw(3, 1, 0, 0);
+        } catch (Throwable t) {
+            compositeFailed = true;
+            org.slf4j.LoggerFactory.getLogger("Caustica")
+                    .error("FG hand composite failed; disabling overlay", t);
+        }
+    }
+
+    /**
      * Composite the overlay over the real main target. Called once per frame from {@code GameRendererMixin}
      * after {@code GuiRenderer.render} returns (the {@code GuiRenderer.draw} TAIL did not fire on in-game HUD
      * frames). A compile/render failure latches the overlay off rather than crashing the frame.
@@ -221,6 +265,15 @@ public final class RtUiOverlay {
         return overlay;
     }
 
+    private static TextureTarget ensureHandSized(RenderTarget main) {
+        if (handTarget == null) {
+            handTarget = new TextureTarget("caustica FG hand", main.width, main.height, true, GpuFormat.RGBA8_UNORM);
+        } else if (handTarget.width != main.width || handTarget.height != main.height) {
+            handTarget.resize(main.width, main.height);
+        }
+        return handTarget;
+    }
+
     public static void destroy() {
         RenderSystem.outputColorTextureOverride = null;
         RenderSystem.outputDepthTextureOverride = null;
@@ -229,6 +282,10 @@ public final class RtUiOverlay {
         if (overlay != null) {
             overlay.destroyBuffers();
             overlay = null;
+        }
+        if (handTarget != null) {
+            handTarget.destroyBuffers();
+            handTarget = null;
         }
     }
 }

@@ -12,6 +12,7 @@ import it.unimi.dsi.fastutil.longs.LongList;
 import net.minecraft.client.Minecraft;
 
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.KHRSurface;
 import org.lwjgl.vulkan.KHRSwapchain;
 import org.lwjgl.vulkan.KHRSynchronization2;
 import org.lwjgl.vulkan.VK10;
@@ -51,21 +52,80 @@ import java.nio.LongBuffer;
 public final class RtFramePresenter {
     public static final RtFramePresenter INSTANCE = new RtFramePresenter();
 
-    /**
-     * Swapchain capacity requested from {@code VulkanGpuSurface.configure}: one image for Minecraft's
-     * real frame + up to three DLSS-MFG generated frames (4x) + one slack image so acquiring the extra
-     * frames never drains the swapchain and stalls inside {@code vkAcquireNextImageKHR}.
-     */
+    /** Maximum swapchain image count needed for 4x MFG (1 real + 3 generated + 1 display scanout). */
     public static final int REQUIRED_SWAPCHAIN_MIN_IMAGE_COUNT = 1 + RtDlssFg.MAX_MULTI_FRAME_COUNT + 1;
 
     private static final long ACQUIRE_TIMEOUT_NS = 1_000_000_000L;
 
     private static final long LOG_INTERVAL_NS = 1_000_000_000L;
+    private static final long IMMEDIATE_PACE_MIN_GAP_NS = 250_000L;
+    private static final long IMMEDIATE_PACE_MAX_STEP_NS = 1_500_000L;
+
+    /**
+     * Minimum swapchain images needed for the active frame-generation setting. When FG is disabled
+     * returns {@code 0} so the surface keeps its native low-latency image count instead of queuing
+     * 5+ buffers; when FG is enabled returns {@code 1 (real) + generatedCount + 1 (scanout)}.
+     */
+    public static int requiredSwapchainMinImageCount(boolean fgEnabled, int multiFrameCount) {
+        if (!fgEnabled) {
+            return 0;
+        }
+        int clamped = Math.clamp(multiFrameCount, 1, RtDlssFg.MAX_MULTI_FRAME_COUNT);
+        return 1 + clamped + 1;
+    }
+
+    /**
+     * Resolve the lowest-latency swapchain present mode compatible with the user's VSync preference
+     * and the surface's advertised modes. When FG is off, preserves {@code requestedMode}. When FG
+     * is on:
+     * <ul>
+     *   <li>VSync on ({@code FIFO}): prefers {@code FIFO_RELAXED} when supported to prevent
+     *       double-vblank stalls on late frames, otherwise keeps {@code FIFO}.</li>
+     *   <li>VSync off ({@code IMMEDIATE}/{@code MAILBOX}): prefers {@code IMMEDIATE} (with
+     *       inter-present pacing) instead of forcing strict 60Hz/refresh-locked {@code FIFO},
+     *       falling back to {@code FIFO_RELAXED} or {@code FIFO} only if {@code IMMEDIATE} is
+     *       unsupported.</li>
+     * </ul>
+     */
+    public static int selectSwapchainPresentMode(boolean fgEnabled, int requestedMode, int[] supportedModes) {
+        if (!fgEnabled) {
+            return requestedMode;
+        }
+        if (requestedMode == KHRSurface.VK_PRESENT_MODE_FIFO_KHR
+                || requestedMode == KHRSurface.VK_PRESENT_MODE_FIFO_RELAXED_KHR) {
+            if (containsMode(supportedModes, KHRSurface.VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
+                return KHRSurface.VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+            }
+            return KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
+        }
+        if (containsMode(supportedModes, KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR)) {
+            return KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR;
+        }
+        if (containsMode(supportedModes, KHRSurface.VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
+            return KHRSurface.VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+        }
+        return KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
+    }
+
+    private static boolean containsMode(int[] modes, int target) {
+        if (modes == null) {
+            return false;
+        }
+        for (int mode : modes) {
+            if (mode == target) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private long[] acquireSemaphores = new long[0];
     private int acquireCursor;
     private boolean failed;
     private boolean loggedCapacityClamp;
+    private int activePresentMode = KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
+    private long lastFlushNanos;
+    private long emaFrameIntervalNs = 16_666_667L;
 
     // Frames acquired + recorded this frame, awaiting present at present() HEAD (after MC's submit flush).
     private int[] pendingImageIndex = new int[0];
@@ -81,6 +141,15 @@ public final class RtFramePresenter {
     private int interpFallbackInWindow;
 
     private RtFramePresenter() {
+    }
+
+    /** Record the live swapchain present mode configured by {@code VulkanGpuSurfaceMixin}. */
+    public void setActivePresentMode(int presentMode) {
+        this.activePresentMode = presentMode;
+    }
+
+    public int activePresentMode() {
+        return activePresentMode;
     }
 
     /** Whether FG extra-present should run this frame (enabled, available, in a world). */
@@ -187,7 +256,20 @@ public final class RtFramePresenter {
             pendingCount = 0;
             return;
         }
+        long now = System.nanoTime();
+        if (lastFlushNanos != 0L) {
+            long dt = now - lastFlushNanos;
+            if (dt >= 1_000_000L && dt <= 200_000_000L) {
+                emaFrameIntervalNs = (emaFrameIntervalNs * 7L + dt) / 8L;
+            }
+        }
+        lastFlushNanos = now;
+
         if (!failed && pendingCount != 0) {
+            boolean paceImmediate = activePresentMode == KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR;
+            long paceStepNs = paceImmediate
+                    ? Math.min(emaFrameIntervalNs / (pendingCount + 1L), IMMEDIATE_PACE_MAX_STEP_NS)
+                    : 0L;
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 for (int i = 0; i < pendingCount; i++) {
                     VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default();
@@ -197,6 +279,9 @@ public final class RtFramePresenter {
                     present.pImageIndices(stack.ints(pendingImageIndex[i]));
                     RtReflex.INSTANCE.presentWithMarkers(presentQueue, device.vkDevice(), swapchain, present, false);
                     presentedThisFrame++;
+                    if (paceStepNs >= IMMEDIATE_PACE_MIN_GAP_NS) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(paceStepNs);
+                    }
                 }
             } catch (Throwable t) {
                 failed = true;
@@ -338,6 +423,9 @@ public final class RtFramePresenter {
         pendingCount = 0;
         failed = false;
         loggedCapacityClamp = false;
+        activePresentMode = KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
+        lastFlushNanos = 0L;
+        emaFrameIntervalNs = 16_666_667L;
         logWindowStartNs = 0L;
         realFramesInWindow = 0;
         generatedFramesInWindow = 0;

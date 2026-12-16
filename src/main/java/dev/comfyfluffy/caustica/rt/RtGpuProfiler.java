@@ -19,8 +19,8 @@ final class RtGpuProfiler {
     private static final long LOG_INTERVAL_NANOS = 1_000_000_000L;
 
     static final String[] PASS_NAMES = {
-            "tlas", "skyLut", "primary", "cloudMap", "fogHalf", "camMedia",
-            "risPool", "restirGi", "indirect", "dlssRr", "exposure", "rain", "bloom", "display", "copy"
+            "tlas", "skyLut", "cloudMap", "primary", "fogHalf", "risPool",
+            "restirGi", "camMedia", "indirect", "dlssRr", "rain", "exposure", "bloom", "display", "copy"
     };
 
     private static final int QUERY_COUNT = PASS_NAMES.length + 1;

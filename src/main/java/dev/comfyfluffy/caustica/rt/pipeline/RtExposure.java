@@ -236,10 +236,10 @@ public final class RtExposure {
         try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "exposure histogram clear")) {
             VK10.vkCmdFillBuffer(cmd, histogram.handle, 0, histogram.size, 0);
         }
-        VulkanCommandEncoder.memoryBarrier(cmd, stack);
+        dev.comfyfluffy.caustica.rt.RtBarriers.transferToCompute(cmd, stack);
         AutoConfig config = autoConfig();
         pipeline.dispatchHistogram(cmd, traceColor.width, traceColor.height, config);
-        VulkanCommandEncoder.memoryBarrier(cmd, stack);
+        dev.comfyfluffy.caustica.rt.RtBarriers.computeToCompute(cmd, stack);
         pipeline.dispatchResolve(cmd, config, frameTimeSeconds());
         logDiagnosticsIfDue();
     }

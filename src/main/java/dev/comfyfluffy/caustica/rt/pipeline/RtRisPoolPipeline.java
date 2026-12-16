@@ -158,7 +158,6 @@ public final class RtRisPoolPipeline {
             push.write(bytes);
             VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes);
             VK10.vkCmdDispatch(cmd, tilesX, tilesY, 1);
-            VulkanCommandEncoder.memoryBarrier(cmd, stack);
         }
     }
 

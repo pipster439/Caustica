@@ -235,19 +235,6 @@ public final class RtCloudMapPipeline {
                     pushConstants);
             VK10.vkCmdDispatch(cmd, (image.width + GROUP_SIZE - 1) / GROUP_SIZE,
                     (image.height + GROUP_SIZE - 1) / GROUP_SIZE, 1);
-            // The baked map is consumed by the half-resolution fog compute pass and the indirect
-            // ray-tracing shaders; synchronize just those stages instead of stalling all commands
-            // on a full memory barrier.
-            VkMemoryBarrier2.Buffer barrier = VkMemoryBarrier2.calloc(1, stack).sType$Default();
-            barrier.get(0)
-                    .srcStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR)
-                    .srcAccessMask(KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR)
-                    .dstStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
-                            | KHRSynchronization2.VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR)
-                    .dstAccessMask(KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR);
-            VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default()
-                    .pMemoryBarriers(barrier);
-            KHRSynchronization2.vkCmdPipelineBarrier2KHR(cmd, dependency);
         }
     }
 

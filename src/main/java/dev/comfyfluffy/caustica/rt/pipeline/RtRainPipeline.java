@@ -374,7 +374,6 @@ public final class RtRainPipeline {
                     0, pushBytes);
             VK10.vkCmdDispatch(cmd, (output.width + GROUP_SIZE - 1) / GROUP_SIZE,
                     (output.height + GROUP_SIZE - 1) / GROUP_SIZE, 1);
-            VulkanCommandEncoder.memoryBarrier(cmd, stack);
         }
     }
 

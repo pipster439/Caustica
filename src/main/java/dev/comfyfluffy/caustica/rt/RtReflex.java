@@ -56,10 +56,15 @@ public final class RtReflex {
     public static final int MARKER_RENDERSUBMIT_END = NVLowLatency2.VK_LATENCY_MARKER_RENDERSUBMIT_END_NV;
     public static final int MARKER_PRESENT_START = NVLowLatency2.VK_LATENCY_MARKER_PRESENT_START_NV;
     public static final int MARKER_PRESENT_END = NVLowLatency2.VK_LATENCY_MARKER_PRESENT_END_NV;
+    public static final int MARKER_OUT_OF_BAND_PRESENT_START =
+            NVLowLatency2.VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_START_NV;
+    public static final int MARKER_OUT_OF_BAND_PRESENT_END =
+            NVLowLatency2.VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END_NV;
 
     private static final long SLEEP_WAIT_TIMEOUT_NS = 200_000_000L; // 200ms: generous, never expected to hit
 
     private long timelineSemaphore;
+    private long sleepCounter;
     private long counter;
     private long presentCounter;
     private long sleepModeSwapchain; // swapchain applySleepMode was last successfully called for; 0 = none yet
@@ -139,23 +144,27 @@ public final class RtReflex {
         if (!enabled() || failed || swapchain == 0L || swapchain != sleepModeSwapchain || timelineSemaphore == 0L) {
             return;
         }
-        counter++;
+        sleepCounter++;
+        // Reserve the real frame's presentID ahead of any out-of-band FG generated presents so
+        // SIMULATION_START/END, RENDERSUBMIT_START/END, PRESENT_START/END, and VkPresentIdKHR
+        // all share the exact same ID for the real frame while keeping all presentIDs strictly increasing.
+        int expectedGenerated = RtFramePresenter.INSTANCE.isActive()
+                ? dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg.INSTANCE.effectiveMultiFrameCount() : 0;
+        counter = Math.max(counter + 1L, presentCounter + 1L + expectedGenerated);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkLatencySleepInfoNV sleepInfo = VkLatencySleepInfoNV.calloc(stack).sType$Default()
-                    .signalSemaphore(timelineSemaphore).value(counter);
+                    .signalSemaphore(timelineSemaphore).value(sleepCounter);
             int r = NVLowLatency2.vkLatencySleepNV(device, swapchain, sleepInfo);
             if (r != VK10.VK_SUCCESS) {
                 throw new IllegalStateException("vkLatencySleepNV failed: " + r);
             }
             VkSemaphoreWaitInfo waitInfo = VkSemaphoreWaitInfo.calloc(stack).sType$Default()
                     .semaphoreCount(1)
-                    .pSemaphores(stack.longs(timelineSemaphore)).pValues(stack.longs(counter));
+                    .pSemaphores(stack.longs(timelineSemaphore)).pValues(stack.longs(sleepCounter));
             r = VK12.vkWaitSemaphores(device, waitInfo, SLEEP_WAIT_TIMEOUT_NS);
             if (r != VK10.VK_SUCCESS) {
-                // A single missed wait just skips pacing for this frame — not fatal, worth knowing about if
-                // it happens constantly (would mean the driver never signals, which needs investigating).
                 CausticaMod.LOGGER.warn("Reflex: vkWaitSemaphores({}) returned {}; pacing skipped this frame",
-                        counter, r);
+                        sleepCounter, r);
             }
         } catch (Throwable t) {
             failed = true;
@@ -211,11 +220,16 @@ public final class RtReflex {
         if (!reflexActive) {
             return KHRSwapchain.vkQueuePresentKHR(queue, presentInfo);
         }
-        long presentId = advancePresentId();
+        long presentId;
         if (markRenderSubmitEnd) {
+            presentId = Math.max(presentCounter + 1L, counter);
+            presentCounter = presentId;
             marker(device, swapchain, MARKER_RENDERSUBMIT_END, presentId);
+            marker(device, swapchain, MARKER_PRESENT_START, presentId);
+        } else {
+            presentId = advancePresentId();
+            marker(device, swapchain, MARKER_OUT_OF_BAND_PRESENT_START, presentId);
         }
-        marker(device, swapchain, MARKER_PRESENT_START, presentId);
         int result;
         if (RtDeviceBringup.presentIdEnabled()) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -229,7 +243,9 @@ public final class RtReflex {
         } else {
             result = KHRSwapchain.vkQueuePresentKHR(queue, presentInfo);
         }
-        marker(device, swapchain, MARKER_PRESENT_END, presentId);
+        marker(device, swapchain,
+                markRenderSubmitEnd ? MARKER_PRESENT_END : MARKER_OUT_OF_BAND_PRESENT_END,
+                presentId);
         return result;
     }
 
@@ -242,6 +258,7 @@ public final class RtReflex {
             timelineSemaphore = 0L;
         }
         sleepModeSwapchain = 0L;
+        sleepCounter = 0L;
         counter = 0L;
         presentCounter = 0L;
         lastBoost = false;

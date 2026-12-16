@@ -855,4 +855,13 @@ final class CausticaConfigTest {
             lodDynamicLights.set(previousLodDynamic);
         }
     }
+
+    @Test
+    void performanceBalancedDefaultsMatchCurrentPreset() {
+        CausticaConfig.ensureRegistered();
+        assertEquals(3, CausticaConfig.Rt.Composite.MAX_BOUNCES.defaultValue());
+        assertEquals(16, CausticaConfig.Rt.Weather.CLOUD_STEPS.defaultValue());
+        assertEquals(0, CausticaConfig.Rt.DlssRr.QUALITY.defaultValue());
+        assertEquals(true, CausticaConfig.Rt.Reflex.ENABLED.defaultValue());
+    }
 }

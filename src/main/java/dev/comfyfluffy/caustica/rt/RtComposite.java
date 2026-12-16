@@ -1,6 +1,7 @@
 package dev.comfyfluffy.caustica.rt;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
@@ -72,6 +73,7 @@ import dev.comfyfluffy.caustica.rt.pipeline.RtDisplayPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
 import dev.comfyfluffy.caustica.rt.pipeline.RtDlssRr;
 import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
+import dev.comfyfluffy.caustica.rt.pipeline.RtHandFgGuidePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtHdrCompositePipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRainPipeline;
 import dev.comfyfluffy.caustica.rt.pipeline.RtRisPoolPipeline;
@@ -262,6 +264,7 @@ public final class RtComposite {
     private RtImage fgHdrHudlessImage;
     // Step C.2: composites the combined UI overlay over hdrDisplayImage at paper white, just before present.
     private RtHdrCompositePipeline hdrCompositePipeline;
+    private RtHandFgGuidePipeline handFgGuidePipeline;
     private long hdrUiSampler;
 
     private static final class PushSlot {
@@ -1419,6 +1422,9 @@ public final class RtComposite {
             // old Vulkan handles, so invalidate explicitly instead of relying on handle equality.
             rainPipeline.invalidateImageBindings();
         }
+        if (handFgGuidePipeline != null) {
+            handFgGuidePipeline.invalidateBindings();
+        }
         if (risPoolPipeline != null) {
             risPoolPipeline.setDepthImage(gDepth.view);
         }
@@ -1977,7 +1983,7 @@ public final class RtComposite {
                 try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("entity.blasRecord")) {
                     RtAccel.recordBlasBuilds(ctx, cmd, fe.blas());
                 }
-                VulkanCommandEncoder.memoryBarrier(cmd, stack); // entity BLAS writes visible to the TLAS build
+                RtBarriers.asBuildToAsBuild(cmd, stack);
             }
             RtAccel.PreparedTlas frameTlas;
             try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("frame.prepareTlas")) {
@@ -1989,14 +1995,9 @@ public final class RtComposite {
             try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("frame.recordTlas")) {
                 RtAccel.recordTlasBuild(ctx, cmd, frameTlas);
             }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack); // TLAS build visible to the trace
             gpuProfiler.mark(cmd, 0);
 
             // Push the BDA ring slot's address plus the small hot subset used directly by the shaders.
-            // Every 64-bit device address the trace needs lives here, not behind worldPushAddr: the
-            // section/entity/material tables are read from world.rahit/world.rchit, which never load
-            // WorldPush at all, and the RIS light buffers are read from world.rgen's hot inner loop, so
-            // none of them should cost an extra BDA dereference to find.
             RtReservoirBuffer.Frame reservoirFrame = reservoirs.beginFrame(graphicsUse);
             RtGiReservoirBuffer.Frame giReservoirFrame = giReservoirs.beginFrame(graphicsUse);
             RtRisPool.Frame risPoolFrame = risPool.beginFrame(graphicsUse);
@@ -2030,30 +2031,29 @@ public final class RtComposite {
                     restirGiOn ? giReservoirFrame.previousAddress() : 0L,
                     restirGiOn ? giReservoirFrame.currentAddress() : 0L,
                     restirGiConfig).write(pushConstants);
-            // Sky LUTs, from the same WorldPush slot the trace is about to read: the sky the LUT holds and
-            // the sky the frame shades are built from one set of angles, not two. Recorded here (after the
-            // push flush, before the trace) so the miss shader's very first fetch sees this frame's dome.
+            // Sky LUTs and the cloud transmittance map depend only on WorldPush (and the static
+            // transmittance LUT), so both overlap with the TLAS build and share one pre-primary barrier.
             try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("frame.skyLut")) {
                 skyLut.record(cmd, pushBuf.deviceAddress);
             }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack); // sky LUT writes visible to raygen/miss
             gpuProfiler.mark(cmd, 1);
-
-            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world primary trace");
-                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.tracePrimary")) {
-                active.trace(cmd, renderW, renderH, pushConstants, 0);
-            }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack); // continuation/guide writes visible to pass B
-            gpuProfiler.mark(cmd, 2);
-            // The cloud map is only consumed by the half-res fog compute and indirect trace, so it is
-            // recorded after the primary trace instead of stalling the primary trace behind its barrier.
             if (cloudMapActive) {
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "cloud map");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.cloudMap")) {
                     cloudMapPipeline.dispatch(cmd, pushConstants);
                 }
             }
+            RtBarriers.prePrimaryToTraceAndCompute(cmd, stack);
+            gpuProfiler.mark(cmd, 2);
+
+            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world primary trace");
+                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.tracePrimary")) {
+                active.trace(cmd, renderW, renderH, pushConstants, 0);
+            }
+            RtBarriers.rtToComputeAndRt(cmd, stack);
             gpuProfiler.mark(cmd, 3);
+            // fogHalfRes, risPool, and restirGi depend only on primary outputs and overlap without
+            // intervening barriers. cameraMedia waits only for fogHalfRes via a compute-to-compute barrier.
             if (fogHalfResActive) {
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "fog half-res");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.fogHalfRes")) {
@@ -2064,14 +2064,6 @@ public final class RtComposite {
                 }
             }
             gpuProfiler.mark(cmd, 4);
-            if (cameraMediaActive) {
-                try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "camera media");
-                     RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.cameraMedia")) {
-                    cameraMediaPipeline.setTlas(frameTlas.accel.handle, graphicsUse, graphicsUseWaiter);
-                    cameraMediaPipeline.dispatch(cmd, pushConstants, renderW, renderH);
-                }
-            }
-            gpuProfiler.mark(cmd, 5);
             if (risPoolOn) {
                 try (RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.risPool")) {
                     risPoolPipeline.dispatch(cmd,
@@ -2083,7 +2075,8 @@ public final class RtComposite {
                             RtRisPool.tilesX(renderW), RtRisPool.tilesY(renderH));
                 }
             }
-            gpuProfiler.mark(cmd, 6);
+            gpuProfiler.mark(cmd, 5);
+            boolean restirGiDispatched = false;
             if (restirGiOn && CausticaConfig.Rt.Composite.MAX_BOUNCES.value() >= 1) {
                 int giW = RtGiReservoirBuffer.resolutionWidth(renderW,
                         CausticaConfig.Rt.Lights.RESTIR_GI_QUALITY.value(),
@@ -2095,14 +2088,28 @@ public final class RtComposite {
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.traceRestirGi")) {
                     active.trace(cmd, giW, giH, pushConstants, 2);
                 }
-                VulkanCommandEncoder.memoryBarrier(cmd, stack); // GI reservoirs visible to indirect trace
+                restirGiDispatched = true;
+            }
+            gpuProfiler.mark(cmd, 6);
+            if (cameraMediaActive) {
+                if (fogHalfResActive) {
+                    RtBarriers.computeToCompute(cmd, stack);
+                }
+                try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "camera media");
+                     RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.cameraMedia")) {
+                    cameraMediaPipeline.setTlas(frameTlas.accel.handle, graphicsUse, graphicsUseWaiter);
+                    cameraMediaPipeline.dispatch(cmd, pushConstants, renderW, renderH);
+                }
+            }
+            if (fogHalfResActive || risPoolOn || restirGiDispatched || cameraMediaActive) {
+                RtBarriers.computeAndRtToRt(cmd, stack);
             }
             gpuProfiler.mark(cmd, 7);
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "world indirect trace");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.traceIndirect")) {
                 active.trace(cmd, renderW, renderH, pushConstants, 1);
             }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack); // RT writes visible to DLSS reads
+            RtBarriers.rtToComputeAndTransfer(cmd, stack);
             gpuProfiler.mark(cmd, 8);
             // DLSS-RR denoise + upscale. The RT pass wrote noisy color (render res) + guides;
             // RR reads them and writes the display-res denoised result straight into rrOutput.
@@ -2117,42 +2124,20 @@ public final class RtComposite {
 
             // When DLSS-RR did not produce the display-res image (disabled or a runtime failure), bring
             // the render-res trace up to display res with a linear blit so the display mapper and
-            // downstream debug pass always have a valid display-res scene image. With RR off
-            // render == display, so this is a 1:1 copy.
+            // downstream debug pass always have a valid display-res scene image.
             if (!rrDone) {
-                VulkanCommandEncoder.memoryBarrier(cmd, stack);
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "fallback upscale");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.upscale")) {
                     blitUpscale(cmd, stack, output, rrOutput);
                 }
             }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack); // rrOutput visible to exposure histogram
+            RtBarriers.reconstructToPostCompute(cmd, stack);
             gpuProfiler.mark(cmd, 9);
 
-            // Auto-exposure meters rrOutput (the post-RR, denoised/converged image), not the raw
-            // pre-RR trace: RR has no notion of exposure (DLSS-RR Integration Guide §3.7 — ignore
-            // exposure/auto-exposure/sharpness entirely for RR), so this is purely our own metering
-            // choice, independent of RR's pipeline placement. Metering the noisy pre-RR buffer made
-            // the histogram's log-luminance average biased by Monte-Carlo noise (Jensen's inequality
-            // on the concave log()), so the computed exposure drifted with SPP; rrOutput is stable
-            // regardless of SPP, keeping exposure consistent.
-            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "exposure");
-                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.exposure")) {
-                exposure.record(ctx, cmd, stack, rrOutput, gDepth, gAlbedo);
-                exposure.recordStateReadback(cmd, stack);
-            }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack); // exposure image visible to the display mapper
-            gpuProfiler.mark(cmd, 10);
-
-            // Rain is a display-res procedural composite after reconstruction and before bloom. The
-            // scene image stays pre-exposed; the shader adds pre-exposed rain radiance and the display
-            // stage divides the shared pre-exposure out exactly once.
+            // Rain composite and auto-exposure both consume rrOutput independently and overlap before
+            // the shared barrier feeding bloom and display mapping.
             RtImage displayScene = rrOutput;
             if (precipitationComposite) {
-                // Single-buffered by design: this dispatch and every read of its output below are in
-                // this command buffer. encoder.execute() defers that buffer into the frame's
-                // graphics-queue submission; the next frame is submitted later on the same queue
-                // after the full end-of-frame barrier, so no ring buffer is required.
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "rain composite");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.rain")) {
                     rainPipeline.dispatch(cmd, pushBuf.deviceAddress, dynamicLights.bufferAddress(),
@@ -2163,6 +2148,14 @@ public final class RtComposite {
                 }
                 displayScene = rainPipeline.outputImage();
             }
+            gpuProfiler.mark(cmd, 10);
+
+            try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "exposure");
+                 RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.exposure")) {
+                exposure.record(ctx, cmd, stack, rrOutput, gDepth, gAlbedo);
+                exposure.recordStateReadback(cmd, stack);
+            }
+            RtBarriers.computeAndTransferToCompute(cmd, stack);
             gpuProfiler.mark(cmd, 11);
             displayPipeline.setImages(displayImage.view, displayScene.view, exposure.image().view,
                     hdrDisplayImage.view, sdrToneLut.view(), sdrToneLut.sampler(), hdrToneLut.view(),
@@ -2173,8 +2166,6 @@ public final class RtComposite {
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "bloom");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.bloom")) {
                 RtLookPackage.Bloom bloom = LOOK.bloom();
-                // The tent radius is in source texels, so it needs no resolution scaling: the pyramid's
-                // reach is set by its level count, and each level's texel already scales with the frame.
                 bloomPipeline.dispatch(cmd, bloomLevels,
                         bloom.thresholdSceneLinear(), bloom.softKneeFraction(), bloom.radius());
             }
@@ -2187,14 +2178,10 @@ public final class RtComposite {
                         true, lookLut.size, LOOK.bloom().strength() / bloomLevels.length);
             }
             hdrWrittenThisFrame = CausticaConfig.Rt.Hdr.enabled();
-            VulkanCommandEncoder.memoryBarrier(cmd, stack); // display output visible to debug composite
             gpuProfiler.mark(cmd, 13);
 
             if (debugView != 0) {
-                // Debug content is composited only after the real scene has completed trace, RR/fallback,
-                // exposure, and display mapping. It therefore observes the renderer without perturbing
-                // exposure history or feeding literal diagnostic colors through ACES. Debug presentation
-                // remains SDR for now; a PQ swapchain uses the existing SDR->PQ conversion path.
+                RtBarriers.computeToCompute(cmd, stack);
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "debug present");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.debugPresent")) {
                     debugPresentPipeline.dispatch(cmd, displayW, displayH, debugView,
@@ -2203,14 +2190,14 @@ public final class RtComposite {
                 }
                 hdrWrittenThisFrame = false;
             }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack);
+            RtBarriers.computeToTransferRead(cmd, stack);
 
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "copy composite to main target");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.copyOutput")) {
                 VK10.vkCmdCopyImage(cmd, displayImage.image, VK10.VK_IMAGE_LAYOUT_GENERAL,
                         dstImage, VK10.VK_IMAGE_LAYOUT_GENERAL, copyRegion(stack, displayW, displayH));
             }
-            VulkanCommandEncoder.memoryBarrier(cmd, stack);
+            RtBarriers.transferToAllDownstream(cmd, stack);
             gpuProfiler.endFrame(cmd);
         }
         if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
@@ -2573,6 +2560,10 @@ public final class RtComposite {
             hdrCompositePipeline.destroy();
             hdrCompositePipeline = null;
         }
+        if (handFgGuidePipeline != null) {
+            handFgGuidePipeline.destroy();
+            handFgGuidePipeline = null;
+        }
         if (hdrUiSampler != 0L) {
             RtContext hdrCtx = RtContext.currentOrNull();
             if (hdrCtx != null) {
@@ -2695,6 +2686,67 @@ public final class RtComposite {
         region.get(0).dstSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1);
         region.get(0).extent().set(width, height, 1);
         return region;
+    }
+
+    /** Whether the RT path rendered the world on the current frame. */
+    public boolean isRtRenderedThisFrame() {
+        return rtRenderedThisFrame && !failed;
+    }
+
+    /**
+     * Composites the rasterized first-person hand into the world target before DLSS-FG hudless
+     * capture and patches {@code gDepth}/{@code gMotion} with foreground hand depth and zero
+     * camera-reprojection motion so DLSS-FG interpolates the hand smoothly without ghosting.
+     */
+    public void compositeHandForFg(RenderTarget main, TextureTarget hand) {
+        RenderSystem.assertOnRenderThread();
+        if (failed || !rtRenderedThisFrame || !RtDlssFg.enabled()
+                || gDepth == null || gMotion == null
+                || main == null || hand == null
+                || hand.getColorTextureView() == null || hand.getDepthTextureView() == null) {
+            return;
+        }
+        RtContext ctx = RtContext.currentOrNull();
+        if (ctx == null) {
+            return;
+        }
+        boolean hdr = isHdrPresentActive();
+        if (!hdr) {
+            RtUiOverlay.compositeHandOverMain(main, hand);
+        }
+        long handColorView;
+        long handDepthView;
+        try {
+            handColorView = vkImageView(hand.getColorTextureView());
+            handDepthView = vkImageView(hand.getDepthTextureView());
+        } catch (IllegalStateException e) {
+            return;
+        }
+        if (handFgGuidePipeline == null) {
+            handFgGuidePipeline = RtHandFgGuidePipeline.create(ctx);
+        }
+        if (hdr) {
+            ensureHdrUiResources();
+        }
+        var encoder = (VulkanCommandEncoder) ((CommandEncoderAccessor) RenderSystem.getDevice().createCommandEncoder()).caustica$getBackend();
+        VkCommandBuffer cmd = encoder.allocateAndBeginTransientCommandBuffer();
+        try (MemoryStack stack = MemoryStack.stackPush();
+             RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "fg hand composite + guides")) {
+            RtBarriers.handRasterAndGuidesToCompute(cmd, stack);
+            if (hdr && hdrCompositePipeline != null && hdrDisplayImage != null) {
+                hdrCompositePipeline.setImages(RtHdrCompositePipeline.SLOT_HAND,
+                        hdrDisplayImage.view, handColorView, hdrUiSampler);
+                hdrCompositePipeline.dispatch(cmd, RtHdrCompositePipeline.SLOT_HAND,
+                        hdrDisplayImage.width, hdrDisplayImage.height, true, CausticaConfig.Rt.Hdr.uiNits());
+            }
+            handFgGuidePipeline.dispatch(cmd, gDepth, gMotion, handColorView, handDepthView,
+                    hand.width, hand.height, 0.0f, 0.0f);
+            RtBarriers.computeToComputeAndTransfer(cmd, stack);
+        }
+        if (VK10.vkEndCommandBuffer(cmd) != VK10.VK_SUCCESS) {
+            throw new IllegalStateException("vkEndCommandBuffer(fg hand composite) failed");
+        }
+        encoder.execute(cmd);
     }
 
     /**

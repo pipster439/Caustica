@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vulkan.VulkanDevice;
 import dev.comfyfluffy.caustica.client.VanillaRenderController;
@@ -11,6 +12,7 @@ import dev.comfyfluffy.caustica.client.WorldRenderScaler;
 import dev.comfyfluffy.caustica.rt.RtComposite;
 import dev.comfyfluffy.caustica.rt.RtReflex;
 import dev.comfyfluffy.caustica.rt.RtUiOverlay;
+import dev.comfyfluffy.caustica.rt.pipeline.RtDlssFg;
 import dev.comfyfluffy.caustica.rt.light.dynamic.DynamicLightCollector;
 import dev.comfyfluffy.caustica.rt.overlay.RtWorldOverlay;
 import net.minecraft.client.Camera;
@@ -101,28 +103,40 @@ public abstract class GameRendererMixin {
 		return boosted == block ? original : LightCoordsUtil.pack(boosted, sky);
 	}
 
-	// Redirect the held-item/hand render into the combined UI overlay. SDR and HDR then feed DLSS-FG the same
-	// shape: hudless excludes the screen-fixed hand, while pUI carries hand + screen effects + GUI overlays.
-	// try/finally guarantees the output overrides are cleared even if the hand render throws.
+	// When DLSS-FG is active on an RT frame, render the first-person hand into its own transparent
+	// target, composite it into the world target before hudless capture, and patch gDepth/gMotion so
+	// DLSS-FG interpolates the hand smoothly without treating it as a static 2D HUD overlay.
+	// Otherwise redirect into RtUiOverlay so SDR and HDR share one overlay blend.
 	@WrapOperation(method = "renderLevel(Lnet/minecraft/client/DeltaTracker;)V",
 			at = @At(value = "INVOKE",
 					target = "Lnet/minecraft/client/renderer/GameRenderer;renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V"))
 	private void caustica$redirectHandToOverlay(GameRenderer self, CameraRenderState cameraState, float deltaPartialTick,
 			Matrix4fc modelViewMatrix, Operation<Void> original) {
 		boolean redirect = RtUiOverlay.enabled();
+		boolean fgHandInWorld = redirect && RtDlssFg.enabled() && RtComposite.INSTANCE.isRtRenderedThisFrame();
 		// The RT world cancels LevelRenderer.render(), which normally installs the level's cardinal
 		// lighting UBO before the hand renders. Restore it so the vanilla item shader uses world
 		// lighting instead of the previous frame's GUI lighting.
 		self.lighting().setupFor(com.mojang.blaze3d.platform.Lighting.Entry.LEVEL);
-		if (redirect) {
+		TextureTarget fgHandTarget = null;
+		if (fgHandInWorld) {
+			fgHandTarget = RtUiOverlay.beginHandRedirect(this.mainRenderTarget);
+		} else if (redirect) {
 			RtUiOverlay.beginOutputRedirect(this.mainRenderTarget);
 		}
+		boolean rendered = false;
 		try {
 			original.call(self, cameraState, deltaPartialTick, modelViewMatrix);
+			rendered = true;
 		} finally {
-			if (redirect) {
+			if (fgHandTarget != null) {
+				RtUiOverlay.endHandRedirect();
+			} else if (redirect) {
 				RtUiOverlay.endOutputRedirect();
 			}
+		}
+		if (rendered && fgHandTarget != null) {
+			RtComposite.INSTANCE.compositeHandForFg(this.mainRenderTarget, fgHandTarget);
 		}
 	}
 

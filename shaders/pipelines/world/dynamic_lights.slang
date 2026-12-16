@@ -198,6 +198,25 @@ public float3 shadeDynamicLightsNeeUnderwater(float3 hitPos, float3 n, float3 v,
                                     float3 diffAlb, float3 F0, float rough,
                                     bool twoSided, inout uint seed,
                                     bool underwater, float3 waterExtinction) {
+    return shadeDynamicLightsNeeInternal(hitPos, n, v, diffAlb, F0, rough, twoSided, seed,
+            underwater, waterExtinction, 2u);
+}
+
+// Single-sample weighted alias NEE for deeper bounces (bounce >= 2): unbiased while avoiding
+// multi-candidate RIS loops on attenuated indirect paths.
+public float3 shadeDynamicLightsNeeDeepUnderwater(float3 hitPos, float3 n, float3 v,
+                                    float3 diffAlb, float3 F0, float rough,
+                                    bool twoSided, inout uint seed,
+                                    bool underwater, float3 waterExtinction) {
+    return shadeDynamicLightsNeeInternal(hitPos, n, v, diffAlb, F0, rough, twoSided, seed,
+            underwater, waterExtinction, 1u);
+}
+
+float3 shadeDynamicLightsNeeInternal(float3 hitPos, float3 n, float3 v,
+                                    float3 diffAlb, float3 F0, float rough,
+                                    bool twoSided, inout uint seed,
+                                    bool underwater, float3 waterExtinction,
+                                    uint maxQuality) {
     WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     uint capacity = push.dynamicLightState.y;
     uint count = min(push.dynamicLightState.x, capacity);
@@ -205,7 +224,7 @@ public float3 shadeDynamicLightsNeeUnderwater(float3 hitPos, float3 n, float3 v,
         return float3(0.0, 0.0, 0.0);
     }
     uint quality = min((push.dynamicLightState.z >> DYNAMIC_LIGHT_QUALITY_SHIFT)
-            & DYNAMIC_LIGHT_QUALITY_MASK, 2u);
+            & DYNAMIC_LIGHT_QUALITY_MASK, maxQuality);
     float invWeightSum = dynamicLightInvWeightSum(capacity);
     bool useAlias = quality != 0u && invWeightSum > 0.0;
     ConstPtr<DynamicLight> lights = ConstPtr<DynamicLight>(pc.dynamicLightAddr);

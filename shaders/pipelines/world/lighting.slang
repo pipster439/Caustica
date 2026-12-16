@@ -77,7 +77,7 @@ public static const float RESTIR_SPATIAL_DEPTH_SCALE = 0.008;
 public static const float RESTIR_MIN_SURFACE_TOLERANCE = 0.05;
 // Reused candidates whose merge weight exceeds this fraction of the accumulated weight sum are
 // visibility-tested before merging; lighter candidates skip the extra shadow ray.
-public static const float RESTIR_VISIBILITY_REUSE_FRACTION = 0.25;
+public static const float RESTIR_VISIBILITY_REUSE_FRACTION = 0.50;
 // Final estimator luminance cap (absolute scene units) prevents a stale or mismatched light
 // sample from carrying unbounded weight across frames.
 public static const float RESTIR_MAX_ESTIMATE_LUMINANCE = HALF_MAX;
@@ -281,17 +281,20 @@ public int2 restirMirrorNeighborCoord(int2 center, int2 offset, int2 dims) {
 // Visibility test used by temporal and spatial reuse for high-contribution candidates. The ray
 // origin and stop-short margin match shadeReservoirDetailed so the binary keep/reject result agrees
 // with the visibility factor the winning sample receives at final shading.
-public bool restirSampleVisible(float3 sp, float3 hitPos, float3 n) {
+public float3 restirSampleTransmittance(float3 sp, float3 hitPos, float3 n) {
     float side = dot(n, sp - hitPos) >= 0.0 ? 1.0 : -1.0;
     float3 origin = hitPos + side * n * SURF_BIAS;
     float3 toL = sp - origin;
     float dist = length(toL);
     if (!(dist > 1.0e-6)) {
-        return false;
+        return float3(0.0, 0.0, 0.0);
     }
-    VisibilityResult shadow = visibility(origin, toL / dist, dist * 0.999);
-    return max(shadow.transmittance.r,
-            max(shadow.transmittance.g, shadow.transmittance.b)) > 0.0;
+    return visibility(origin, toL / dist, dist * 0.999).transmittance;
+}
+
+public bool restirSampleVisible(float3 sp, float3 hitPos, float3 n) {
+    float3 transmittance = restirSampleTransmittance(sp, hitPos, n);
+    return max(transmittance.r, max(transmittance.g, transmittance.b)) > 0.0;
 }
 
 // Merge one reused reservoir sample into the current reservoir. The merge weight is the standard
@@ -307,10 +310,13 @@ public bool restirSampleVisible(float3 sp, float3 hitPos, float3 n) {
 // unbiased and wall-occluded samples cannot dominate reuse. Candidates with zero target likewise
 // still count toward mTotal.
 public void restirMergeSamplePush(inout Reservoir r, inout float wSum, inout float mTotal,
-                                  inout bool hasSample, RestirReservoir rec, float mEff,
+                                  inout bool hasSample, inout bool winnerVisVerified,
+                                  inout float3 winnerVisVec,
+                                  RestirReservoir rec, float mEff,
                                   float visibilityWeight, float3 hitPos, float3 n, float3 v,
                                   float3 rd, float3 diffAlb, float3 F0, float rough, float sss,
-                                  bool visibilityReuse, float3 camDelta, float3 camOffset,
+                                  bool visibilityReuse, float preExposure,
+                                  float3 camDelta, float3 camOffset,
                                   inout uint seed) {
     if (!(mEff > 0.0) || !(visibilityWeight > 0.0)) {
         return;
@@ -340,8 +346,14 @@ public void restirMergeSamplePush(inout Reservoir r, inout float wSum, inout flo
         mTotal += effectiveM;
         return;
     }
-    if (visibilityReuse && mergeWeight > wSum * RESTIR_VISIBILITY_REUSE_FRACTION) {
-        if (!restirSampleVisible(sp, hitPos, n)) {
+    bool checkedVis = false;
+    float3 sampleVis = float3(1.0, 1.0, 1.0);
+    if (visibilityReuse
+            && mergeWeight > wSum * RESTIR_VISIBILITY_REUSE_FRACTION
+            && phat * rec.W * preExposure >= 1.0e-4) {
+        sampleVis = restirSampleTransmittance(sp, hitPos, n);
+        checkedVis = true;
+        if (max(sampleVis.r, max(sampleVis.g, sampleVis.b)) <= 0.0) {
             mTotal += effectiveM;
             return;
         }
@@ -355,6 +367,8 @@ public void restirMergeSamplePush(inout Reservoir r, inout float wSum, inout flo
         r.area = 1.0;
         r.phat = phat;
         hasSample = true;
+        winnerVisVerified = checkedVis;
+        winnerVisVec = sampleVis;
     }
 }
 
@@ -434,12 +448,20 @@ public Reservoir risInitial(float3 hitPos, float3 n, float3 v, float3 rd, float3
             seed, proposalSeed);
 }
 
-// Reduced-candidate unbiased RIS for deeper indirect bounces (bounce >= 2).
+// Reduced-candidate unbiased RIS for deeper indirect bounces.
 public Reservoir risInitialDeep(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
                      float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
                      inout uint seed, inout uint proposalSeed) {
     return risInitialImpl(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
             pixelCoord, dimensions, min(worldPush.risCandidates, 4u), false,
+            seed, proposalSeed);
+}
+
+public Reservoir risInitialDeepBounce(float3 hitPos, float3 n, float3 v, float3 rd, float3 diffAlb, float3 F0,
+                     float rough, bool twoSided, float sss, uint2 pixelCoord, uint2 dimensions,
+                     inout uint seed, inout uint proposalSeed) {
+    return risInitialImpl(hitPos, n, v, rd, diffAlb, F0, rough, twoSided, sss,
+            pixelCoord, dimensions, min(worldPush.risCandidates, 2u), false,
             seed, proposalSeed);
 }
 
@@ -750,14 +772,22 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
     float wSum = r.wSum;
     float mTotal = r.M;
     bool hasSample = r.phat > 0.0 && r.W > 0.0;
+    bool winnerVisVerified = false;
+    float3 winnerVisVec = float3(1.0, 1.0, 1.0);
+    float preExposure = max(push.preExposure, 1.0e-6);
 
     if (hasPrevPixel) {
         if (temporalValid) {
             float centerM = min(center.M, settings.maxM);
-            restirMergeSamplePush(r, wSum, mTotal, hasSample, center, centerM,
+            // The temporal center is the same surface point whose visibility was already verified
+            // on the previous frame; skip the redundant pre-merge visibility ray when it was open
+            // and let the final winning-sample shadow ray verify current visibility.
+            bool temporalVisReuse = settings.visibilityReuse && center.lastVisibility <= 0.5;
+            restirMergeSamplePush(r, wSum, mTotal, hasSample, winnerVisVerified, winnerVisVec,
+                    center, centerM,
                     restirVisibilityWeight(center.lastVisibility),
-                    hitPos, n, v, rd, diffAlb, F0, rough, sss, settings.visibilityReuse,
-                    push.camDelta, push.camOffset, seed);
+                    hitPos, n, v, rd, diffAlb, F0, rough, sss, temporalVisReuse,
+                    preExposure, push.camDelta, push.camOffset, seed);
         }
         uint spatialSamples = settings.spatialSamples;
         int2 dimsI = int2(dimensions);
@@ -779,9 +809,10 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
             float neighborM = min(neighbor.M, settings.maxM);
             float misWeight = settings.reuseStrength
                     * restirVisibilityWeight(neighbor.lastVisibility);
-            restirMergeSamplePush(r, wSum, mTotal, hasSample, neighbor, neighborM,
+            restirMergeSamplePush(r, wSum, mTotal, hasSample, winnerVisVerified, winnerVisVec,
+                    neighbor, neighborM,
                     misWeight, hitPos, n, v, rd, diffAlb, F0, rough, sss,
-                    settings.visibilityReuse, push.camDelta, push.camOffset, seed);
+                    settings.visibilityReuse, preExposure, push.camDelta, push.camOffset, seed);
         }
     }
 
@@ -793,8 +824,16 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
         r.W = min(r.W, maxW);
         r.wSum = wSum;
         float3 visVec;
-        directRadiance = shadeReservoirDetailedPush(r, hitPos, n, v, rd, diffAlb, F0, rough,
-                false, sss, visVec, underwater, waterExtinction, push);
+        if (winnerVisVerified && !underwater) {
+            float finalPhat;
+            float3 contrib = evalSampleContrib(r.pos, r.lnrm, r.le, r.area, hitPos, n, v, rd,
+                    diffAlb, F0, rough, false, sss, finalPhat);
+            visVec = finalPhat > 0.0 ? winnerVisVec : float3(0.0, 0.0, 0.0);
+            directRadiance = finalPhat > 0.0 ? (contrib * visVec * r.W) : float3(0.0, 0.0, 0.0);
+        } else {
+            directRadiance = shadeReservoirDetailedPush(r, hitPos, n, v, rd, diffAlb, F0, rough,
+                    false, sss, visVec, underwater, waterExtinction, push);
+        }
         float visibility = clamp(max(visVec.r, max(visVec.g, visVec.b)), 0.0, 1.0);
         // Zero W on occluded winners when visibility reuse is active so next-frame temporal and
         // spatial neighbors keep unbiased M accounting without re-tracing blocked shadow rays.

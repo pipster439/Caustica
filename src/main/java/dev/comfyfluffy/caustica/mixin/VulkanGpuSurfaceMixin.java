@@ -108,6 +108,12 @@ public abstract class VulkanGpuSurfaceMixin {
 	@Unique
 	private int caustica$metadataPeakNits = -1;
 
+	@Unique
+	private int caustica$selectedPresentMode = KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
+
+	@Unique
+	private int caustica$selectedMinImageCount;
+
 	@Inject(method = "<init>(Lcom/mojang/blaze3d/vulkan/VulkanDevice;J)V", at = @At("TAIL"))
 	private void caustica$logHdrCapabilities(VulkanDevice device, long windowHandle, CallbackInfo ci) {
 		try {
@@ -248,17 +254,24 @@ public abstract class VulkanGpuSurfaceMixin {
 	}
 
 	/**
-	 * Request enough swapchain images for DLSS-MFG 4x: one image held by Minecraft's real frame plus up
-	 * to three generated frames plus one slack image, so the generated-frame acquires never exhaust the
-	 * swapchain and stall on {@code vkAcquireNextImageKHR}. Clamped to the surface's minImageCount/
-	 * maxImageCount range.
+	 * Size the swapchain to the active frame-generation multiplier (3 for 2x, 4 for 3x, 5 for 4x),
+	 * or keep vanilla's native count when FG is disabled so idle swapchain buffers never add latency.
 	 */
 	@ModifyArg(method = "configure",
 			at = @At(value = "INVOKE",
 				target = "Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;minImageCount(I)Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;"),
 			index = 0)
 	private int caustica$requestFgSwapchainImageCount(int original) {
-		int desired = Math.max(original, RtFramePresenter.REQUIRED_SWAPCHAIN_MIN_IMAGE_COUNT);
+		boolean fgEnabled = RtDlssFg.enabled();
+		int requestedMulti = RtDlssFg.INSTANCE.isAvailable()
+				? RtDlssFg.INSTANCE.effectiveMultiFrameCount()
+				: CausticaConfig.Rt.Fg.MULTI_FRAME_COUNT.value();
+		int fgMin = RtFramePresenter.requiredSwapchainMinImageCount(fgEnabled, requestedMulti);
+		if (fgMin <= 0) {
+			this.caustica$selectedMinImageCount = original;
+			return original;
+		}
+		int desired = Math.max(original, fgMin);
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR caps = org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR.calloc(stack);
 			int result = KHRSurface.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
@@ -274,23 +287,65 @@ public abstract class VulkanGpuSurfaceMixin {
 			CausticaMod.LOGGER.warn("DLSS-FG: failed to query surface image-count limits; using minImageCount={}",
 					desired, t);
 		}
+		this.caustica$selectedMinImageCount = desired;
 		return desired;
 	}
 
 	/**
-	 * Frame generation presents several generated images back-to-back for one rendered frame. Only FIFO
-	 * gives every queued present its own vblank; MAILBOX/IMMEDIATE would silently replace pending
-	 * generated images before scanout, so force FIFO while frame generation is enabled.
+	 * Select a low-latency present mode compatible with DLSS-FG and the user's VSync preference:
+	 * VSync on uses FIFO_RELAXED when available (falling back to FIFO); VSync off uses IMMEDIATE
+	 * with inter-present pacing instead of forcing refresh-locked FIFO.
 	 */
 	@ModifyArg(method = "configure",
 			at = @At(value = "INVOKE",
 					target = "Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;presentMode(I)Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;"),
 			index = 0)
-	private int caustica$forceFifoForFrameGeneration(int presentMode) {
-		if (RtDlssFg.enabled() && presentMode != 2) {
-			return 2; // VK_PRESENT_MODE_FIFO_KHR
+	private int caustica$selectFgPresentMode(int presentMode) {
+		int chosen = presentMode;
+		if (RtDlssFg.enabled()) {
+			int[] supported = caustica$queryPresentModes();
+			chosen = RtFramePresenter.selectSwapchainPresentMode(true, presentMode, supported);
 		}
-		return presentMode;
+		this.caustica$selectedPresentMode = chosen;
+		RtFramePresenter.INSTANCE.setActivePresentMode(chosen);
+		return chosen;
+	}
+
+	@Unique
+	private int[] caustica$queryPresentModes() {
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			IntBuffer count = stack.callocInt(1);
+			int r = KHRSurface.vkGetPhysicalDeviceSurfacePresentModesKHR(
+					this.device.vkDevice().getPhysicalDevice(), this.surface, count, null);
+			if (r != VK10.VK_SUCCESS || count.get(0) <= 0) {
+				return new int[0];
+			}
+			IntBuffer modes = stack.mallocInt(count.get(0));
+			r = KHRSurface.vkGetPhysicalDeviceSurfacePresentModesKHR(
+					this.device.vkDevice().getPhysicalDevice(), this.surface, count, modes);
+			if (r != VK10.VK_SUCCESS) {
+				return new int[0];
+			}
+			int n = Math.min(modes.capacity(), count.get(0));
+			int[] out = new int[n];
+			for (int i = 0; i < n; i++) {
+				out[i] = modes.get(i);
+			}
+			return out;
+		} catch (Throwable t) {
+			return new int[0];
+		}
+	}
+
+	@Unique
+	private static String caustica$presentModeName(int mode) {
+		return switch (mode) {
+			case KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR -> "IMMEDIATE";
+			case KHRSurface.VK_PRESENT_MODE_MAILBOX_KHR -> "MAILBOX";
+			case KHRSurface.VK_PRESENT_MODE_FIFO_KHR -> "FIFO";
+			case KHRSurface.VK_PRESENT_MODE_FIFO_RELAXED_KHR -> "FIFO_RELAXED";
+			default -> Integer.toString(mode);
+		};
 	}
 
 	/**
@@ -305,14 +360,12 @@ public abstract class VulkanGpuSurfaceMixin {
 		if (RtDeviceBringup.reflexEnabled()) {
 			RtReflex.INSTANCE.applySleepMode(this.device.vkDevice(), this.swapchain);
 		}
-		// DLSS-FG diagnostic: MAILBOX/IMMEDIATE present modes let a later present silently replace/skip an
-		// earlier queued-but-not-yet-scanned-out one, which would drop FG's generated frame before the
-		// display ever shows it — even though our vkQueuePresentKHR call itself reports success. FIFO is the
-		// only mode that guarantees every queued present gets its own vblank. Log once per (re)configure so
-		// this is checkable without guessing at the in-game V-Sync setting.
 		if (RtDlssFg.enabled()) {
-			CausticaMod.LOGGER.info("DLSS-FG: swapchain present mode = FIFO (configured {}; FIFO enforced so every generated frame gets its own vblank)",
-					config.presentMode());
+			CausticaMod.LOGGER.info("DLSS-FG: swapchain presentMode={} (configured {}), minImageCount={}, actualImages={}",
+					caustica$presentModeName(this.caustica$selectedPresentMode),
+					config.presentMode(),
+					this.caustica$selectedMinImageCount,
+					this.swapchainImages.size());
 		}
 	}
 

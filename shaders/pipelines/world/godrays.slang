@@ -33,7 +33,7 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
     }
     int quality = qualityOverride >= 0 ? clamp(qualityOverride, 0, 2)
             : clamp(int(push.weatherGodRays.y), 0, 2);
-    int samples = quality == 0 ? 2 : (quality == 1 ? 4 : 8);
+    int samples = quality == 0 ? 2 : (quality == 1 ? 3 : 6);
     float span = end - start;
     float baseY = weatherFogBaseY(push);
     float densityBase = max(push.weatherFog.x, 0.0);
@@ -57,8 +57,12 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
     float shaftCone = tan(min(light.halfAngle, 0.35)) * 0.6;
     float frameJitter = weatherHash13(ro * 0.73 + rd * 9.17
             + float(push.frameIndex & 1023u) * 0.618);
+    float preExp = max(push.preExposure, 1.0e-6);
+    float shaftGainLuma = dot(shaftGain, float3(0.2126, 0.7152, 0.0722)) * preExp;
+    float flashGainLuma = flashActive ? dot(flashGain, float3(0.2126, 0.7152, 0.0722)) * preExp : 0.0;
     float transmittance = 1.0;
     float3 result = float3(0.0);
+    float dt = span / float(samples);
     [loop]
     for (int i = 0; i < samples; i++) {
         float frac = (float(i) + frameJitter) / float(samples);
@@ -69,21 +73,23 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
         weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
                 surfaceSigma, caveSigma);
         float sigma = surfaceSigma + caveSigma + ambientMistSigma(p, push);
-        float dt = span / float(samples);
         if (sigma > 1.0e-7) {
-            float2 rnd = float2(
-                    weatherHash13(p * 0.173 + float(push.frameIndex & 1023u) * 0.618 + rd * 1.31),
-                    weatherHash13(p * 0.119 + float(push.frameIndex & 1023u) * 0.414
-                            + light.dir * 2.17));
-            float radius = sqrt(rnd.x) * shaftCone;
-            float angle = rnd.y * 6.2831853;
-            float3 sampleDir = normalize(light.dir + shaftT * (cos(angle) * radius)
-                    + shaftB * (sin(angle) * radius));
-            float3 vis = tracer.traceWeatherShadow(p + sampleDir * 0.05, sampleDir,
-                    GODRAY_SHADOW_DISTANCE, false).transmittance;
             float stepT = exp(-min(sigma * dt, 60.0));
-            result += transmittance * shaftGain * vis * (1.0 - stepT);
-            if (flashActive && max(flashGain.r, max(flashGain.g, flashGain.b)) > 0.0) {
+            float stepWeight = transmittance * (1.0 - stepT);
+            if (shaftGainLuma * stepWeight > 5.0e-5) {
+                float2 rnd = float2(
+                        weatherHash13(p * 0.173 + float(push.frameIndex & 1023u) * 0.618 + rd * 1.31),
+                        weatherHash13(p * 0.119 + float(push.frameIndex & 1023u) * 0.414
+                                + light.dir * 2.17));
+                float radius = sqrt(rnd.x) * shaftCone;
+                float angle = rnd.y * 6.2831853;
+                float3 sampleDir = normalize(light.dir + shaftT * (cos(angle) * radius)
+                        + shaftB * (sin(angle) * radius));
+                float3 vis = tracer.traceWeatherShadow(p + sampleDir * 0.05, sampleDir,
+                        GODRAY_SHADOW_DISTANCE, false).transmittance;
+                result += shaftGain * vis * stepWeight;
+            }
+            if (flashActive && flashGainLuma * stepWeight > 5.0e-5) {
                 float3 flashVis = float3(0.65);
                 if (flashQuality >= 1) {
                     float3 flashT = normalize(cross(flashDir, abs(flashDir.y) < 0.99
@@ -102,7 +108,7 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
                     flashVis = tracer.traceWeatherShadow(p + flashSampleDir * 0.05, flashSampleDir,
                             GODRAY_SHADOW_DISTANCE, false).transmittance;
                 }
-                result += transmittance * flashGain * flashVis * (1.0 - stepT);
+                result += flashGain * flashVis * stepWeight;
             }
             transmittance *= stepT;
         }

@@ -316,7 +316,7 @@ public final class RtBloomPipeline {
         new BloomPushData(mode, threshold, softKnee, radius).write(push);
         VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
         VK10.vkCmdDispatch(cmd, (dst.width + 7) / 8, (dst.height + 7) / 8, 1);
-        VulkanCommandEncoder.memoryBarrier(cmd, stack);
+        dev.comfyfluffy.caustica.rt.RtBarriers.computeToCompute(cmd, stack);
     }
 
     public void destroy() {
