@@ -5,4 +5,7 @@
 - Do not preserve implementation history, migration notes, completed phases, or superseded behavior in source comments. Git history owns that context.
 - Do not reference internal plan steps, phase labels, milestone IDs, or numbered design-document sections from source comments.
 - Prefer direct explanations of why the current code is required, especially API contracts, synchronization rules, units, and non-obvious constraints.
-- Until release, modify only the English locale (`en_us.json`); leave every other locale unchanged.
+- When adding or changing config options, update both `en_us.json` and `zh_cn.json`; leave every other locale unchanged until release.
+- Run incremental builds and tests during iteration (e.g., `.\gradlew.bat validateShaders` and targeted `.\gradlew.bat test --tests ...`); run the full test suite only when cross-cutting changes require it.
+- Keep CPU/GPU static light-grid parameters (`RtLightGrid.NEIGHBOR_RADIUS` and cell-shell weighting) strictly synchronized across `RtLightGrid.java`, `shaders/pipelines/world/light_sampling.slang` (`proposalPdf`), `shaders/pipelines/rain/main.comp.slang` (`rainStaticLightAt`), and `RtLightGridTest` / `RtLightHierarchyTest`.
+- Guard `Math.clamp(value, min, max)` on render-thread RT paths against inverted bounds during teleport/interpolation frames (derive both bounds from the same reference frame or order with `Math.min`/`Math.max`), because an uncaught `IllegalArgumentException` triggers silent fallback to vanilla rendering.
