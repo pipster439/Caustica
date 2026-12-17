@@ -257,25 +257,27 @@ WeatherMediaAces sampleHalfResFogMedia(uint2 pix, uint2 renderDims, float tFull,
 }
 
 WeatherFogSample mediaMarchFog(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts,
-                               int quality) {
+                               int quality, uint2 jitterPixel) {
     MediaRayQueryShadowTracer tracer;
-    return weatherMarchFogWithQuality(ro, rd, tMin, tMax, worldPush, mediaPathSky,
+    return weatherMarchFogWithQualityAt(ro, rd, tMin, tMax, worldPush, mediaPathSky,
             mediaPathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
-            cloudTransmittanceMap, quality, tracer);
+            cloudTransmittanceMap, quality, jitterPixel, tracer);
 }
 
 float3 mediaGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts,
-                         int qualityOverride) {
+                         int qualityOverride, uint2 jitterPixel) {
     MediaRayQueryShadowTracer tracer;
-    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, worldPush, mediaPathSky,
-            mediaPathCelestialLight, allowShafts, qualityOverride, cloudTransmittanceMap, tracer);
+    return weatherGodRayShaftsImplAt(ro, rd, tMin, tMax, worldPush, mediaPathSky,
+            mediaPathCelestialLight, allowShafts, qualityOverride, cloudTransmittanceMap,
+            jitterPixel, tracer);
 }
 
 WeatherMediaAces fullResFogFallback(float3 ro, float3 rd, float tMax, bool allowShafts,
-                                    bool silhouetteFast) {
+                                    bool silhouetteFast, uint2 jitterPixel) {
     int quality = silhouetteFast ? 0 : clamp(int(worldPush.weatherFogExtra.x), 0, 2);
-    WeatherFogSample fog = mediaMarchFog(ro, rd, 0.0, tMax, allowShafts, quality);
-    float3 shafts = mediaGodRayShafts(ro, rd, 0.0, tMax, allowShafts, silhouetteFast ? 0 : -1);
+    WeatherFogSample fog = mediaMarchFog(ro, rd, 0.0, tMax, allowShafts, quality, jitterPixel);
+    float3 shafts = mediaGodRayShafts(ro, rd, 0.0, tMax, allowShafts, silhouetteFast ? 0 : -1,
+            jitterPixel);
     WeatherMediaAces result;
     result.color = bt709ToAcesCg(fog.color + shafts);
     result.transmittance = fog.transmittance;
@@ -359,7 +361,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 ? weatherNearestCloudEntryDistance(camOrigin, camDir, tScene, worldPush)
                 : tScene;
         if (weatherAnyFogEnabled(worldPush)) {
-            fog = fullResFogFallback(camOrigin, camDir, cloudEntry, allowShafts, silhouetteFast);
+            fog = fullResFogFallback(camOrigin, camDir, cloudEntry, allowShafts, silhouetteFast, pix);
         }
         if (cloudsOn) {
             WeatherMediaSample clouds = silhouetteFast

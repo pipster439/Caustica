@@ -10,7 +10,7 @@ import world_common;
 // surface snow accumulation through the snow flag and amount (see weatherSnowRenderAmount).
 public static const uint RAIN_WORLD_FLAG_SNOW = 1u << 10u;
 public static const float RAIN_PUDDLE_NORMAL_Y = 0.85;
-public static const float RAIN_PUDDLE_ROUGHNESS = 0.025;
+public static const float RAIN_PUDDLE_ROUGHNESS = 0.012;
 // Snow accumulation material targets in linear ACEScg (~sRGB 0.93/0.95/0.99 cool white).
 public static const float3 SNOW_ALBEDO = float3(0.867, 0.886, 0.965);
 public static const float SNOW_ROUGHNESS = 0.88;

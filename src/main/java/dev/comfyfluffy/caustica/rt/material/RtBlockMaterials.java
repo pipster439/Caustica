@@ -725,9 +725,8 @@ public final class RtBlockMaterials {
             nx *= invLength;
             ny *= invLength;
         }
-        // LabPBR/OpenGL green is +Y up in image space; canonical page bitangent B follows +V
-        // (top-down image rows), so flip the tangent Y before encoding.
-        ny = -ny;
+        // LabPBR green follows +V (top-down image rows: G < 128 tilts toward -V / block top,
+        // G > 128 tilts toward +V / block bottom), matching the canonical page bitangent B = +dP/dV.
         dest[offset] = nx * 0.5f + 0.5f;
         dest[offset + 1] = ny * 0.5f + 0.5f;
         dest[offset + 2] = ARGB.blue(argb) / 255.0f;

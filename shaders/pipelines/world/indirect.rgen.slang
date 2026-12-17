@@ -729,15 +729,17 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                 : 1.0;
         if (evalFrontCelestial) {
             float3 brdf = diffAlb * INV_PI; // Lambertian diffuse (f = albedo/PI)
-            float3 h = normalize(lightDir + v);
-            float ndh = max(0.0, dot(n, h));
-            float ndv = max(1.0e-4, dot(n, v));
-            float vdh = max(0.0, dot(v, h));
-            float D = ggxD(ndh, rough);
-            float G = ggxG1(ndv, rough) * ggxG1(ndl, rough); // separable Smith masking
-            float3 F = fresnelSchlick(vdh, F0);
-            brdf += ((D * G) * F / (4.0 * ndv * ndl))
-                    * weatherCelestialDirectVisibility(worldPush); // Cook–Torrance specular
+            if (rough > SHARP_SPEC_ALPHA_MAX) {
+                float3 h = normalize(lightDir + v);
+                float ndh = max(0.0, dot(n, h));
+                float ndv = max(1.0e-4, dot(n, v));
+                float vdh = max(0.0, dot(v, h));
+                float D = ggxD(ndh, rough);
+                float G = ggxG1(ndv, rough) * ggxG1(ndl, rough); // separable Smith masking
+                float3 F = fresnelSchlick(vdh, F0);
+                brdf += ((D * G) * F / (4.0 * ndv * ndl))
+                        * weatherCelestialDirectVisibility(worldPush); // Cook–Torrance specular
+            }
             float3 unshadowedSun = throughput * brdf * celestialLight.illuminance
                     * (ndl * celestialCloudT * radianceWeight);
             if (luminance(unshadowedSun) * max(worldPush.preExposure, 1.0e-6) >= 1.0e-4) {
@@ -889,11 +891,17 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             break;
         }
 
-        // Indirect continuation: importance-sample the diffuse OR the GGX specular lobe, chosen by their
-        // relative reflectance.
+        // Indirect continuation: importance-sample the diffuse OR the GGX specular lobe using
+        // view-angle Fresnel so grazing dielectric puddles and wet surfaces allocate adequate
+        // specular rays instead of starving at F0 = 0.02. When ReSTIR GI already covers bounce-1
+        // diffuse on a smooth reflector, bias sampling further toward the specular reflection lobe
+        // while keeping both continuation weights unbiased via 1/ps and 1/(1-ps).
+        float3 viewF = fresnelSchlick(clamp(dot(n, v), 0.0, 1.0), F0);
+        float specLobeW = luminance(viewF);
+        float diffLobeW = luminance(diffAlb) * (giCoveredDiffuse && rough <= 0.12 ? 0.25 : 1.0);
         float ps = exactSpecular && luminance(diffAlb) <= 1.0e-6
                        ? 1.0
-                       : clamp(luminance(F0) / (luminance(F0) + luminance(diffAlb) + 1.0e-4), 0.1, 0.9);
+                       : clamp(specLobeW / (specLobeW + diffLobeW + 1.0e-4), 0.15, 0.90);
         if (rndf(seed) < ps) {
             float3 l;
             if (exactSpecular) {
@@ -915,9 +923,10 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             }
             ro = p;
             rd = l;
-            // Only delta mirrors rely on the continuation ray for celestial discs and light-list
-            // emitters; finite GGX lobes already integrate both through NEE/RIS.
-            showCelestial = exactSpecular;
+            // Delta and near-mirror surfaces (<= SHARP_SPEC_ALPHA_MAX, including rain puddles)
+            // resolve celestial discs and light-list emitters through this BSDF reflection ray
+            // while skipping NEE/RIS specular to avoid double-counting.
+            showCelestial = exactSpecular || rough <= SHARP_SPEC_ALPHA_MAX;
         } else {
             throughput *= diffAlb / (1.0 - ps);
             ro = p;

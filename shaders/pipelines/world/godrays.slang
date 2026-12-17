@@ -17,6 +17,14 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
         float3 ro, float3 rd, float tMin, float tMax, WorldPush push, SkyState sky,
         CelestialLight light, bool allowShafts, int qualityOverride,
         Sampler2D cloudTransmittanceMap, T tracer) {
+    return weatherGodRayShaftsImplAt(ro, rd, tMin, tMax, push, sky, light, allowShafts,
+            qualityOverride, cloudTransmittanceMap, uint2(0u, 0u), tracer);
+}
+
+public float3 weatherGodRayShaftsImplAt<T : IWeatherShadowTracer>(
+        float3 ro, float3 rd, float tMin, float tMax, WorldPush push, SkyState sky,
+        CelestialLight light, bool allowShafts, int qualityOverride,
+        Sampler2D cloudTransmittanceMap, uint2 jitterPixel, T tracer) {
     if (!allowShafts || !weatherAnyFogEnabled(push) || !weatherGodRaysEnabled(push)
             || dot(light.illuminance, float3(0.2126, 0.7152, 0.0722)) <= 0.0) {
         return float3(0.0);
@@ -55,8 +63,7 @@ public float3 weatherGodRayShaftsImpl<T : IWeatherShadowTracer>(
             ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
     float3 shaftB = cross(light.dir, shaftT);
     float shaftCone = tan(min(light.halfAngle, 0.35)) * 0.6;
-    float frameJitter = weatherHash13(ro * 0.73 + rd * 9.17
-            + float(push.frameIndex & 1023u) * 0.618);
+    float frameJitter = weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0x73u);
     float preExp = max(push.preExposure, 1.0e-6);
     float shaftGainLuma = dot(shaftGain, float3(0.2126, 0.7152, 0.0722)) * preExp;
     float flashGainLuma = flashActive ? dot(flashGain, float3(0.2126, 0.7152, 0.0722)) * preExp : 0.0;

@@ -330,6 +330,38 @@ float2 parallaxOcclusionUv(MaterialHeader header, uint page, float2 localUv, flo
     return clamp(startUv + rayDir * hi, float2(0.0), float2(1.0));
 }
 
+// Anti-aliased pixel-art UV sharpening under magnification (lod <= 0). Compresses the bilinear
+// transition into the ray-cone footprint width so close-up pixel art stays crisp while mid-range
+// surfaces avoid nearest-neighbor moire rings and transition continuously into trilinear
+// mipmapping at footprint == 1.
+float2 sharpTexelUv(float2 uv, float2 texSizePx, float lod, float aaFootprint) {
+    if (lod > 0.0) {
+        return uv;
+    }
+    float w = clamp(aaFootprint, 1.0e-4, 1.0);
+    float2 tc = uv * texSizePx;
+    float2 shifted = tc - 0.5;
+    float2 base = floor(shifted);
+    float2 f = shifted - base;
+    float2 fAa = clamp((f - 0.5) / w + 0.5, float2(0.0), float2(1.0));
+    return (base + fAa + 0.5) / max(texSizePx, float2(1.0));
+}
+
+float2 sharpMaterialPageUv(MaterialHeader header, float2 pageUv, float2 pageTexelSize,
+        float lod, float aaFootprint) {
+    float2 outUv = sharpTexelUv(pageUv, pageTexelSize, lod, aaFootprint);
+    float2 spriteMin = header.materialUv.xy;
+    float2 spriteSize = header.materialUv.zw;
+    if (!(spriteSize.x > 0.0) || !(spriteSize.y > 0.0)) {
+        return outUv;
+    }
+    float2 spriteMax = spriteMin + spriteSize;
+    float mipScale = exp2(min(ceil(max(lod, 0.0)), 4.0));
+    float2 halfTexel = min(float2(0.5 * mipScale) / max(pageTexelSize, float2(1.0)),
+            spriteSize * 0.49);
+    return clamp(outUv, spriteMin + halfTexel, spriteMax - halfTexel);
+}
+
 // The sole terrain/entity material evaluation path. LabPBR categorical bytes have already been
 // decoded on the CPU; every sample below is a continuously filterable physical channel with semantic mips.
 Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, float3 albedo,
@@ -354,6 +386,8 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
     uint pageFeatures = header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_NORMAL
             | MATERIAL_FEATURE_HEURISTIC_EMISSION);
     float materialLod = 0.0;
+    float2 pageTexelSize = float2(1.0, 1.0);
+    float pageAaFootprint = 1.0;
     bool tailActive = false;
     int parallaxQuality = -1;
     float parallaxDepth = 0.0;
@@ -369,12 +403,14 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
         parallaxQuality = materialParallaxQuality(materialParams);
         parallaxDepth = clamp(materialParams.y, 0.0, 0.25);
         float effectiveMaxLod = tailActive ? maxMaterialLod : min(maxMaterialLod, MATERIAL_MAIN_MAX_LOD);
-        float2 pageTexelSize = texSizePx(materialSurface0Tex[NonUniformResourceIndex(page)]);
+        pageTexelSize = texSizePx(materialSurface0Tex[NonUniformResourceIndex(page)]);
         float2 puv0 = materialPageUv(header, materialLocalUv(header, uv0));
         float2 puv1 = materialPageUv(header, materialLocalUv(header, uv1));
         float2 puv2 = materialPageUv(header, materialLocalUv(header, uv2));
-        float pageLod = rayConeTextureLod(rayCone, pageTexelSize, p0, p1, p2, puv0, puv1, puv2);
+        float pageFootprint = rayConeTextureFootprint(rayCone, pageTexelSize, p0, p1, p2, puv0, puv1, puv2);
+        float pageLod = clamp(log2(pageFootprint), 0.0, RAY_CONE_MAX_LOD);
         materialLod = min(pageLod, effectiveMaxLod);
+        pageAaFootprint = pageFootprint / max(abs(dot(geometricNormal, vdir)), 0.35);
     }
     if (!diffuseSecondary && pageFeatures != 0u
             && header.model != MATERIAL_WATER
@@ -389,12 +425,18 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
         }
     }
     float2 pageUv = materialPageUv(header, localUv);
+    // Align per-texel material lookups (spec, heuristic emission, and non-water LabPBR normals/AO)
+    // with the pixel-art albedo grid under magnification and clamp inside sprite bounds so bilinear
+    // taps never blur 16x16 bevels or bleed across page gutters.
+    float2 sharpPageUv = needPage
+            ? sharpMaterialPageUv(header, pageUv, pageTexelSize, materialLod, pageAaFootprint)
+            : pageUv;
     if ((header.features & (MATERIAL_FEATURE_SPEC | MATERIAL_FEATURE_HEURISTIC_EMISSION)) != 0u) {
         float4 surface0 = sampleMaterialSurface0(page, header.tailInfo, tailActive, maxMaterialLod,
-                localUv, pageUv, materialLod, diffuseSecondary);
+                localUv, sharpPageUv, materialLod, diffuseSecondary);
         if ((header.features & MATERIAL_FEATURE_SPEC) != 0u) {
             float4 surface1 = sampleMaterialSurface1(page, header.tailInfo, tailActive, maxMaterialLod,
-                    localUv, pageUv, materialLod, diffuseSecondary); // LabPBR F0
+                    localUv, sharpPageUv, materialLod, diffuseSecondary); // LabPBR F0
             if ((header.features & MATERIAL_FEATURE_OVERRIDE_ROUGHNESS) == 0u) {
                 surface.roughness = surface0.r;
             }
@@ -421,8 +463,9 @@ Surface evaluateMaterial(MaterialHeader header, float2 atlasUv, uint rayCone, fl
             * (MATERIAL_MAX_EMISSION_STRENGTH / float(MATERIAL_EMISSION_STRENGTH_MASK));
     surface.emission *= strength;
     if (!diffuseSecondary && (header.features & MATERIAL_FEATURE_NORMAL) != 0u) {
+        float2 normalPageUv = header.model == MATERIAL_WATER ? pageUv : sharpPageUv;
         float4 normalAo = sampleMaterialNormalAo(page, header.tailInfo, tailActive, maxMaterialLod,
-                localUv, pageUv, materialLod);
+                localUv, normalPageUv, materialLod);
         surface.normal = perturbNormal(windingNormal, geometricNormal, p0, p1, p2, uv0, uv1, uv2,
                 vdir, normalAo, surface.ao);
     }
@@ -464,22 +507,10 @@ float3 applyBreaking(float3 albedo709, uint rayCone, float3 rayOrigin, float3 ra
     return albedo709;
 }
 
-// Anti-aliased pixel-art atlas UV with sprite-interior clamping. Under magnification (lod == 0),
-// compresses the bilinear transition into the ray-cone footprint width so close-up pixel art stays
-// crisp while mid-range walls avoid nearest-neighbor moire rings and transition continuously into
-// trilinear mipmapping at footprint == 1. Clamping inside the active mip's half-texel margin
-// prevents adjacent atlas sprites from bleeding across bilinear taps.
+// Anti-aliased pixel-art atlas UV with sprite-interior clamping so adjacent atlas sprites never
+// bleed across bilinear taps.
 float2 sharpBlockAtlasUv(MaterialHeader header, float2 uv, float2 atlasSizePx, float lod, float aaFootprint) {
-    float2 outUv = uv;
-    if (lod <= 0.0) {
-        float w = clamp(aaFootprint, 1.0e-4, 1.0);
-        float2 tc = uv * atlasSizePx;
-        float2 shifted = tc - 0.5;
-        float2 base = floor(shifted);
-        float2 f = shifted - base;
-        float2 fAa = clamp((f - 0.5) / w + 0.5, float2(0.0), float2(1.0));
-        outUv = (base + fAa + 0.5) / max(atlasSizePx, float2(1.0));
-    }
+    float2 outUv = sharpTexelUv(uv, atlasSizePx, lod, aaFootprint);
     if (!(header.albedoUv.z > 0.0) || !(header.albedoUv.w > 0.0)) {
         return outUv;
     }

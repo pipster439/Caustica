@@ -19,9 +19,10 @@ final class RtBlockMaterialsDecodeTest {
         RtMaterialTextureData.Level level = decoded.levels().get(0);
         assertEquals(2, level.width());
         assertEquals(1, level.height());
-        // LabPBR green 255 is OpenGL +Y up (image up); canonical bitangent follows +V (image down).
-        assertTrue(level.normalAo()[1] < 0.01f);
-        assertTrue(level.normalAo()[5] > 0.99f);
+        // LabPBR green follows +V directly (255 = +V / image down, 0 = -V / image up),
+        // matching the canonical page bitangent B = +dP/dV without flipping Y.
+        assertTrue(level.normalAo()[1] > 0.99f);
+        assertTrue(level.normalAo()[5] < 0.01f);
         assertEquals(ARGB_RED_128_ENCODED, level.normalAo()[0], EPS);
         assertEquals(100.0f / 255.0f, level.normalAo()[2], EPS);
         assertEquals(200.0f / 255.0f, level.normalAo()[3], EPS);
@@ -69,8 +70,8 @@ final class RtBlockMaterialsDecodeTest {
             assertEquals(expectedRoughness[x], level.surface0()[x * 4], EPS);
         }
         // The native normal map resolution is preserved without nearest-neighbour sampling loss.
-        assertTrue(level.normalAo()[1] > 0.99f);
-        assertTrue(level.normalAo()[5] < 0.01f);
+        assertTrue(level.normalAo()[1] < 0.01f);
+        assertTrue(level.normalAo()[5] > 0.99f);
     }
 
     @Test
@@ -83,7 +84,7 @@ final class RtBlockMaterialsDecodeTest {
         RtMaterialTextureData.Level level = decoded.levels().get(0);
         assertEquals(4, level.width());
         assertEquals(1, level.height());
-        float[] expectedY = {1.0f, 0.75f, 0.25f, 0.0f};
+        float[] expectedY = {0.0f, 0.25f, 0.75f, 1.0f};
         for (int x = 0; x < 4; x++) {
             assertEquals(expectedY[x], level.normalAo()[x * 4 + 1], EPS);
         }

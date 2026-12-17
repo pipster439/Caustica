@@ -420,7 +420,7 @@ public float3 evalSampleContrib(float3 sp, float3 lnrm, float3 le, float area, f
         // shading: fresnelSchlick still returns up to full white at grazing angles even with F0=0 (that
         // IS the Fresnel effect), so skipping the term here — not just zeroing F0 — is what keeps
         // billboards from picking up a rim highlight they were never meant to have.
-        if (!twoSided) {
+        if (!twoSided && rough > SHARP_SPEC_ALPHA_MAX) {
             float3 h = normalize(wi + v);
             float ndh = max(0.0, dot(n, h));
             float ndv = max(1.0e-4, dot(n, v));

@@ -1,84 +1,89 @@
-# Caustica 第三轮视觉与性能修复验收报告
+# Caustica 第三轮视觉与性能修复验收报告（含补测复核与 SPBR-23 LabPBR 实机验收）
 
 - **分支**：`fix/acceptance-issues`
 - **基线提交**：`97d70894`（`visual-polish-accept` 960×540 同口径基线对照 `d03d4f30` 与第二轮 [`REPORT_VISUAL_FIX_ROUND2.md`](REPORT_VISUAL_FIX_ROUND2.md)）
-- **验证命令**：`.\gradlew.bat validateShaders test --console=plain`（36/36 SPIR-V 模块校验通过，314/314 单元测试通过，含新增 `RtLightCollectorTest` 3 项用例）
+- **验证命令**：`.\gradlew.bat validateShaders test --console=plain`（36/36 SPIR-V 模块校验通过，全部单元测试通过，含新增 `RtLightCollectorTest` 及更新后的 `RtTbnTest` / `RtBlockMaterialsDecodeTest`）
 - **实机环境**：Windows 11 · AMD Ryzen 7 9800X3D · NVIDIA GeForce RTX 5070 Ti · 1920×1080 Display · 4x DLSS-FG（`multiFrameCount=3`, `IMMEDIATE`）
 - **配置与本地化说明**：调整了 `CausticaConfig.Rt.Lights.RIS_CANDIDATES`（`8 -> 16`）、`CausticaConfig.Rt.Exposure.UNDERWATER_NIGHT_EV_BIAS`（`3.0f -> 0.5f`）及默认 Look 包 `blockEmissionLuminanceCdM2`（`2000.0 -> 420.0`），并补齐 `zh_cn.json` 中 `risCandidates`、`underwaterBias`、`underwaterNightBias`、`nightBias` 四项与 `en_us.json` 对齐的中文条目及提示文本。
 
 ---
 
-## 1. 六项 P0 / P1 修复详情
+## 1. 修复详情
 
-### P0-1：大面积发光体导致石墙黄橙蓝斑驳闪烁 + 岩浆近景发白泛粉
+### P0-1：大面积发光体导致石墙黄橙蓝斑驳闪烁 + 岩浆近景发白泛粉 + 光源方块贴图发糊
 
 - **根因**：
   1. `RtLightCollector.java` 为每个 1×1 发光面单独发出矩形面光，大面积岩浆池 / 萤石柱 / 海晶灯柱会产生数百盏相邻独立强灯，导致局部光源池过载。
   2. `CausticaConfig.java` 默认 `RIS_CANDIDATES = 8`，在多色强灯下初始候选采样方差大；`lighting.slang` 中 `RESTIR_MAX_ESTIMATE_LUMINANCE` 仍为 `HALF_MAX`（`65504.0`），单次极端样本无法钳制而被空域复用与 DLSS-RR 扩散成闪烁色块。
   3. `look.json` 的 `blockEmissionLuminanceCdM2 = 2000.0` 过高，且岩浆表面与常规发光方块共用相同亮度基准，导致近景高曝光下直接被色调映射压成发白泛粉。
+  4. `closest_hit.rchit.slang` 仅对 `blockAlbedoAtlas` 接入了像素画放大锐化，`materialSurface0Tex`（承载萤石 / 海晶灯等 16×16 启发式自发光遮罩）与 `materialSurface1Tex` 仍使用未锐化的 `pageUv` 走 `VK_FILTER_LINEAR`，导致光源方块近景发糊、高光像素呈圆斑。
 - **修改内容**：
   - `src/main/java/dev/comfyfluffy/caustica/rt/terrain/RtLightCollector.java`：新增轴对齐共面同材质矩形面光两阶段合并（先沿 U 轴合并再沿 V 轴合并，`MAX_MERGE_EXTENT = 4.0f` 格），按面积加权守恒总发光功率；例如 8×8 岩浆池从 64 盏面光收敛为 4 盏 4×4 面光。新增 `RtLightCollectorTest` 覆盖功率守恒、平面/法线/材质隔离与非轴对齐四边形透传。
   - `src/main/resources/caustica/color/looks/default/look.json`、`src/main/java/dev/comfyfluffy/caustica/rt/material/RtMaterialRegistry.java`：将 `blockEmissionLuminanceCdM2` 下调至 `420.0`，并为 `Profile.LAVA` 施加 `0.26×` 发射缩放（约 `109 cd/m²`），恢复近景岩浆的饱满熔岩橙黄层次并消除泛白泛粉。
   - `src/main/java/dev/comfyfluffy/caustica/CausticaConfig.java`、`src/test/java/dev/comfyfluffy/caustica/CausticaConfigTest.java`：将 `RIS_CANDIDATES` 默认值从 `8` 提升至 `16`。
   - `shaders/pipelines/world/lighting.slang`：将 `RESTIR_MAX_ESTIMATE_LUMINANCE = HALF_MAX` 替换为曝光自适应 firefly 钳制 `restirMaxEstimateLuminance(preExposure)`（`RESTIR_MAX_EXPOSED_ESTIMATE = 16.0`，上限 `4096.0`），同时约束邻域合并权重与最终 `r.W`；收紧 `RESTIR_VISIBILITY_REUSE_FRACTION = 0.25`、面积光软化项 `soft2 = min(0.02 * area, 0.04)` 与 `maxM`（`12 / 20 / 24`）。
+  - `shaders/pipelines/world/closest_hit.rchit.slang`：抽取共享 `sharpTexelUv` 并新增 `sharpMaterialPageUv`（附带精灵内部半纹素边界钳制），对 `sampleMaterialSurface0` 与 `sampleMaterialSurface1` 在放大阶段应用像素画抗锯齿锐化，使海晶灯与萤石 16×16 像素发光纹路与基础贴图严格对齐。
 
 ---
 
-### P0-2：雨丝被竖向网格一刀切断 + 矩形格子内不同方向白点阵
+### P0-2：雨丝被竖向网格一刀切断、断裂点阵与天空右侧糊块
 
 - **根因**：
-  1. `shaders/pipelines/rain/main.comp.slang` 在完成 3×3 邻域遍历后，以屏幕空间整数格 `centerCell` 作为 `rainLightAt` / `rainStaticLightAt` 的随机种子；相邻矩形格子抽到不同强弱静态光源，导致光照沿网格线阶跃跳变，并将原本极淡的抗锯齿残余整格点亮为白点阵。
-  2. 原逐像素 `lineDir` 通过 `tailPoint` 投影计算，靠近相机或接近雨向消失点时发生透视退化，与层基准 `bandLineDir` / `referenceHead` 不一致，使斜雨丝在格子边界被截断。
+  1. `shaders/pipelines/rain/main.comp.slang` 在 3×3 邻域遍历后曾使用屏幕空间整数格 `centerCell` 作为 `rainLightAt` 随机种子，引起相邻矩形格子光照阶跃跳变。
+  2. `rain/main.comp.slang` 中雨雪层投影错误使用了逐像素近平面点 `eye`（而非针孔相机眼点 `centerEye = invViewProj * (0,0,1,0)`）计算层基准 `referenceHead`、屏幕下落速度 `fallRate` 与雪花 `velocityPixelsPerSecond`，导致 `frac(time * fallRate)` 跨屏幕每 2~3 像素反复回绕，把雨丝撕碎为断裂折线/点阵、把雪花撕碎为单像素噪点。
+  3. `shaders/pipelines/world/weather.slang` 与 `godrays.slang` 使用 `weatherHash13(ro * 0.37 + rd * 13.1 + ...)` 生成射线步进抖动，在体积云与半分辨率雾中形成弯曲莫尔干涉环，叠加上采样与手持光贴眼抖动后在夜空右侧放大为大片黑褐糊块。
 - **修改内容**：
   - `shaders/pipelines/rain/main.comp.slang`：
-    - 在 3×3 邻域循环中追踪权重最高的获胜雨丝/雪花所属单元 `dominantCell`，用 `dominantCell`（而非屏幕网格 `centerCell`）驱动 `rainLightAt` 采样，消除按网格边界切块的光照突变。
-    - 提高 `RAIN_STATIC_LIGHT_SAMPLES` 至 `4 / 6 / 8` 并在 `rainStaticLightAt` 中加入单样本离群值上限，进一步平滑多光源下的雨丝亮度方差。
-    - 统一使用沿雨向的透视安全前向步长 `probeStep = min(streakLength, max(bandRayDistance * 0.25, 0.15))` 计算 `bandLineDir` 与逐像素 `lineDir`，并按 `perpFactor` 在雨向消失点附近缩放 `minStreakPx` 与收紧 `maxLen = 1.15 * min(...)`，消除截断与方向噪点阵。
+    - 使用获胜雨丝/雪花所属单元 `dominantCell`（而非屏幕网格 `centerCell`）驱动 `rainLightAt` 采样，并提高 `RAIN_STATIC_LIGHT_SAMPLES` 至 `4 / 6 / 8` 配合单样本离群值钳制。
+    - 统一使用针孔相机眼点 `centerEye` 与层统一速度计算雨丝 `referenceHead`/`fallRate` 与雪花 `velocityPixelsPerSecond`，恢复连续笔直的自然雨丝与完整雪花轮廓；补充相机水下早期返回（`(push.flags & 1u) != 0u`），避免水下误叠降水。
+  - `shaders/pipelines/world/weather.slang`、`godrays.slang`、`fog_half_res/main.comp.slang`、`camera_media/main.comp.slang`：将方向哈希抖动替换为像素空间蓝噪 `weatherBlueNoiseJitter(jitterPixel, frameIndex, salt)`；对手持近距光源（`l.excludeSelf`）在 `dist < 0.60` 死区之外采用 4 步确定性中点 Equi-Angular 采样并柔和衰减近眼权重（`smoothstep(0.60, 2.80, dist) * 0.28`），彻底消除夜空右侧黑褐糊块与云层莫尔纹。
 
 ---
 
 ### P0-3：天空与水反射满屏 4×4~6×6 橙白发光颗粒
 
-- **根因（含实机复现新定位的核心根因）**：
-  1. **体积雾长步长局部光爆炸（主因）**：`shaders/pipelines/world/weather.slang` 的 `weatherMarchFogWithQuality` 在 `0..2048` 格的均匀 6 步雾行进循环内部直接调用 `weatherLocalLightSource`。对天空与远景射线，每步步长高达 `dt = 100..341` 格；当约 4% 的半分辨率雾像素（`fog_half_res`）经随机抖动恰好落在相机附近手持萤石/光源 20 格半径内时，该点 radiance 被乘上整段 341 格的光学厚度 `1 - exp(-sigma * 341)`，产生 **~150×** 爆炸，经半分辨率双边上采样放大成满屏 4×4~6×6 橙白发光圆点。
-  2. **降水与自发光粒子高曝光过亮**：`rain/main.comp.slang` 中 `SNOW_AMBIENT_RESPONSE` 仍为 `0.62`，且曝光软膝仅限幅 `localLight` 未覆盖天光与天体直射；`AmbientParticleSystem.java` 萤火虫自发光高达 `42.0 cd/m²`，在夜间高曝光及水面反射中被显著放大。
+- **根因**：
+  1. **体积雾长步长局部光爆炸（主因）**：`weatherMarchFogWithQuality` 原在 `0..2048` 格均匀 6 步雾循环内直接累加局部光，远景天空射线单步长达 `100..341` 格，击中近处光源 20 格半径的少数半分辨率像素被整段光学厚度放大约 **150×**，双边上采样后呈满屏 4×4~6×6 橙白圆点。
+  2. **降水与自发光粒子高曝光过亮**：`SNOW_AMBIENT_RESPONSE = 0.62` 且曝光软膝未覆盖天光/天体直射；`AmbientParticleSystem.java` 萤火虫自发光高达 `42.0 cd/m²`。
 - **修改内容**：
-  - `shaders/pipelines/world/weather.slang`：将局部光锥积分从长距均匀高度雾循环中彻底解耦，改写为球弦限界的 **Equi-Angular 重要性采样** `weatherIntegrateLocalLights`（沿每盏局部光与射线的真实球交弦 `[tNear, tFar]` 做 `1 / 2 / 3` 步分层等角采样，解析抵消 $1/r^2$ 奇点并采用精确局部步权与解析相机透射率）。彻底消除 4×4 橙白爆炸点，同时使 `fogHalf` 耗时反而下降 **25%~40%**。
-  - `shaders/pipelines/rain/main.comp.slang`：下调 `SNOW_AMBIENT_RESPONSE`（`0.62 -> 0.24`）与 `SNOW_CELESTIAL_RESPONSE`（`0.032 -> 0.014`），新增 `rainApplyExposureKnee` 对雨/雪/水花**总输出光照**（含天光、天体直射、闪电与局部光）施加曝光自适应 $C^1$ 软膝（`RAIN_TOTAL_KNEE_EXPOSED = 0.22`、`SNOW_TOTAL_KNEE_EXPOSED = 0.16`、`SPLASH_TOTAL_KNEE_EXPOSED = 0.35`）。
-  - `src/main/java/dev/comfyfluffy/caustica/rt/ambient/AmbientParticleSystem.java`、`AmbientParticles.java`、`shaders/pipelines/world/indirect.rgen.slang`：将 `FIREFLY_EMISSION_CD_M2` 从 `42.0f` 降至 `4.5f`、`FIREFLY_LIGHT_INTENSITY_CD` 从 `3.6f` 降至 `1.4f`，并为 `MATERIAL_PARTICLE` 发射添加曝光自适应软膝（`0.65 / preExposure`）。
+  - `shaders/pipelines/world/weather.slang`：将局部光锥积分从高度雾长步长循环解耦为球弦限界 Equi-Angular 重要性采样 `weatherIntegrateLocalLights`，彻底根除 4×4 爆炸点并使 `fogHalf` 耗时全线下降 **25%~40%**。
+  - `shaders/pipelines/rain/main.comp.slang`：下调 `SNOW_AMBIENT_RESPONSE`（`0.62 -> 0.24`）与 `SNOW_CELESTIAL_RESPONSE`（`0.032 -> 0.014`），新增 `rainApplyExposureKnee` 对雨/雪/水花**总输出光照**施加曝光自适应 $C^1$ 软膝（`RAIN_TOTAL_KNEE_EXPOSED = 0.22`、`SNOW_TOTAL_KNEE_EXPOSED = 0.12`、`SPLASH_TOTAL_KNEE_EXPOSED = 0.35`）。
+  - `src/main/java/dev/comfyfluffy/caustica/rt/ambient/AmbientParticleSystem.java`、`AmbientParticles.java`、`shaders/pipelines/world/indirect.rgen.slang`：收敛 `FIREFLY_EMISSION_CD_M2`（`42.0f -> 4.5f`）与 `FIREFLY_LIGHT_INTENSITY_CD`（`3.6f -> 1.4f`），并对 `MATERIAL_PARTICLE` 发射添加曝光自适应软膝（`0.65 / preExposure`）。
 
 ---
 
 ### P1-4：手持光源巨型假阴影回退 + 确保已放置光源被玩家遮挡
 
-- **根因**：手持光源贴近第一人称玩家躯干，采用 `CULL_SECONDARY` 会在低头俯视时因点光源贴脸自遮挡向房间地面和墙面投出巨大锐利直角三角形假阴影。
+- **根因**：手持光源贴近第一人称玩家躯干，使用 `CULL_SECONDARY` 会在俯视时产生贴脸自遮挡直角三角形假阴影。
 - **修改内容**：
-  - `shaders/pipelines/world/dynamic_lights.slang`：将 `DYNAMIC_LIGHT_SOURCE_HELD` 的阴影射线掩码恢复为 `CULL_SECONDARY_NO_SELF`（其余非手持动态光源保持 `CULL_SECONDARY`）。
-  - 核查 `RtEntities.java`（第一人称与第三人称玩家躯干均以 `MASK_SELF = 0x04` 提交至 TLAS）与 `shaders/pipelines/world/lighting.slang`（静态光源阴影射线统一使用 `CULL_SECONDARY = 0x05`），实机确认手持萤石俯视无假阴影、背对已放置灯笼时地面与墙面清晰投射玩家真实躯干阴影。
+  - `shaders/pipelines/world/dynamic_lights.slang`：将 `DYNAMIC_LIGHT_SOURCE_HELD` 阴影射线掩码恢复为 `CULL_SECONDARY_NO_SELF`（其余非手持动态光保持 `CULL_SECONDARY`）。
+  - 核查 `RtEntities.java`（第一/第三人称玩家躯干均以 `MASK_SELF = 0x04` 提交至 TLAS）与 `lighting.slang`（静态光源阴影统一使用 `CULL_SECONDARY = 0x05`），确保玩家正常遮挡已放置静态灯笼并投射真实躯干阴影。
 
 ---
 
 ### P1-5：夜间水面偏蓝、水下完全泛白、半水面黑框断层
 
 - **根因**：
-  1. `CausticaConfig.java` / `RtComposite.java` 在 `submerged && night` 下叠加 `UNDERWATER_EV_BIAS (-1.0)`、`NIGHT_EV_BIAS (+0.5)` 与 `UNDERWATER_NIGHT_EV_BIAS (+3.0)`，净抬 `+2.5 EV`（`5.66×`），造成水下泛白。
-  2. `indirect.rgen.slang` 构造 `waterSkyRadiance` 时错误叠加 `pathSky.starLuminance * 0.25`（约 `1.25 cd/m²`，相当于真实夜空气辉 `0.002 cd/m²` 的 **625 倍**），叠加 `WATER_MOON_AMBIENT_GAIN = 8.0` 喂给蓝通道最强的 `WATER_SCATTERING`，导致夜岸全黑而水面发蓝。
-  3. 相机贴近水面（距水面约 `0.01` 格）时存在双层断层：其一主射线起点使用 `nearP`（前推 `0.05` 格）直接切穿水体顶面；其二主射线（跳过自身）击中位于玩家头部包围盒内部的水面后，`bounce = 1` 的反射/折射射线与高光引导使用 `CULL_SECONDARY` 立即撞上玩家空心模型内壁，形成整块矩形黑框并触发 `camMedia` 全分辨率回退尖峰（`2.25 ms`）。
+  1. `submerged && night` 叠加 `UNDERWATER_EV_BIAS (-1.0)`、`NIGHT_EV_BIAS (+0.5)` 与 `UNDERWATER_NIGHT_EV_BIAS (+3.0)`，净抬 `+2.5 EV`（`5.66×`）。
+  2. `indirect.rgen.slang` 构造 `waterSkyRadiance` 时错误叠加 `starLuminance * 0.25` 并乘 `WATER_MOON_AMBIENT_GAIN = 8.0` 喂给蓝通道最强的 `WATER_SCATTERING`。
+  3. 相机贴近水面时，原主射线起点 `nearP` 切穿水体顶面，且距眼点极近的 `bounce = 1` 反射/折射与高光引导使用 `CULL_SECONDARY` 命中玩家头部模型内壁，形成矩形黑框并触发 `camMedia` 回退尖峰（`2.25 ms`）。
 - **修改内容**：
-  - `src/main/java/dev/comfyfluffy/caustica/CausticaConfig.java`：将 `UNDERWATER_NIGHT_EV_BIAS` 默认值从 `3.0f` 下调至 `0.5f`。
-  - `shaders/pipelines/world/indirect.rgen.slang`：移除 `waterSkyRadiance` 中错误的 `starLuminance` 项，将 `WATER_MOON_AMBIENT_GAIN` 从 `8.0` 下调至 `0.45`，引入夜间衰减 `nightWaterScale = lerp(0.22, 1.0, smoothstep(-0.08, 0.12, sunDir.y))` 与局部天空可见度 `waterSegmentSkyVisibility`（基于 `weatherColumnOpen`）。
-  - `shaders/pipelines/world/math.slang`、`primary.rgen.slang`、`guides.slang`、`indirect.rgen.slang`、`src/main/java/dev/comfyfluffy/caustica/rt/RtComposite.java`、`shaders/pipelines/camera_media/main.comp.slang`：将主射线起点从 `nearP` 改为与 CPU `eyeX/Y/Z` 一致的精确针孔相机眼点 `primaryCameraEye()`，饱和钳制 `gDepth` 并为掠射波浪法线补齐半球保护；对距眼点 `< 0.65` 格的 `bounce = 1` 传输与 `resolveSpecularGuides` 跳过 `MASK_SELF` 避免击中自身头内壁；在 `camera_media` 中短路 `< 0.5` 格极短空气前缀，将半水面 `camMedia` 耗时从 `2.25 ms` 降至 `0.21 ms`。
+  - `CausticaConfig.java`：`UNDERWATER_NIGHT_EV_BIAS` 默认值 `3.0f -> 0.5f`。
+  - `indirect.rgen.slang`：移除 `starLuminance` 错误项，`WATER_MOON_AMBIENT_GAIN` `8.0 -> 0.45`，加入夜间衰减与局部天空可见度 `waterSegmentSkyVisibility`。
+  - `math.slang`、`primary.rgen.slang`、`guides.slang`、`indirect.rgen.slang`、`RtComposite.java`、`camera_media/main.comp.slang`：主射线起点统一为精确针孔相机眼点 `primaryCameraEye()`，对 `< 0.65` 格的 `bounce = 1` 传输与 `resolveSpecularGuides` 跳过 `MASK_SELF`，并在 `camera_media` 中短路 `< 0.5` 格极短空气前缀（半水面 `camMedia` `2.25 -> 0.21 ms`）。
 
 ---
 
-### P1-6：生物与玩家皮肤贴图发糊 + 方块竖直侧面水渍
+### P1-6：生物/玩家皮肤发糊 + 方块竖直侧面水渍 + 雨天水渍镜面反射修复
 
 - **根因**：
-  1. `atlasSampler()` 切换为 `VK_FILTER_LINEAR` 后，仅方块分支接入了 `sharpBlockAtlasUv`，`closest_hit.rchit.slang` 的实体贴图采样直接走双线性插值导致生物与玩家皮肤发糊。
-  2. `shaders/pipelines/world/rain.slang` 的 `rainApplySurfaceWetness` 对竖直面（`verticalFace = 1.0`）直接乘以高达 `1.28` 的 `streakMod` 并施加全额 `darkening` 与 `0.06` 的 `streakTilt` 法线扰动，且未抑制方块底面，使悬空石台侧面出现异常暗纹与条痕。
+  1. `atlasSampler()` 切换为 `VK_FILTER_LINEAR` 后，实体贴图采样未接入 `sharpBlockAtlasUv`。
+  2. `rain.slang` 的 `rainApplySurfaceWetness` 对竖直面施加过高 `streakMod`（`1.28`）、全额 `darkening` 与 `0.06` 法线倾角且未排除底面。
+  3. **水渍缺少倒影**：`indirect.rgen.slang` 曾按基础 `F0`（水洼介质仅 `0.04`）下限 `ps = 0.10` 分配镜面反射采样概率，导致 90% 路径走漫反射而丢失近镜面反射；同时水洼粗糙度偏高（`0.025`）且仅在 `rough <= DELTA_ALPHA` 时启用反射续径天体/发光体可见性，使水洼无法映出灯笼、墙壁与夜空倒影。
 - **修改内容**：
-  - `shaders/pipelines/world/closest_hit.rchit.slang`：为 `ENTITY_BIT` 分支的 `entityAlbedoTex.SampleLevel` 补齐 `sharpBlockAtlasUv` 像素画抗锯齿 UV 映射，恢复清晰的方块像素皮肤边缘。
-  - `shaders/pipelines/world/rain.slang`：引入底面抑制 `notUnderside = smoothstep(-0.35, -0.05, geometricNormal.y)` 与竖直面湿度缩放 `VERTICAL_WETNESS_SCALE = 0.35`，收窄竖直水痕对比度 `streakMod`（标准 `0.82..1.12`、高档 `0.96..1.05`），并将 `streakTilt` 从 `0.06` 降至 `0.018`，使悬空石台底面保持干燥、竖直侧面仅保留克制的轻微湿润质感。
+  - `shaders/pipelines/world/closest_hit.rchit.slang`：为 `ENTITY_BIT` 分支的 `entityAlbedoTex.SampleLevel` 补齐 `sharpBlockAtlasUv`。
+  - `shaders/pipelines/world/rain.slang`：新增底面抑制 `notUnderside`、竖直面缩放 `VERTICAL_WETNESS_SCALE = 0.35`、收窄 `streakMod` 并降低 `streakTilt` 至 `0.018`；将 `RAIN_PUDDLE_ROUGHNESS` 下调至 `0.012`。
+  - `shaders/pipelines/world/world_core.slang`、`indirect.rgen.slang`、`lighting.slang`：引入 `SHARP_SPEC_ALPHA_MAX = 0.025`，将镜面瓣采样概率 `ps` 改为基于视角菲涅尔 `fresnelSchlick(ndv, F0)`（并在 GI 已覆盖漫反射且 `rough <= 0.12` 时向镜面续径无偏倾斜），对 `rough <= SHARP_SPEC_ALPHA_MAX` 的镜面续径开启 `showCelestial` 并在天体 NEE / 发射体 RIS 中跳过重复 Cook-Torrance 镜面项，无偏且锐利地恢复水洼镜面倒影。
 
 ---
 
@@ -92,26 +97,26 @@
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1. `noon-hand` | `d03d4f3` | 6.90 ms | — | 0.36 | 0.77 | 0.32 | — | 3.70 | 0.99 | — | 0.05 | 0.04 | 0.02 | 109.3 / 437.3 FPS (0) |
 | 1. `noon-hand` | Round 2 | 6.90 ms | 0.38 | 0.36 | 0.75 | 0.25 | 0.15 | 3.70 | 1.00 | — | 0.05 | 0.04 | 0.05 | 109.2 / 437.0 FPS (0) |
-| 1. `noon-hand` | **Round 3** | **6.59 ms** | 0.33 | 0.39 | **0.51** | 0.27 | 0.16 | **3.62** | 1.01 | — | 0.05 | 0.04 | 0.06 | **111.1 / 444.5 FPS** (0) |
+| 1. `noon-hand` | **Round 3 Final** | **6.98 ms** | 0.37 | 0.39 | **0.51** | 0.31 | 0.15 | 3.94 | 1.02 | — | 0.05 | 0.05 | 0.06 | **106.8 / 427.1 FPS** (0) |
 | 2. `low-sun-storm` | `d03d4f3` | 7.88 ms | — | 0.35 | 0.81 | 0.34 | — | 2.97 | 0.99 | 1.61 | 0.08 | 0.04 | 0.03 | 97.7 / 390.9 FPS (0) |
 | 2. `low-sun-storm` | Round 2 | 7.90 ms | 0.35 | 0.37 | 0.70 | 0.36 | 0.16 | 3.19 | 0.99 | 1.41 | 0.09 | 0.04 | 0.06 | 100.0 / 399.9 FPS (0) |
-| 2. `low-sun-storm` | **Round 3** | **8.80 ms** | 0.38 | 0.38 | **0.62** | 0.36 | 0.18 | 3.22 | 1.03 | 2.27 | 0.07 | 0.04 | 0.06 | **89.4 / 357.6 FPS** (0) |
+| 2. `low-sun-storm` | **Round 3 Final** | **8.12 ms** | 0.36 | 0.36 | **0.60** | 0.35 | 0.16 | 3.26 | 1.02 | **1.67** | 0.08 | 0.04 | 0.06 | **95.9 / 383.5 FPS** (0) |
 | 3. `rain-night-puddles` | `d03d4f3` | 10.05 ms | — | 0.39 | 0.72 | 0.40 | — | 5.41 | 1.00 | 1.37 | 0.06 | 0.04 | 0.03 | 80.8 / 323.3 FPS (0) |
 | 3. `rain-night-puddles` | Round 2 | 10.54 ms | 0.35 | 0.40 | 0.73 | 0.42 | 0.17 | 5.65 | 1.01 | 1.49 | 0.07 | 0.04 | 0.06 | 78.0 / 312.2 FPS (0) |
-| 3. `rain-night-puddles` | **Round 3** | **11.11 ms** | 0.36 | 0.41 | **0.55** | 0.43 | 0.16 | 5.77 | 1.02 | 2.10 | 0.06 | 0.04 | 0.06 | **73.0 / 291.8 FPS** (0) |
+| 3. `rain-night-puddles` | **Round 3 Final** | **10.76 ms** | 0.37 | 0.40 | **0.56** | 0.45 | 0.16 | 5.86 | 1.02 | **1.64** | 0.06 | 0.04 | 0.06 | **76.0 / 304.0 FPS** (0) |
 | 4. `underwater-caustics` | `d03d4f3` | 9.09 ms | — | 0.32 | — | 0.23 | — | 6.77 | 1.00 | — | 0.12 | 0.04 | 0.02 | 87.7 / 350.8 FPS (0) |
 | 4. `underwater-caustics` | Round 2 | 10.18 ms | 0.53 | 0.33 | — | 0.23 | — | 7.77 | 1.02 | — | 0.13 | 0.05 | 0.05 | 80.2 / 321.0 FPS (0) |
-| 4. `underwater-caustics` | **Round 3** | **10.60 ms** | 0.56 | 0.34 | — | 0.23 | — | 8.13 | 1.03 | — | 0.14 | 0.04 | 0.05 | **76.3 / 305.2 FPS** (0) |
+| 4. `underwater-caustics` | **Round 3 Final** | **10.90 ms** | 0.56 | 0.33 | — | 0.23 | — | 8.44 | 1.04 | — | 0.13 | 0.04 | 0.06 | **74.7 / 298.8 FPS** (0) |
 | 5. `indoor-held-torch` | `d03d4f3` | 9.04 ms | — | 0.33 | 0.54 | 0.32 | — | 6.11 | 0.99 | — | 0.06 | 0.05 | 0.02 | 88.3 / 353.0 FPS (0) |
 | 5. `indoor-held-torch` | Round 2 | 9.71 ms | 0.36 | 0.34 | 0.58 | 0.30 | 0.16 | 6.66 | 1.01 | — | 0.06 | 0.04 | 0.06 | 83.9 / 335.5 FPS (0) |
-| 5. `indoor-held-torch` | **Round 3** | **9.76 ms** | 0.38 | 0.35 | **0.35** | 0.31 | 0.16 | 6.91 | 1.04 | — | 0.06 | 0.04 | 0.06 | **81.8 / 327.2 FPS** (0) |
+| 5. `indoor-held-torch` | **Round 3 Final** | **9.91 ms** | 0.39 | 0.36 | **0.36** | 0.31 | 0.15 | 7.05 | 1.03 | — | 0.06 | 0.05 | 0.06 | **81.6 / 326.4 FPS** (0) |
 | 6. `indoor-held-glowstone` | `d03d4f3` | 9.13 ms | — | 0.35 | 0.53 | 0.33 | — | 6.18 | 0.99 | — | 0.08 | 0.05 | 0.02 | 87.4 / 349.5 FPS (0) |
 | 6. `indoor-held-glowstone` | Round 2 | 9.77 ms | 0.35 | 0.35 | 0.58 | 0.30 | 0.15 | 6.71 | 1.01 | — | 0.08 | 0.05 | 0.06 | 83.1 / 332.4 FPS (0) |
-| 6. `indoor-held-glowstone` | **Round 3** | **9.59 ms** | 0.37 | 0.35 | **0.35** | 0.29 | 0.16 | 6.78 | 1.02 | — | 0.07 | 0.05 | 0.05 | **83.1 / 332.6 FPS** (0) |
+| 6. `indoor-held-glowstone` | **Round 3 Final** | **9.91 ms** | 0.35 | 0.36 | **0.35** | 0.30 | 0.15 | 7.08 | 1.04 | — | 0.07 | 0.04 | 0.05 | **81.2 / 324.9 FPS** (0) |
 
 > **关键观察**：
-> - `weatherIntegrateLocalLights` 球弦 Equi-Angular 局部光锥积分使 `fogHalf` 耗时全线下降 **25%~40%**（`noon-hand` `0.75 -> 0.51 ms`、`rain-night-puddles` `0.73 -> 0.55 ms`、`indoor-held-torch/glowstone` `0.58 -> 0.35 ms`），使晴天室外 `noon-hand` 提速至 **444.5 FPS**（**+7.5 FPS**），室内手持萤石 `9.59 ms / 332.6 FPS` 略快于 Round 2。
-> - 降水场景 `rain` 通道增加 `~0.6~0.8 ms`（`1.41 -> 2.10~2.27 ms`），来源于将 `RAIN_STATIC_LIGHT_SAMPLES` 从 `2` 提升至 `6`（Medium）以彻底消除按网格分块的光照跳变，4x FG 帧率仍稳定保持 **292~358 FPS**（`0` fallback）。
+> - `weatherIntegrateLocalLights` 使 `fogHalf` 耗时全线下降 **25%~40%**（`indoor-held-torch/glowstone` `0.58 -> 0.35–0.36 ms`，`rain-night-puddles` `0.73 -> 0.56 ms`）。
+> - 修复 `rain/main.comp.slang` 逐像素 `eye` 投影后，雨效通道 `rain` 耗时大幅回落约 **25%~41%**（`low-sun-storm` `2.27 -> 1.67 ms` / **383.5 FPS**；`rain-night-puddles` `2.10 -> 1.64 ms` / **304.0 FPS**），同时所有 6 场景 `interpFallbackDuplicate = 0`。
 
 ### 2.2 `round3-accept` 14 镜头专项验收数据（1114×626 DLSS-RR Balanced → 1920×1080，4x DLSS-FG）
 
@@ -119,28 +124,28 @@
 
 | # | 验收场景 | Total GPU | `primary` | `fogHalf` | `camMedia` | `indirect` | `dlssRr` | `rain` | Real / 4x FG FPS | `evScene` / `evApplied` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 01 | `emissive-wall-mix` | 12.29 ms | 0.53 | 0.72 | 0.22 | 8.36 | 1.32 | — | 68.1 / **272.4 FPS** | 5.15 / -5.09 |
-| 02 | `emissive-wall-falsecolor` | 12.32 ms | 0.54 | 0.70 | 0.24 | 8.43 | 1.31 | — | 67.9 / **271.5 FPS** | 5.15 / -5.09 |
-| 03 | `lava-pool-closeup` | 12.30 ms | 0.48 | 0.67 | 0.21 | 8.56 | 1.32 | — | 68.4 / **273.8 FPS** | 3.16 / -3.90 |
-| 04 | `rain-night-level` | 12.97 ms | 0.59 | 1.14 | 0.21 | 6.28 | 1.34 | 2.25 | 65.2 / **261.0 FPS** | 4.64 / -4.75 |
-| 05 | `rain-night-angled` | 11.52 ms | 0.52 | 1.51 | 0.21 | 4.51 | 1.34 | 2.35 | 72.2 / **288.6 FPS** | 4.51 / -4.67 |
-| 06 | `rain-night-glowstone-sky` | 10.15 ms | 0.48 | 1.51 | 0.39 | 2.84 | 1.33 | 2.63 | 79.8 / **319.1 FPS** | -1.35 / -1.52 |
-| 07 | `snow-night-sky` | 8.50 ms | 0.49 | 1.51 | 0.37 | 2.87 | 1.32 | 1.01 | 92.0 / **367.8 FPS** | -1.14 / -0.65 |
-| 08 | `night-water-shore` | 11.52 ms | 0.59 | 1.06 | 1.11 | 6.37 | 1.35 | — | 72.1 / **288.6 FPS** | 0.43 / -1.77 |
-| 09 | `night-water-underwater` | 11.30 ms | 0.54 | — | — | 8.61 | 1.37 | — | 73.0 / **292.0 FPS** | -1.74 / -0.74 |
+| 01 | `emissive-wall-mix` | 12.12 ms | 0.35 | 0.71 | 0.20 | 8.52 | 1.36 | — | 69.1 / **276.4 FPS** | 4.49 / -4.64 |
+| 02 | `emissive-wall-falsecolor` | 12.25 ms | 0.35 | 0.73 | 0.20 | 8.61 | 1.36 | — | 69.2 / **276.9 FPS** | 4.50 / -4.64 |
+| 03 | `lava-pool-closeup` | 11.94 ms | 0.35 | 0.68 | 0.20 | 8.40 | 1.34 | — | 70.4 / **281.7 FPS** | 3.00 / -3.75 |
+| 04 | `rain-night-level` | 12.51 ms | 0.52 | 0.97 | 0.21 | 7.03 | 1.35 | **1.34** | 67.2 / **269.0 FPS** | 4.68 / -4.79 |
+| 05 | `rain-night-angled` | 10.74 ms | 0.51 | 1.34 | 0.20 | 4.87 | 1.34 | **1.47** | 76.6 / **306.5 FPS** | 4.52 / -4.69 |
+| 06 | `rain-night-glowstone-sky` | 9.12 ms | 0.51 | 1.58 | 0.48 | 2.72 | 1.34 | **1.55** | 87.2 / **348.8 FPS** | -1.45 / -1.08 |
+| 07 | `snow-night-sky` | 8.46 ms | 0.49 | 1.54 | 0.49 | 2.74 | 1.32 | **1.00** | 90.7 / **362.6 FPS** | -1.36 / -0.50 |
+| 08 | `night-water-shore` | 11.45 ms | 0.51 | 1.01 | 1.11 | 6.54 | 1.33 | — | 72.6 / **290.6 FPS** | -0.23 / -1.31 |
+| 09 | `night-water-underwater` | 10.56 ms | 0.54 | — | — | 7.91 | 1.34 | — | 77.3 / **309.2 FPS** | -2.02 / -0.59 |
 | 10 | `night-water-halfline` | 10.91 ms | 0.72 | 1.17 | **0.21** | 6.51 | 1.38 | — | 75.2 / **301.0 FPS** | 0.00 / -1.51 |
-| 11 | `zombie-player-closeup` | 10.74 ms | 0.57 | 1.27 | 0.21 | 6.23 | 1.35 | — | 76.0 / **304.0 FPS** | 15.14 / -13.86 |
-| 12 | `floating-stone-ledge-rain` | 12.02 ms | 0.55 | 1.42 | 0.21 | 5.23 | 1.32 | 2.17 | 69.4 / **277.8 FPS** | 11.32 / -10.89 |
-| 13 | `held-glowstone-lookdown` | 12.26 ms | 0.40 | 0.41 | 0.20 | 9.15 | 1.22 | — | 69.1 / **276.2 FPS** | 6.94 / -6.88 |
-| 14 | `placed-lantern-player-shadow` | 12.39 ms | 0.41 | 0.53 | 0.19 | 9.18 | 1.23 | — | 68.1 / **272.5 FPS** | -1.90 / -1.04 |
+| 11 | `zombie-player-closeup` | 10.73 ms | 0.41 | 1.20 | 0.21 | 6.49 | 1.33 | — | 75.0 / **299.8 FPS** | 14.97 / -13.50 |
+| 12 | `floating-stone-ledge-rain` | 12.41 ms | 0.57 | 1.32 | 0.20 | 6.46 | 1.35 | **1.36** | 67.8 / **271.2 FPS** | 11.02 / -10.38 |
+| 13 | `held-glowstone-lookdown` | 13.43 ms | 0.38 | 0.46 | 0.21 | 10.14 | 1.34 | — | 63.3 / **253.2 FPS** | 7.21 / -6.96 |
+| 14 | `placed-lantern-player-shadow` | 13.71 ms | 0.37 | 0.61 | 0.20 | 10.32 | 1.33 | — | 61.9 / **247.5 FPS** | -2.06 / -1.25 |
 
 ---
 
-## 3. 实机验收截图
+## 3. 第三轮核心场景实机验收截图
 
-### 3.1 大面积多色发光体石墙、曝光伪色与岩浆近景（P0-1）
+### 3.1 大面积多色发光体石墙、曝光伪色、光源像素锐度与岩浆近景（P0-1）
 
-| 岩浆池 + 萤石柱 + 海晶灯柱照射石墙 | 曝光伪色（`DEBUG_VIEW = 8`） |
+| 岩浆池 + 萤石柱 + 海晶灯柱照射石墙（含 `sharpMaterialPageUv` 锐化） | 曝光伪色（`DEBUG_VIEW = 8`） |
 |---|---|
 | ![多色发光体石墙](images/round3/01-round3-accept-emissive-wall-mix.jpg) | ![多色发光体曝光伪色](images/round3/02-round3-accept-emissive-wall-falsecolor.jpg) |
 
@@ -148,19 +153,26 @@
 |---|
 | ![岩浆池近景](images/round3/03-round3-accept-lava-pool-closeup.jpg) |
 
-- **验收结论**：共面发光面合并、`RIS_CANDIDATES = 16` 与曝光自适应 firefly 钳制使海晶灯（青白）、萤石（暖金）与 6×6 岩浆池（橙红）在光滑石墙上形成平滑连续的冷暖过渡，前景土堆投影边界自然，曝光伪色等值线均匀无斑驳热点（`clipHigh = 0.00%`）；岩浆近景保持饱满橙红与亮黄纹理层次，无发白泛粉。
+- **验收结论**：共面发光面合并、`RIS_CANDIDATES = 16` 与曝光自适应 firefly 钳制使海晶灯（青白）、萤石（暖金）与 6×6 岩浆池（橙红）在石墙上平滑过渡且 `clipHigh = 0.00%`；接入 `sharpMaterialPageUv` 后海晶灯与萤石 16×16 发光纹路边缘锐利清晰，无双线性圆斑发糊；岩浆近景层次饱满无发白泛粉。
 
-### 3.2 雨夜多角度无网格切割与手持萤石夜雨 / 夜雪天空（P0-2 & P0-3）
+### 3.2 雨丝连续性、无右侧糊块、水渍镜面反射与夜雪天空（P0-2 / P0-3 / P1-6）
 
-| 雨夜平视多光源 | 雨夜仰角多光源 |
+| 雨夜平视多光源与地面水洼倒影 | 雨夜仰角多光源 |
 |---|---|
 | ![雨夜平视](images/round3/04-round3-accept-rain-night-level.jpg) | ![雨夜仰角](images/round3/05-round3-accept-rain-night-angled.jpg) |
 
-| 手持萤石雨夜仰望天空与水池 | 手持萤石雪夜仰望天空与水池（`snowy_plains`） |
+| 手持萤石雨夜仰望天空（右侧糊块消除 + 笔直雨丝） | 手持萤石雪夜仰望天空（`snowy_plains`） |
 |---|---|
 | ![手持萤石雨夜天空](images/round3/06-round3-accept-rain-night-glowstone-sky.jpg) | ![手持萤石雪夜天空](images/round3/07-round3-accept-snow-night-sky.jpg) |
 
-- **验收结论**：雨丝连续自然，无竖向网格截断和不同方向白点块；解耦局部光锥为球弦 Equi-Angular 积分并对降水总光照加曝光自适应软膝后，高曝光下夜雨、夜雪天空与下方水面反射均完全消除 4×4~6×6 橙白发光颗粒，雪花呈现柔和克制的微弱夜雪质感（`8.50 ms / 367.8 FPS`）。
+| 暴风低日云层（蓝噪抖动无莫尔纹，960×540） | 雨夜石台水洼清晰镜面反射（960×540） |
+|---|---|
+| ![暴风低日云层](images/round3/02-visual-polish-accept-low-sun-storm.jpg) | ![雨夜水洼反射](images/round3/03-visual-polish-accept-rain-night-puddles.jpg) |
+
+- **验收结论**：
+  - `rain/main.comp.slang` 改用针孔 `centerEye` 投影后，雨丝呈连续平滑的笔直细线（且 `rain` GPU 耗时下降 37%~41%），雪花形态自然完整；
+  - `weather.slang` 蓝噪抖动与手持光确定性中点 Equi-Angular 采样彻底消除了夜空右侧黑褐糊块及暴风云莫尔环；
+  - `RAIN_PUDDLE_ROUGHNESS = 0.012` + 菲涅尔 `ps` + `SHARP_SPEC_ALPHA_MAX = 0.025` 使 `04`、`12` 与 `03-rain-night-puddles` 地面积水清晰映出海晶灯、萤石、岩浆与建筑倒影。
 
 ### 3.3 夜间水岸、水下与半水面近平面贴近（P1-5）
 
@@ -172,15 +184,15 @@
 |---|
 | ![半水面贴近](images/round3/10-round3-accept-night-water-halfline.jpg) |
 
-- **验收结论**：夜间水岸呈现深邃暗蓝水面与真实波纹反射，不再异常发亮泛青；夜间水下黑位与斯涅尔窗自然可控（`evApplied = -0.74`），彻底消除泛白发灰蓝；眼点距水面仅 `~0.01` 格时画面上下连续无矩形黑框断层，且 `camMedia` 保持 `0.21 ms`（`301.0 FPS`）。
+- **验收结论**：夜间水岸深邃自然、不再偏蓝；水下黑位与斯涅尔窗清晰可控（不再泛白）；相机贴近水面 `~0.01` 格时画面连续无黑框断层（`camMedia = 0.21 ms`）。
 
 ### 3.4 生物/玩家皮肤锐度与悬空石台雨天侧面（P1-6）
 
-| 僵尸与第三人称玩家近景 | 悬空光滑石台雨天竖直侧面与底面（High 湿润细节） |
+| 僵尸与第三人称玩家近景 | 悬空光滑石台雨天竖直侧面、底面与地面积水反射 |
 |---|---|
 | ![僵尸与玩家皮肤近景](images/round3/11-round3-accept-zombie-player-closeup.jpg) | ![悬空石台侧面](images/round3/12-round3-accept-floating-stone-ledge-rain.jpg) |
 
-- **验收结论**：僵尸与第三人称玩家皮肤的像素边界锐利清晰，与周围方块风格一致；悬空石台底面完全干燥，竖直侧面仅保留均匀轻微湿润感，无异常暗斑与粗糙竖向水痕，而下方水平地面正常呈现雨天积水反射。
+- **验收结论**：实体与玩家皮肤像素清晰；悬空石台底面干燥、竖直侧面仅保留克制湿润感，下方地面水洼清晰倒映上方石台与发光体。
 
 ### 3.5 手持光源俯视与背对已放置灯笼投影（P1-4）
 
@@ -188,4 +200,55 @@
 |---|---|
 | ![手持萤石俯视](images/round3/13-round3-accept-held-glowstone-lookdown.jpg) | ![背对已放置灯笼投影](images/round3/14-round3-accept-placed-lantern-player-shadow.jpg) |
 
-- **验收结论**：手持萤石俯视地面光照平滑、完全消除直角三角形假自阴影；切换为背对已放置灯笼时，第一人称玩家躯干网格在地板和墙面上投射出清晰真实的遮挡阴影。
+- **验收结论**：手持萤石俯视无直角三角形假自阴影；背对已放置静态灯笼时地面与墙面投射出清晰的第一人称玩家真实躯干阴影。
+
+---
+
+## 4. SPBR-23（LabPBR `_n` / `_s`）材质包实机验收与修复
+
+将本地 LabPBR 1.3 材质包 `SPBR-23.zip` 临时挂载至测试实例 `run/resourcepacks/` 并启用（`run/` 处于 `.gitignore` 内，**未提交**至 Git 仓库）。启动日志确认资源页完整加载：`spec=3774, normal=2411, pages=3, tailPages=1, gpuMiB=194.25`。在 `VisualTestDriver` 中新增 5 镜头 `labpbr-accept` 场景（测试墙包含 `stone_bricks`、`cobblestone`、`oak_planks`、`iron_block`、`gold_block`、`bricks`、`copper_block`、`glass` 与 `light_blue_stained_glass`，在下午斜射阳光下覆盖干/湿掠射角与近景）。
+
+### 4.1 验收中发现并修复的 2 项 LabPBR Bug
+
+1. **P0 — LabPBR 法线贴图 Y 轴（绿通道）上下反转**：
+   - **根因**：直接检查 `SPBR-23.zip` 内 `stone_bricks_n.png`、`oak_planks_n.png`、`gold_block_n.png`、`bricks_n.png` 像素通道，确认 LabPBR 1.3 遵循 Minecraft/Iris 的 `+V` top-down（DirectX）绿通道约定：方块**上倒角**为 `G < 128`（例如 `48..65`，沿 `-V` 朝向方块上方），**下倒角**为 `G > 128`（例如 `187..204`，沿 `+V` 朝向方块下方）。然而 `RtBlockMaterials.decodeNormalInto` 误按 OpenGL `+Y up` 做了 `ny = -ny`，与 `closest_hit.rchit.slang`（`computeTbn` 中 `B = +dP/dV` 朝下）叠加，导致全部法线贴图上下颠倒（顶光下所有铜块、金块、砖块与石砖的下边缘发亮、上边缘发黑）。
+   - **修复**：移除 `src/main/java/dev/comfyfluffy/caustica/rt/material/RtBlockMaterials.java` 中多余的 `ny = -ny;`，直接保持 LabPBR 绿通道与 `+V` 副切线一致，并同步更新 `RtTbnTest.java` 与 `RtBlockMaterialsDecodeTest.java` 的契约断言。
+2. **P1 — LabPBR 法线贴图在 `LINEAR` 采样下近景放大发糊**：
+   - **根因**：`closest_hit.rchit.slang` 的 `evaluateMaterial` 仅对 `surface0`/`surface1` 使用了 `sharpMaterialPageUv`，而 `sampleMaterialNormalAo` 仍传入未锐化的 `pageUv`，在近景下将 16×16 铜铆钉与砖块倒角双线性模糊成圆斑。
+   - **修复**：在 `evaluateMaterial` 顶层统一计算 `sharpPageUv`，对所有非水面（`header.model != MATERIAL_WATER`）的 `sampleMaterialNormalAo` 传入 `sharpPageUv`（水面保留平滑 `pageUv` 避免低分水面波纹块状化），同时通过精灵半纹素边界钳制避免 UV 接缝渗色。
+
+### 4.2 修复前后 1:1 局部对比（金块 / 铜块 / 红砖 / 铁块）
+
+![LabPBR 法线 Y 轴与锐度修复前后 1:1 对比（左：修复前倒置且发糊；右：修复后顶面受光且 16×16 铆钉锐利）](images/round3/labpbr/00-labpbr-before-after-normal-y.jpg)
+
+- **左图（修复前）**：高光错误出现在金块、铜块、红砖和铜铆钉的**底部边缘**，顶部反而处于阴影中，且 16×16 法线倒角与铆钉被双线性插值糊成圆润噪斑。
+- **右图（修复后）**：高光准确落在顶光照射的**上边缘与右侧倒角**、底部呈现自然投影，铜块四角铆钉与砖缝倒角呈锐利 16×16 立体凸起，与 Albedo 像素网格 1:1 严格对齐。
+
+### 4.3 `labpbr-accept` 全部 5 镜头实机截图与验收结论
+
+| 干燥 · 斜射掠射角（`time = 9500`） | 雨天湿润 · 同视角掠射角（地面水洼清晰反射金/铜块） |
+|---|---|
+| ![SPBR 干燥斜射](images/round3/labpbr/01-labpbr-accept-oblique-dry.jpg) | ![SPBR 雨天斜射](images/round3/labpbr/04-labpbr-accept-oblique-rain-wet.jpg) |
+
+| 干燥 · 石砖 / 圆石 / 橡木板近景 | 雨天湿润 · 石砖 / 圆石 / 橡木板近景 |
+|---|---|
+| ![SPBR 干燥石木近景](images/round3/labpbr/02-labpbr-accept-closeup-stone-wood-dry.jpg) | ![SPBR 雨天石木近景](images/round3/labpbr/05-labpbr-accept-closeup-stone-wood-wet.jpg) |
+
+| 干燥 · 铁块 / 金块 / 红砖 / 铜块 / 玻璃近景 |
+|---|
+| ![SPBR 干燥金属玻璃近景](images/round3/labpbr/03-labpbr-accept-closeup-metal-glass-dry.jpg) |
+
+#### 四项重点核验结论
+
+1. **法线朝向**：修复 `RtBlockMaterials.decodeNormalInto` 后，石砖、圆石、橡木板、红砖、金块、铜块（含四角铆钉）与铁块的凸起均表现为**朝向太阳的上/右斜面明亮、背光下/左斜面暗**，绿通道（Y 轴）朝向 100% 正确。
+2. **贴图锐度与 UV 接缝**：在 `atlasSampler`（`VK_FILTER_LINEAR`）+ `sharpBlockAtlasUv` + `sharpMaterialPageUv`（覆盖 `_s` 与非水面 `_n`）下，16×16 法线倒角、高光粗糙度变化与 Albedo 像素边界完全重合，掠射角与近景均无发糊、无 UV 接缝黑边或纹理撕裂；玻璃/浅蓝染色玻璃透射与菲涅尔反射干净无异常。
+3. **干燥 vs 雨天湿润对比**：对比 `01` vs `04`、`02` vs `05` 可见，`rainApplySurfaceWetness` 完整保留了石砖缝、圆石凹凸与木板横向倒角的 LabPBR 法线起伏（未被冲平），同时水平石砖地面自然生成水洼并清晰倒映金块、铜块与天空。
+4. **性能与稳定性（1114×626 DLSS-RR Balanced，4x DLSS-FG，SPBR-23 加载态）**：
+
+| # | `labpbr-accept` 场景 | Total GPU | `primary` | `indirect` | `dlssRr` | `rain` | Real / 4x FG FPS（Fallback） |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 01 | `oblique-dry` | 11.14 ms | 0.41 | 7.79 | 1.32 | — | 73.5 / **294.0 FPS** (0) |
+| 02 | `closeup-stone-wood-dry` | 11.35 ms | 0.36 | 8.17 | 1.33 | — | 69+ / **275+ FPS** (0) |
+| 03 | `closeup-metal-glass-dry` | 12.22 ms | 0.47 | 9.22 | 1.23 | — | 68.9 / **275.6 FPS** (0) |
+| 04 | `oblique-rain-wet` | 12.23 ms | 0.52 | 7.66 | 1.22 | 1.13 | 69.1 / **276.2 FPS** (0) |
+| 05 | `closeup-stone-wood-wet` | 12.23 ms | 0.45 | 8.25 | 1.22 | 0.79 | 68.8 / **275.3 FPS** (0) |

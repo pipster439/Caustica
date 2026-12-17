@@ -16,26 +16,26 @@ final class RtTbnTest {
     private static final float[] UV2 = {0.0f, 1.0f};
 
     @Test
-    void labPbrGreenAboveHalfTiltsTowardImageUpAfterCanonicalVFlip() {
-        // LabPBR/OpenGL green > 128 points toward +Y in image space (smaller V). Canonical pages
-        // flip it into +V bitangent space, so applying it with B = +V tilts the world normal toward -V.
-        float[] decoded = RtBlockMaterials.decodeNormal(argb(128, 200, 128, 255));
+    void labPbrGreenBelowHalfTiltsTowardImageUpAlongNegativeV() {
+        // LabPBR green follows +V (top-down image rows): G < 128 points toward -V (image up),
+        // matching the canonical page bitangent B = +dP/dV directly without flipping Y.
+        float[] decoded = RtBlockMaterials.decodeNormal(argb(128, 55, 128, 255));
         assertEquals(0.5f, decoded[0], 0.005f);
-        assertTrue(decoded[1] < 0.3f, "LabPBR green 200 must decode to canonical -Y");
+        assertTrue(decoded[1] < 0.3f, "LabPBR green 55 must decode to canonical -V");
 
         RtTbn.Perturbed result = RtTbn.perturb(WINDING_NORMAL, P0, P1, P2, UV0, UV1, UV2,
                 new RtTbn.Vec3(0.0f, 0.0f, 1.0f), decoded);
         assertTrue(Math.abs(result.normal().x()) < 0.02f);
-        assertTrue(result.normal().y() < -0.5f, "green-up must tilt toward -V (image up)");
+        assertTrue(result.normal().y() < -0.5f, "green < 128 must tilt toward -V (image up)");
         assertTrue(result.normal().z() > 0.7f);
     }
 
     @Test
-    void labPbrGreenBelowHalfTiltsTowardPositiveVAndRedFollowsU() {
-        float[] greenDown = RtBlockMaterials.decodeNormal(argb(128, 55, 128, 255));
+    void labPbrGreenAboveHalfTiltsTowardPositiveVAndRedFollowsU() {
+        float[] greenDown = RtBlockMaterials.decodeNormal(argb(128, 200, 128, 255));
         RtTbn.Perturbed down = RtTbn.perturb(WINDING_NORMAL, P0, P1, P2, UV0, UV1, UV2,
                 new RtTbn.Vec3(0.0f, 0.0f, 1.0f), greenDown);
-        assertTrue(down.normal().y() > 0.5f, "green-down must tilt toward +V (image down)");
+        assertTrue(down.normal().y() > 0.5f, "green > 128 must tilt toward +V (image down)");
         assertTrue(down.normal().z() > 0.7f);
 
         float[] redRight = RtBlockMaterials.decodeNormal(argb(200, 128, 128, 255));
@@ -85,15 +85,15 @@ final class RtTbnTest {
 
     @Test
     void mirroredUvWindingKeepsBitangentAlignedWithPositiveV() {
-        // V runs toward -Y in world space for this triangle, so +V bitangent must point -Y.
+        // V runs toward -Y in world space for this triangle (same as a Minecraft vertical wall),
+        // so +V bitangent points -Y and LabPBR green < 128 (-V / top bevel) tilts toward +Y.
         float[] uv0 = {0.0f, 0.0f};
         float[] uv1 = {1.0f, 0.0f};
         float[] uv2 = {0.0f, -1.0f};
-        float[] greenUp = RtBlockMaterials.decodeNormal(argb(128, 200, 128, 255));
+        float[] greenUp = RtBlockMaterials.decodeNormal(argb(128, 55, 128, 255));
         RtTbn.Perturbed front = RtTbn.perturb(WINDING_NORMAL, P0, P1, P2, uv0, uv1, uv2,
                 new RtTbn.Vec3(0.0f, 0.0f, 1.0f), greenUp);
-        // Canonical green-up is negative Y; B follows +V = -Y, so -B tilts toward +Y.
-        assertTrue(front.normal().y() > 0.5f, "mirrored UVs must keep green-up aligned with image up");
+        assertTrue(front.normal().y() > 0.5f, "mirrored UVs must keep green < 128 aligned with image up");
         assertTrue(front.normal().z() > 0.7f);
 
         RtTbn.Perturbed back = RtTbn.perturb(WINDING_NORMAL, P0, P1, P2, uv0, uv1, uv2,

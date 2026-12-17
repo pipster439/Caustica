@@ -168,20 +168,21 @@ float representativeSceneDistanceAndNormal(uint2 halfPix, uint2 renderDims, floa
 // referencing module-level static WorldPush across the noinline boundary.
 [noinline]
 WeatherFogSample fogHalfResMarch(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts,
-                                 int quality) {
+                                 int quality, uint2 jitterPixel) {
     WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     FogRayQueryShadowTracer tracer;
-    return weatherMarchFogWithQuality(ro, rd, tMin, tMax, push, fogPathSky,
+    return weatherMarchFogWithQualityAt(ro, rd, tMin, tMax, push, fogPathSky,
             fogPathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
-            cloudTransmittanceMap, quality, tracer);
+            cloudTransmittanceMap, quality, jitterPixel, tracer);
 }
 
 [noinline]
-float3 fogHalfResShafts(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts, int quality) {
+float3 fogHalfResShafts(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts, int quality,
+                        uint2 jitterPixel) {
     WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     FogRayQueryShadowTracer tracer;
-    return weatherGodRayShaftsImpl(ro, rd, tMin, tMax, push, fogPathSky, fogPathCelestialLight,
-            allowShafts, quality, cloudTransmittanceMap, tracer);
+    return weatherGodRayShaftsImplAt(ro, rd, tMin, tMax, push, fogPathSky, fogPathCelestialLight,
+            allowShafts, quality, cloudTransmittanceMap, jitterPixel, tracer);
 }
 
 [shader("compute")]
@@ -229,9 +230,9 @@ void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         // Integrate foreground fog up to the cloud base (without clamping to weatherFog.w) so the
         // closed-form analytic tail seamlessly bridges fogMaxDistance up to grazing low cloud bases.
         WeatherFogSample fog = fogHalfResMarch(camOrigin, camDir, 0.0, cloudEntry,
-                allowShafts, effectiveFogQuality);
+                allowShafts, effectiveFogQuality, halfPix);
         float3 shafts = fogHalfResShafts(camOrigin, camDir, 0.0, cloudEntry,
-                allowShafts, effectiveGodQuality);
+                allowShafts, effectiveGodQuality, halfPix);
         fogRadianceAces = bt709ToAcesCg(fog.color + shafts);
         fogTransmittance = fog.transmittance;
     }

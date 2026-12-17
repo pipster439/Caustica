@@ -2176,7 +2176,7 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 ro, float3 rd, float start,
 public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
         float3 ro, float3 rd, float start, float end, WorldPush push, WeatherLocalLightSet set,
         float densityBase, float baseY, float falloff, float densityScale,
-        bool surfaceOn, bool mistOn, float jitter, int quality, T tracer) {
+        bool surfaceOn, bool mistOn, uint2 jitterPixel, int quality, T tracer) {
     float strength = weatherLocalLightConesStrength(push);
     if (strength <= 1.0e-4 || (set.staticCount <= 0 && set.dynamicCount <= 0)) {
         return float3(0.0);
@@ -2189,8 +2189,7 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
     if (count <= 0) {
         return float3(0.0);
     }
-    int samples = quality <= 0 ? 1 : (quality == 1 ? 2 : 3);
-    float invSamples = 1.0 / float(samples);
+    int baseSamples = quality <= 0 ? 2 : (quality == 1 ? 3 : 4);
     float preExp = max(push.preExposure, 1.0e-6);
     float3 totalSum = float3(0.0);
 
@@ -2209,6 +2208,12 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
         float halfChord = sqrt(rSq - perpSq);
         float t0 = max(start, tProj - halfChord);
         float t1 = min(end, tProj + halfChord);
+        // Skip the held-light near dead-zone (dist < 0.60) so samples concentrate where the
+        // held-light fog halo actually contributes.
+        if (l.excludeSelf && perpSq < 0.36) {
+            float skipEnd = tProj + sqrt(0.36 - perpSq);
+            t0 = max(t0, skipEnd);
+        }
         if (!(t1 > t0 + 1.0e-3)) {
             continue;
         }
@@ -2220,15 +2225,20 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
         float D = sqrt(perpSq + minDist * minDist);
         float theta0 = atan((t0 - tProj) / D);
         float theta1 = atan((t1 - tProj) / D);
-        float dTheta = (theta1 - theta0) * invSamples;
+        int samples = l.excludeSelf ? max(baseSamples, 4) : baseSamples;
+        float dTheta = (theta1 - theta0) / float(samples);
         if (!(dTheta > 1.0e-6)) {
             continue;
         }
 
-        // Held lights sit within ~0.65 blocks of the eye; use a gentler forward phase and near
-        // fade so they do not wash nearby walls in a milky veil while still lighting deep mist.
+        // Held lights sit at the camera eye, so deterministic midpoint equi-angular strata produce
+        // a noise-free single-frame halo that never beats against moving cloud motion vectors.
+        // Static and remote dynamic lights use screen-space blue-noise jitter to soften shadow
+        // edges without creating ray-direction moire rings.
         float phaseG = l.excludeSelf ? 0.25 : 0.55;
-        float lightJitter = frac(jitter + float(li) * 0.61803399);
+        float lightJitter = l.excludeSelf
+                ? 0.5
+                : weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0x3Du + uint(li) * 7u);
 
         [loop]
         for (int s = 0; s < samples; ++s) {
@@ -2264,7 +2274,7 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
             if (window <= 0.0) {
                 continue;
             }
-            float heldNearAtten = l.excludeSelf ? (smoothstep(0.60, 2.80, dist) * 0.45) : 1.0;
+            float heldNearAtten = l.excludeSelf ? (smoothstep(0.60, 2.80, dist) * 0.28) : 1.0;
             if (heldNearAtten <= 1.0e-5) {
                 continue;
             }
@@ -2468,6 +2478,17 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
         Sampler2D skyViewLut, uint64_t dynamicLightAddr,
         Sampler2D cloudTransmittanceMap,
         int qualityOverride, T tracer) {
+    return weatherMarchFogWithQualityAt(ro, rd, tMin, tMax, push, state, light, allowGodRays,
+            skyViewLut, dynamicLightAddr, cloudTransmittanceMap, qualityOverride,
+            uint2(0u, 0u), tracer);
+}
+
+public WeatherFogSample weatherMarchFogWithQualityAt<T : IWeatherShadowTracer>(
+        float3 ro, float3 rd, float tMin, float tMax, WorldPush push,
+        SkyState state, CelestialLight light, bool allowGodRays,
+        Sampler2D skyViewLut, uint64_t dynamicLightAddr,
+        Sampler2D cloudTransmittanceMap,
+        int qualityOverride, uint2 jitterPixel, T tracer) {
     WeatherFogSample result;
     result.color = float3(0.0);
     result.transmittance = 1.0;
@@ -2501,7 +2522,7 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
     bool shafts = allowGodRays && weatherGodRaysEnabled(push)
             && dot(light.illuminance, float3(0.2126, 0.7152, 0.0722)) > 0.0;
     float jitter = quality > 0
-            ? weatherHash13(ro * 0.37 + rd * 13.1 + float(push.frameIndex & 1023u) * 0.618)
+            ? weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0x29u)
             : 0.5;
     float3 fogMid = ro + rd * ((start + end) * 0.5);
     float3 fogSource = float3(0.0);
@@ -2588,7 +2609,7 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
 
     if (localLightActive) {
         color += weatherIntegrateLocalLights(ro, rd, start, end, push, localLights,
-                densityBase, baseY, falloff, densityScale, surfaceOn, mistOn, jitter, quality,
+                densityBase, baseY, falloff, densityScale, surfaceOn, mistOn, jitterPixel, quality,
                 tracer);
     }
 

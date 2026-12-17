@@ -43,7 +43,7 @@ static const float3 SNOW_PARTICLE_TINT = float3(0.93, 0.96, 1.0);
 // Exposure-relative C1 soft-knee thresholds (in pre-exposed display-linear units) applied to total
 // precipitation lighting (sky ambient + celestial + flash + local lights).
 static const float RAIN_TOTAL_KNEE_EXPOSED = 0.22;
-static const float SNOW_TOTAL_KNEE_EXPOSED = 0.16;
+static const float SNOW_TOTAL_KNEE_EXPOSED = 0.12;
 static const float SPLASH_TOTAL_KNEE_EXPOSED = 0.35;
 // Streaks overlap across bands and screen-space cells. Normalising their accumulated coverage and
 // applying this single response keeps the final composite below the local scene radiance while still
@@ -656,6 +656,10 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     }
 
     WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    // Skip air-side rain streaks, splashes, and snow when the camera eye is submerged underwater.
+    if ((push.flags & 1u) != 0u) {
+        return;
+    }
     RainState weather = rainStateFromPush(ConstPtr<WorldPush>(pc.worldPushAddr));
     bool rainActive = rainStreakActive(weather);
     bool rainStreaks = rainActive && rainStreakQuality(weather) >= 0;
@@ -700,6 +704,11 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     }
     float3 guideEye = guideNearHomogeneous.xyz / guideNearHomogeneous.w;
 
+    float4 eyeHomogeneous = mul(push.invViewProj, float4(0.0, 0.0, 1.0, 0.0));
+    float3 centerEye = abs(eyeHomogeneous.w) > 1.0e-8
+            ? (eyeHomogeneous.xyz / eyeHomogeneous.w)
+            : float3(0.0, 0.0, 0.0);
+
     float4 centerNearHomogeneous = mul(push.invViewProj, float4(0.0, 0.0, 1.0, 1.0));
     float4 centerFarHomogeneous = mul(push.invViewProj, float4(0.0, 0.0, 0.0, 1.0));
     float3 forward = normalize(centerFarHomogeneous.xyz / centerFarHomogeneous.w
@@ -714,7 +723,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             return;
         }
         float3 sceneGuideCamRel = sceneHomogeneous.xyz / sceneHomogeneous.w;
-        sceneDepth = max(dot(sceneGuideCamRel - guideEye, forward), 0.0);
+        sceneDepth = max(dot(sceneGuideCamRel - centerEye, forward), 0.0);
     }
 
     float2 displayNdc = uv * 2.0 - 1.0;
@@ -723,9 +732,10 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     if (abs(nearHomogeneous.w) <= 1.0e-8 || abs(farHomogeneous.w) <= 1.0e-8) {
         return;
     }
-    float3 eye = nearHomogeneous.xyz / nearHomogeneous.w;
+    float3 nearPoint = nearHomogeneous.xyz / nearHomogeneous.w;
     float3 farPoint = farHomogeneous.xyz / farHomogeneous.w;
-    float3 rayDir = normalize(farPoint - eye);
+    float3 eye = centerEye;
+    float3 rayDir = normalize(farPoint - nearPoint);
 
     // Display pixels per world block at unit forward distance, derived directly from the active
     // projection so worldScroll perspective compensation adapts to any FOV and resolution.
@@ -1007,14 +1017,18 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             if (!rainProject(push, bandPoint, displaySize, headScreen)) {
                 continue;
             }
+            // Derive flake screen-space drift from the band-uniform centre reference point so
+            // time * velocityPixelsPerSecond stays identical across every pixel of a flake cell.
+            float3 referenceSnowHead = centerEye + forward * bandDistance;
+            float2 referenceHeadScreen;
             float2 futureScreen;
             float2 velocityPixelsPerSecond = float2(0.0, snowSpeed * 6.0);
-            if (rainProject(push, bandPoint + snowVelocity, displaySize, futureScreen)) {
-                velocityPixelsPerSecond = futureScreen - headScreen;
+            if (rainProject(push, referenceSnowHead, displaySize, referenceHeadScreen)
+                    && rainProject(push, referenceSnowHead + snowVelocity, displaySize, futureScreen)) {
+                velocityPixelsPerSecond = futureScreen - referenceHeadScreen;
             }
             velocityPixelsPerSecond = clamp(velocityPixelsPerSecond,
                     float2(-2000.0, -2000.0), float2(2000.0, 2000.0));
-            float3 referenceSnowHead = eye + forward * bandDistance;
             float2 cellSize = baseSnowCellSize * (1.0 + 0.08 * float(band));
             float distanceFade = 1.0 - smoothstep(snowMaxDist * 0.65, snowMaxDist, bandRayDistance);
             float bandAttenuation = exp(-bandRayDistance / snowMaxDist * 1.15)
@@ -1055,8 +1069,8 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                             sin(swayPhase) * 0.75 + sin(swayPhase * 2.13 + 1.7) * 0.25,
                             cos(swayPhase * 0.83 + 0.6) * 0.55) * swayPixels;
                     center += sway;
-                    float nearBokeh = lerp(1.25, 1.0, smoothstep(1.5, 4.0, bandRayDistance));
-                    float rawRadius = lerp(1.0, 2.5, random.x * random.x)
+                    float nearBokeh = lerp(1.15, 1.0, smoothstep(1.5, 4.0, bandRayDistance));
+                    float rawRadius = lerp(0.85, 2.0, random.x * random.x)
                             * lerp(1.05, 0.42, depthFactor) * nearBokeh;
                     float radius = max(rawRadius, 1.05);
                     float energy = (rawRadius * rawRadius) / (radius * radius);

@@ -171,6 +171,7 @@ public final class VisualTestDriver {
             case "visual-polish-accept" -> buildVisualPolishAccept(client);
             case "round2-accept" -> buildRound2Accept(client);
             case "round3-accept" -> buildRound3Accept(client);
+            case "labpbr-accept" -> buildLabPbrAccept(client);
             default -> {
             }
         }
@@ -690,6 +691,7 @@ public final class VisualTestDriver {
             CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
             CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
             CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(false);
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0002f);
             CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(
                     CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.defaultValue());
@@ -729,8 +731,15 @@ public final class VisualTestDriver {
             logState(client, "rain-night-angled");
             capture(client, "rain-night-angled");
         });
+        // Prepare the water basin and dry shore before the night rain/snow sky shots so the camera
+        // stands reliably on solid ground overlooking the pool.
+        command(client, "fill -20 115 16 20 119 42 stone");
+        command(client, "fill -20 120 16 20 132 42 air");
+        command(client, "fill -20 119 16 20 119 20 grass_block");
+        command(client, "fill -16 116 21 16 119 40 water");
+        command(client, "fill -16 115 21 16 115 40 sand");
         command(client, "item replace entity @s weapon.offhand with minecraft:glowstone");
-        command(client, "tp @s 0.5 121.0 22.0 0 -22");
+        command(client, "tp @s 0.5 120.0 18.5 0 -22");
         step(client, 70, () -> {
             logState(client, "rain-night-glowstone-sky");
             capture(client, "rain-night-glowstone-sky");
@@ -745,17 +754,13 @@ public final class VisualTestDriver {
             capture(client, "snow-night-sky");
         });
 
-        // 7-9. Night water basin: dark shore, submerged underwater, and waterline near-plane check.
+        // 8-10. Night water basin: dark shore, submerged underwater, and waterline near-plane check.
         command(client, "item replace entity @s weapon.offhand with minecraft:air");
         command(client, "fillbiome -12 116 12 12 128 36 minecraft:plains");
-        command(client, "fill -20 115 16 20 119 42 stone");
-        command(client, "fill -20 120 16 20 132 42 air");
-        command(client, "fill -20 119 16 20 119 20 grass_block");
-        command(client, "fill -16 116 21 16 119 40 water");
-        command(client, "fill -16 115 21 16 115 40 sand");
         step(client, 10, () -> {
             CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
             CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(false);
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0002f);
             CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(
                     CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.defaultValue());
@@ -839,6 +844,93 @@ public final class VisualTestDriver {
         step(client, 100, () -> {
             logState(client, "placed-lantern-player-shadow");
             capture(client, "placed-lantern-player-shadow");
+        });
+    }
+
+    private static void buildLabPbrAccept(Minecraft client) {
+        // LabPBR (_n / _s) acceptance wall facing -X (West) under oblique afternoon sunlight
+        // (time 9500) so raised top bevels face the sun (+Y / -X) and bottom bevels face away.
+        prepareOverworld(client, "9500");
+        command(client, "forceload add -16 -16 16 16");
+        command(client, "kill @e[type=minecraft:zombie]");
+        command(client, "fillbiome -12 116 -12 12 128 12 minecraft:plains");
+        command(client, "fill -10 118 -12 12 119 12 stone");
+        command(client, "fill -10 120 -12 12 132 12 air");
+        // Wet-testable LabPBR floor in front of the wall.
+        command(client, "fill -6 119 -10 6 119 0 stone_bricks");
+        command(client, "fill -6 119 1 6 119 10 cobblestone");
+        // Backing wall behind the glass bay so transmission and reflections are clear.
+        command(client, "fill 9 120 6 9 125 9 stone_bricks");
+        // Six material panels along x = 6, z = -8..9 (each 3 blocks wide, 6 blocks tall):
+        //   z = -8..-6: stone_bricks
+        //   z = -5..-3: cobblestone
+        //   z = -2..0:  oak_planks
+        //   z =  1..3:  gold_block (bottom) + iron_block (top)
+        //   z =  4..6:  copper_block (bottom) + bricks (top)
+        //   z =  7..9:  glass (bottom) + light_blue_stained_glass (top)
+        command(client, "fill 6 120 -8 6 125 -6 stone_bricks");
+        command(client, "fill 6 120 -5 6 125 -3 cobblestone");
+        command(client, "fill 6 120 -2 6 125 0 oak_planks");
+        command(client, "fill 6 120 1 6 122 3 gold_block");
+        command(client, "fill 6 123 1 6 125 3 iron_block");
+        command(client, "fill 6 120 4 6 122 6 copper_block");
+        command(client, "fill 6 123 4 6 125 6 bricks");
+        command(client, "fill 6 120 7 6 122 9 glass");
+        command(client, "fill 6 123 7 6 125 9 light_blue_stained_glass");
+
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            CausticaConfig.Rt.Materials.PARALLAX_ENABLED.set(true);
+            CausticaConfig.Rt.Materials.PARALLAX_QUALITY.set(1);
+            CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
+            client.options.setCameraType(CameraType.FIRST_PERSON);
+        });
+
+        // 1. Oblique grazing view across all panels + LabPBR floor (dry).
+        command(client, "tp @s -1.5 120.5 -7.5 -42 4");
+        step(client, 100, () -> {
+            logState(client, "oblique-dry");
+            capture(client, "oblique-dry");
+        });
+
+        // 2. Close-up on stone_bricks, cobblestone, and oak_planks (dry).
+        command(client, "tp @s 3.2 120.8 -3.2 -86 0");
+        step(client, 90, () -> {
+            logState(client, "closeup-stone-wood-dry");
+            capture(client, "closeup-stone-wood-dry");
+        });
+
+        // 3. Close-up on gold, iron, copper, bricks, and glass (dry).
+        command(client, "tp @s 2.4 120.8 4.8 -88 -2");
+        step(client, 90, () -> {
+            logState(client, "closeup-metal-glass-dry");
+            capture(client, "closeup-metal-glass-dry");
+        });
+
+        // 4. Same oblique grazing view in heavy rain (wet walls + puddles on LabPBR floor).
+        command(client, "tp @s -1.5 120.5 -7.5 -42 4");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.WETNESS_DETAILS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY.set(2);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0002f);
+        });
+        step(client, 110, () -> {
+            logState(client, "oblique-rain-wet");
+            capture(client, "oblique-rain-wet");
+        });
+
+        // 5. Same close-up on stone_bricks, cobblestone, and oak_planks in rain-wet state.
+        command(client, "tp @s 3.2 120.8 -3.2 -86 0");
+        step(client, 90, () -> {
+            logState(client, "closeup-stone-wood-wet");
+            capture(client, "closeup-stone-wood-wet");
         });
     }
 
