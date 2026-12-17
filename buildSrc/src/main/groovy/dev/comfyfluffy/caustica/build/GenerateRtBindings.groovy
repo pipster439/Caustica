@@ -61,7 +61,9 @@ abstract class GenerateRtBindings extends DefaultTask {
                     TLAS: "topLevelAS", FOG_OUTPUT: "fogHalfRes", FOG_DEPTH: "fogHalfResDepth",
                     DEPTH: "gDepth", BLOCK_ALBEDO: "blockAlbedoAtlas", SKY_VIEW: "skyViewLut",
                     TRANSMITTANCE: "transmittanceLut", CLOUD_TRANSMITTANCE: "cloudTransmittanceMap",
-                    NORMAL: "fogHalfResNormal", G_NORMAL: "gNormal"]],
+                    NORMAL: "fogHalfResNormal", G_NORMAL: "gNormal",
+                    FOG_HISTORY: "fogHalfResHistory", FOG_HISTORY_DEPTH: "fogHalfResHistoryDepth",
+                    FOG_HISTORY_NORMAL: "fogHalfResHistoryNormal"]],
             [prefix: "CAMERA_MEDIA", source: "pipelines/camera_media/main.comp.slang", resources: [
                     TLAS: "topLevelAS", CAMERA_MEDIA: "cameraMedia", FOG_HALF_RES: "fogHalfRes",
                     FOG_HALF_RES_DEPTH: "fogHalfResDepth", FOG_HALF_RES_NORMAL: "fogHalfResNormal",

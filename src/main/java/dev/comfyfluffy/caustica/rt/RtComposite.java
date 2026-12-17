@@ -382,6 +382,8 @@ public final class RtComposite {
     private RtRainPipeline rainPipeline;
     private RtRisPoolPipeline risPoolPipeline;
     private RtFogHalfResPipeline fogHalfResPipeline;
+    private float fogHalfResPrevPreExposure;
+    private int fogHalfResConfigHash;
     private RtCameraMediaPipeline cameraMediaPipeline;
     private long boundCameraMediaView;
     private RtCloudMapPipeline cloudMapPipeline;
@@ -717,6 +719,12 @@ public final class RtComposite {
         invalidateSkyAngleHistory();
         reservoirs.resetHistory();
         giReservoirs.resetHistory();
+        resetFogHalfResHistory();
+    }
+
+    /** Drop half-resolution fog/god-ray temporal history on the next dispatch. */
+    private void resetFogHalfResHistory() {
+        fogHalfResPrevPreExposure = 0f;
     }
 
     /** Drop the previous celestial angles when the next RT frame has no valid predecessor. */
@@ -1212,6 +1220,7 @@ public final class RtComposite {
         materialEpochTraceGate = true;
         reservoirs.resetHistory();
         giReservoirs.resetHistory();
+        resetFogHalfResHistory();
     }
 
     private void refreshMaterialBindingsIfNeeded(RtContext ctx) {
@@ -1251,6 +1260,7 @@ public final class RtComposite {
         invalidateSkyAngleHistory();
         reservoirs.resetHistory();
         giReservoirs.resetHistory();
+        resetFogHalfResHistory();
         RtEntities.INSTANCE.onResourceReload();
         RtContext ctx = RtContext.currentOrNull();
         if (ctx != null) {
@@ -1475,6 +1485,7 @@ public final class RtComposite {
         waterWaveTimeValid = false;
         reservoirs.resetHistory();
         giReservoirs.resetHistory();
+        resetFogHalfResHistory();
         if (worldPipeline != null) {
             worldPipeline.setStorageImage(output.view);
             bindGuideImages();
@@ -1514,6 +1525,7 @@ public final class RtComposite {
             if (dx * dx + dy * dy + dz * dz > 16.0 * 16.0) {
                 reservoirs.resetHistory();
                 giReservoirs.resetHistory();
+                resetFogHalfResHistory();
             }
             mvPushMatrix.set(mvPrevProjView);
             mvCamDeltaX = (float) dx;
@@ -1938,6 +1950,26 @@ public final class RtComposite {
             float rainStreakDistance = CausticaConfig.Rt.Weather.RAIN_STREAK_DISTANCE.value();
             float localLightConesStrength = CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.value()
                     ? CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.value() : 0f;
+            int currentFogConfigHash = java.util.Objects.hash(
+                    skyMode, fogHalfResPack,
+                    CausticaConfig.Rt.Weather.FOG_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.FOG_DENSITY.value(),
+                    CausticaConfig.Rt.Weather.FOG_OCCLUSION.value(),
+                    CausticaConfig.Rt.Weather.CAVE_DUST_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.value(),
+                    CausticaConfig.Rt.Weather.GODRAYS_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.GODRAY_QUALITY.value(),
+                    CausticaConfig.Rt.Weather.GODRAY_STRENGTH.value(),
+                    CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_STRENGTH.value(),
+                    CausticaConfig.Rt.Weather.CLOUDS_ENABLED.value(),
+                    CausticaConfig.Rt.Weather.HIGH_CLOUDS_ENABLED.value());
+            if (!fogHalfResActive || currentFogConfigHash != fogHalfResConfigHash) {
+                resetFogHalfResHistory();
+                fogHalfResConfigHash = currentFogConfigHash;
+            }
+            float framePreExposure = exposure.preExposure();
+            float fogHistoryPreExposure = fogHalfResActive ? fogHalfResPrevPreExposure : 0f;
             float rainRippleControl = CausticaConfig.Rt.Weather.RAIN_RIPPLES_ENABLED.value()
                     ? 1f + CausticaConfig.Rt.Weather.RAIN_RIPPLES_QUALITY.value() : 0f;
             float rainEntityShelter = CausticaConfig.Rt.Weather.RAIN_ENTITY_SHELTER.value() ? 1f : 0f;
@@ -1960,7 +1992,8 @@ public final class RtComposite {
                     sky.look2(),
                     sky.look3(),
                     sky.skyPrev(),
-                    new Float4(rainStreakControl, rainStreakDistance, localLightConesStrength, 0f),
+                    new Float4(rainStreakControl, rainStreakDistance, localLightConesStrength,
+                            fogHistoryPreExposure),
                     sky.moonUv(),
                     new Float4(effectiveCloudCoverage, effectiveCloudDensity,
                             weather.cloudBaseRelative(), weather.cloudThickness()),
@@ -2156,14 +2189,25 @@ public final class RtComposite {
             gpuProfiler.mark(cmd, 6);
             if (cameraMediaActive) {
                 if (fogHalfResActive) {
-                    RtBarriers.computeToCompute(cmd, stack);
+                    RtBarriers.computeToComputeAndTransfer(cmd, stack);
+                    fogHalfResPipeline.copyToHistory(cmd);
                 }
                 try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "camera media");
                      RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.cameraMedia")) {
                     cameraMediaPipeline.setTlas(frameTlas.accel.handle, graphicsUse, graphicsUseWaiter);
                     cameraMediaPipeline.dispatch(cmd, pushConstants, renderW, renderH);
                 }
+                if (fogHalfResActive) {
+                    RtBarriers.transferToCompute(cmd, stack);
+                }
+            } else if (fogHalfResActive) {
+                RtBarriers.computeToComputeAndTransfer(cmd, stack);
+                fogHalfResPipeline.copyToHistory(cmd);
+                RtBarriers.transferToCompute(cmd, stack);
             }
+            fogHalfResPrevPreExposure = fogHalfResActive
+                    && Float.isFinite(framePreExposure) && framePreExposure > 0f
+                    ? framePreExposure : 0f;
             if (fogHalfResActive || risPoolOn || restirGiDispatched || cameraMediaActive) {
                 RtBarriers.computeAndRtToRt(cmd, stack);
             }
@@ -2606,6 +2650,7 @@ public final class RtComposite {
             fogHalfResPipeline.destroy();
             fogHalfResPipeline = null;
         }
+        resetFogHalfResHistory();
         if (cameraMediaPipeline != null) {
             cameraMediaPipeline.destroy();
             cameraMediaPipeline = null;

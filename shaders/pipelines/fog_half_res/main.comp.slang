@@ -255,9 +255,110 @@ void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         merged.transmittance = fogTransmittance;
     }
     float preExposure = max(worldPush.preExposure, 1.0e-6);
-    fogHalfRes[halfPix] = float4(
+    float4 currentVal = float4(
             clamp(merged.color * preExposure, float3(0.0), float3(HALF_MAX)),
             saturate(merged.transmittance));
+    float4 resolvedVal = currentVal;
+    float resolvedAge = 1.0;
+
+    // Reproject and accumulate half-res participating media across frames. All history reads are
+    // strictly gated on a valid positive previous pre-exposure in sunUv.w (zero on reset/first
+    // frame) so uninitialized VRAM never leaks NaNs, and exposure rescaling keeps radiance exact
+    // across dark-to-bright auto-exposure transitions.
+    float prevPreExp = worldPush.sunUv.w;
+    if (isfinite(prevPreExp) && prevPreExp > 1.0e-7 && all(isfinite(worldPush.camDelta))) {
+        float camMove = length(worldPush.camDelta);
+        float expRatio = preExposure / prevPreExp;
+        if (camMove <= 4.0 && isfinite(expRatio) && expRatio >= 0.25 && expRatio <= 4.0) {
+            bool curSky = dot(sceneNormal, sceneNormal) <= 1.0e-8 || tScene >= 9000.0;
+            float3 reprojRelPrev;
+            float expectedPrevT = tScene;
+            if (curSky) {
+                reprojRelPrev = camDir * 1.0e6 + worldPush.camDelta;
+            } else {
+                float3 hitWorld = camOrigin + camDir * tScene;
+                reprojRelPrev = (hitWorld - worldPush.camOffset) + worldPush.camDelta;
+                expectedPrevT = length(hitWorld - (camOrigin - worldPush.camDelta));
+            }
+            float4 prevClip = mul(worldPush.prevViewProj, float4(reprojRelPrev, 1.0));
+            if (prevClip.w > 1.0e-5) {
+                float2 prevNdc = prevClip.xy / prevClip.w;
+                float2 motionUv = (prevNdc - jndc) * 0.5;
+                float2 prevUv = uv + motionUv;
+                if (all(isfinite(prevUv))
+                        && prevUv.x >= 0.0 && prevUv.x <= 1.0
+                        && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
+                    float2 halfDims = float2(halfW, halfH);
+                    float2 prevCoord = prevUv * halfDims - 0.5;
+                    int2 base = int2(floor(prevCoord));
+                    float2 f = prevCoord - float2(base);
+                    int2 maxCoord = int2(int(halfW) - 1, int(halfH) - 1);
+
+                    float4 histAccum = float4(0.0);
+                    float ageAccum = 0.0;
+                    float wSum = 0.0;
+                    [unroll]
+                    for (int dy = 0; dy <= 1; dy++) {
+                        [unroll]
+                        for (int dx = 0; dx <= 1; dx++) {
+                            int2 tap = clamp(base + int2(dx, dy), int2(0), maxCoord);
+                            float bw = (dx == 0 ? (1.0 - f.x) : f.x)
+                                    * (dy == 0 ? (1.0 - f.y) : f.y);
+                            if (bw <= 1.0e-5) {
+                                continue;
+                            }
+                            float4 prevNormAge = fogHalfResHistoryNormal[tap];
+                            float prevT = fogHalfResHistoryDepth[tap];
+                            bool prevSky = dot(prevNormAge.xyz, prevNormAge.xyz) <= 1.0e-8
+                                    || prevT >= 9000.0;
+                            if (curSky != prevSky) {
+                                continue;
+                            }
+                            float depthW = 1.0;
+                            if (!curSky) {
+                                float depthDiff = abs(prevT - expectedPrevT);
+                                float maxDiff = max(0.15 * min(expectedPrevT, prevT), 1.5);
+                                if (depthDiff > maxDiff) {
+                                    continue;
+                                }
+                                depthW = exp(-depthDiff / max(0.06 * min(expectedPrevT, prevT), 0.6));
+                            }
+                            float4 hCol = fogHalfResHistory[tap];
+                            if (!all(isfinite(hCol)) || !isfinite(prevNormAge.w)) {
+                                continue;
+                            }
+                            float w = bw * depthW;
+                            histAccum += hCol * w;
+                            ageAccum += max(prevNormAge.w, 1.0) * w;
+                            wSum += w;
+                        }
+                    }
+                    if (wSum > 1.0e-4) {
+                        float4 histVal = histAccum / wSum;
+                        float prevAge = ageAccum / wSum;
+                        histVal.rgb = clamp(histVal.rgb * expRatio, float3(0.0), float3(HALF_MAX));
+                        histVal.a = saturate(histVal.a);
+
+                        float velTexels = length(motionUv * halfDims);
+                        float rotCap = lerp(10.0, 2.0, smoothstep(0.5, 10.0, velTexels));
+                        float moveCap = lerp(10.0, 3.0, smoothstep(0.05, 0.35, camMove));
+                        float transDiff = abs(histVal.a - currentVal.a);
+                        float transCap = lerp(10.0, 2.5, smoothstep(0.08, 0.35, transDiff));
+                        float expShift = abs(log2(expRatio));
+                        float expCap = lerp(10.0, 2.5, smoothstep(0.15, 1.0, expShift));
+                        float maxAge = min(min(rotCap, moveCap), min(transCap, expCap));
+
+                        resolvedAge = min(prevAge + 1.0, maxAge);
+                        float alpha = clamp(1.0 / max(resolvedAge, 1.0), 0.10, 1.0);
+                        resolvedVal = lerp(histVal, currentVal, alpha);
+                        resolvedVal.rgb = clamp(resolvedVal.rgb, float3(0.0), float3(HALF_MAX));
+                        resolvedVal.a = saturate(resolvedVal.a);
+                    }
+                }
+            }
+        }
+    }
+    fogHalfRes[halfPix] = resolvedVal;
     fogHalfResDepth[halfPix] = tScene;
-    fogHalfResNormal[halfPix] = float4(sceneNormal, 1.0);
+    fogHalfResNormal[halfPix] = float4(sceneNormal, resolvedAge);
 }

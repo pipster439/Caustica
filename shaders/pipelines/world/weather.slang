@@ -412,39 +412,48 @@ static const int WEATHER_ROOF_HEIGHTMAP_HALF = 128;
 static const int WEATHER_ROOF_HEIGHTMAP_SNAP = 16;
 static const int WEATHER_ROOF_HEIGHTMAP_EMPTY = 0x7FFFFFFF;
 
-bool weatherRoofHeightAt(float3 rebasedPos, WorldPush push, out float topY) {
-    topY = 0.0;
-    if (push.roofHeightmapAddr == 0) {
-        return false;
-    }
-    float2 center = floor(push.camOffset.xz / float(WEATHER_ROOF_HEIGHTMAP_SNAP))
-            * float(WEATHER_ROOF_HEIGHTMAP_SNAP);
-    int2 cell = int2(floor(rebasedPos.xz)) - int2(center) + int2(WEATHER_ROOF_HEIGHTMAP_HALF);
+float weatherRoofSampleOpen(ConstPtr<int> grid, int2 cell, float worldY) {
     if (cell.x < 0 || cell.y < 0
             || cell.x >= WEATHER_ROOF_HEIGHTMAP_SIZE || cell.y >= WEATHER_ROOF_HEIGHTMAP_SIZE) {
-        return false;
+        return 1.0;
     }
-    int top = ConstPtr<int>(push.roofHeightmapAddr)[
-            uint(cell.y) * uint(WEATHER_ROOF_HEIGHTMAP_SIZE) + uint(cell.x)];
+    int top = grid[uint(cell.y) * uint(WEATHER_ROOF_HEIGHTMAP_SIZE) + uint(cell.x)];
     if (top == WEATHER_ROOF_HEIGHTMAP_EMPTY) {
-        return false;
+        return 1.0;
     }
-    topY = float(top);
-    return true;
+    return smoothstep(float(top) - 1.5, float(top), worldY);
 }
 
 /**
- * Sky openness of one column: 0 below a solid roof or cave ceiling and 1 in an open column.
- * The grid ignores leaves, so tree canopies stay open and keep fog and god rays; columns outside
- * the published grid fail open so distant terrain keeps its normal surface fog.
+ * Neighborhood sky openness from the 256x256 MOTION_BLOCKING_NO_LEAVES roof heightmap: 0 under a
+ * solid roof or cave ceiling and 1 in open outdoors. Combining the center column with a 3-block
+ * cardinal/diagonal ring softens overhang edges and prevents narrow roof openings from injecting a
+ * sharp vertical column of unoccluded outdoor fog; columns outside the grid fail open.
  */
 public float weatherColumnOpen(float3 rebasedPos, WorldPush push) {
-    float topY;
-    if (!weatherRoofHeightAt(rebasedPos, push, topY)) {
+    if (push.roofHeightmapAddr == 0) {
         return 1.0;
     }
+    float2 center = floor(push.camOffset.xz / float(WEATHER_ROOF_HEIGHTMAP_SNAP))
+            * float(WEATHER_ROOF_HEIGHTMAP_SNAP);
+    int2 baseCell = int2(floor(rebasedPos.xz)) - int2(center) + int2(WEATHER_ROOF_HEIGHTMAP_HALF);
+    if (baseCell.x < -3 || baseCell.y < -3
+            || baseCell.x >= WEATHER_ROOF_HEIGHTMAP_SIZE + 3
+            || baseCell.y >= WEATHER_ROOF_HEIGHTMAP_SIZE + 3) {
+        return 1.0;
+    }
+    ConstPtr<int> grid = ConstPtr<int>(push.roofHeightmapAddr);
     float worldY = rebasedPos.y + push.rainOcclusion.y;
-    return smoothstep(topY - 1.0, topY, worldY);
+    float open = weatherRoofSampleOpen(grid, baseCell, worldY) * 0.12;
+    open += (weatherRoofSampleOpen(grid, baseCell + int2( 2,  2), worldY)
+           + weatherRoofSampleOpen(grid, baseCell + int2(-2,  2), worldY)
+           + weatherRoofSampleOpen(grid, baseCell + int2( 2, -2), worldY)
+           + weatherRoofSampleOpen(grid, baseCell + int2(-2, -2), worldY)) * 0.11;
+    open += (weatherRoofSampleOpen(grid, baseCell + int2( 3,  0), worldY)
+           + weatherRoofSampleOpen(grid, baseCell + int2(-3,  0), worldY)
+           + weatherRoofSampleOpen(grid, baseCell + int2( 0,  3), worldY)
+           + weatherRoofSampleOpen(grid, baseCell + int2( 0, -3), worldY)) * 0.11;
+    return saturate(open);
 }
 
 /** Time-of-day and weather density multiplier applied to the surface fog layer. */
@@ -1870,9 +1879,10 @@ float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 m
     return min(max(ambient + localBt709, float3(0.0)), float3(HALF_MAX));
 }
 
-public static const int WEATHER_LOCAL_LIGHT_STATIC_MAX = 3;
+public static const int WEATHER_LOCAL_LIGHT_STATIC_MAX = 4;
 public static const int WEATHER_LOCAL_LIGHT_DYNAMIC_MAX = 5;
 public static const int WEATHER_LOCAL_LIGHT_SPAN_MAX = 8;
+public static const int WEATHER_LOCAL_LIGHT_VISITED_SPAN_MAX = 16;
 public static const int WEATHER_LOCAL_LIGHT_QUERY_INTERVAL_MAX = 5;
 public static const float WEATHER_LOCAL_LIGHT_RADIUS = 20.0;
 public static const float WEATHER_LOCAL_LIGHT_QUERY_RADIUS = 32.0;
@@ -1889,12 +1899,14 @@ public struct WeatherLocalLightBuffers {
 public static WeatherLocalLightBuffers weatherLocalLightBuffers = {};
 
 public struct WeatherLocalLight {
-    public float3 pos;         // terrain rebase space
+    public float3 pos;         // terrain rebase space (power-weighted centroid for aggregated blocks)
     public float3 intensity;   // ACEScg luminous intensity (cd)
-    public float3 normal;      // emitter normal for static rectangle lights; zero for isotropic points
+    public float3 normal;      // L1 directional bias vector (|normal| in [0, 1]) for static emitters
     public float radius;
     public float sourceRadius;
     public float weight;
+    public float powerSum;     // total lum * area accumulated into this voxel emitter
+    public int3 voxelKey;      // integer block coordinate for same-block face aggregation
     public bool areaLight;
     public bool excludeSelf;   // held dynamic lights use the no-self shadow cull mask
 };
@@ -1932,21 +1944,39 @@ float3 weatherLightHalfV(Light light) {
     return float3(unpackHalf2(light.halfUzVx).y, unpackHalf2(light.halfVyz));
 }
 
-void weatherInsertStaticLight(inout WeatherLocalLightSet set, WeatherLocalLight cand) {
+// Aggregates emitter faces sharing the same block voxel into one L1-directional volumetric
+// emitter so multi-face blocks (glowstone, lanterns) produce a continuous flux-conserving halo
+// without top-K face-switching arcs or face-plane wedges.
+void weatherInsertStaticLight(inout WeatherLocalLightSet set, WeatherLocalLight cand,
+                              float3 ro, float3 rd, float start, float end) {
     [loop]
     for (int i = 0; i < set.staticCount; ++i) {
-        float3 diff = cand.pos - set.staticLights[i].pos;
-        if (dot(diff, diff) < 1.0e-4) {
-            if (cand.weight > set.staticLights[i].weight) {
-                set.staticLights[i] = cand;
-                int posIdx = i;
-                [loop]
-                while (posIdx > 0 && set.staticLights[posIdx].weight > set.staticLights[posIdx - 1].weight) {
-                    WeatherLocalLight tmp = set.staticLights[posIdx - 1];
-                    set.staticLights[posIdx - 1] = set.staticLights[posIdx];
-                    set.staticLights[posIdx] = tmp;
-                    posIdx--;
-                }
+        if (all(set.staticLights[i].voxelKey == cand.voxelKey)) {
+            WeatherLocalLight old = set.staticLights[i];
+            float newPowerSum = old.powerSum + cand.powerSum;
+            float invPower = 1.0 / max(newPowerSum, 1.0e-6);
+            float3 newPos = (old.pos * old.powerSum + cand.pos * cand.powerSum) * invPower;
+            float3 newNormal = (old.normal * old.powerSum + cand.normal * cand.powerSum) * invPower;
+            float rOld = length(old.pos - newPos) + old.sourceRadius;
+            float rCand = length(cand.pos - newPos) + cand.sourceRadius;
+            old.pos = newPos;
+            old.intensity += cand.intensity;
+            old.normal = newNormal;
+            old.powerSum = newPowerSum;
+            old.sourceRadius = clamp(max(rOld, rCand), 0.15, 1.25);
+            float segT = clamp(dot(newPos - ro, rd), start, end);
+            float3 segDelta = newPos - (ro + rd * segT);
+            float segDistSq = dot(segDelta, segDelta);
+            float win = 1.0 - smoothstep(0.72, 1.0, sqrt(segDistSq) / old.radius);
+            old.weight = newPowerSum * max(win, 0.0) / (segDistSq + 0.25);
+            set.staticLights[i] = old;
+            int posIdx = i;
+            [loop]
+            while (posIdx > 0 && set.staticLights[posIdx].weight > set.staticLights[posIdx - 1].weight) {
+                WeatherLocalLight tmp = set.staticLights[posIdx - 1];
+                set.staticLights[posIdx - 1] = set.staticLights[posIdx];
+                set.staticLights[posIdx] = tmp;
+                posIdx--;
             }
             return;
         }
@@ -1988,12 +2018,15 @@ void weatherInsertDynamicLight(inout WeatherLocalLightSet set, WeatherLocalLight
     }
 }
 
-// Collects static emitter rectangle candidates around one query point. Each dense light-grid cell
-// already aggregates all powered sections within +/-2 sections (+/-32 blocks > 20-block cone
-// radius), so inspecting the single containing cell covers every emitter within cone range without
-// scanning 8 neighboring cells.
+// Collects static emitter candidates around one query point. Each dense light-grid cell already
+// aggregates all powered sections within +/-2 sections (+/-32 blocks > 20-block cone radius);
+// visitedFirstLight deduplicates section spans across multiple query points along one ray so
+// voxel face aggregation never double-counts a section's emitters.
 [noinline]
-void weatherGatherStaticLightsAt(inout WeatherLocalLightSet set, float3 query, float3 ro, float3 rd,
+void weatherGatherStaticLightsAt(inout WeatherLocalLightSet set,
+                                 inout uint visitedFirstLight[WEATHER_LOCAL_LIGHT_VISITED_SPAN_MAX],
+                                 inout int visitedSpanCount,
+                                 float3 query, float3 ro, float3 rd,
                                  float start, float end, float4 lightRebase, float4 lightGridOrigin,
                                  int4 lightGridDims, uint totalLightCount) {
     WeatherLocalLightBuffers buffers = weatherLocalLightBuffers;
@@ -2027,7 +2060,21 @@ void weatherGatherStaticLightsAt(inout WeatherLocalLightSet set, float3 query, f
         if (lightCount == 0u || firstLight >= totalLightCount) {
             continue;
         }
-        uint inspect = min(lightCount, 8u);
+        bool seen = false;
+        [loop]
+        for (int v = 0; v < visitedSpanCount; ++v) {
+            if (visitedFirstLight[v] == firstLight) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) {
+            continue;
+        }
+        if (visitedSpanCount < WEATHER_LOCAL_LIGHT_VISITED_SPAN_MAX) {
+            visitedFirstLight[visitedSpanCount++] = firstLight;
+        }
+        uint inspect = min(lightCount, 24u);
         [loop]
         for (uint li = 0u; li < inspect; ++li) {
             uint lightIndex = firstLight + li;
@@ -2068,16 +2115,19 @@ void weatherGatherStaticLightsAt(inout WeatherLocalLightSet set, float3 query, f
             if ((l.section & 0x40000000u) != 0u) {
                 normal = -normal;
             }
+            float power = lum * area;
             WeatherLocalLight cand;
             cand.pos = pos;
             cand.intensity = le * area;
             cand.normal = normal;
             cand.radius = radius;
             cand.sourceRadius = clamp(0.5 * sqrt(area), 0.15, 1.0);
-            cand.weight = lum * area * window / max(segDistSq, 1.0);
+            cand.powerSum = power;
+            cand.voxelKey = int3(floor(pos - normal * 0.05));
+            cand.weight = power * window / (segDistSq + 0.25);
             cand.areaLight = true;
             cand.excludeSelf = false;
-            weatherInsertStaticLight(set, cand);
+            weatherInsertStaticLight(set, cand, ro, rd, start, end);
         }
     }
 }
@@ -2122,7 +2172,9 @@ void weatherGatherDynamicLightsOnSegment(inout WeatherLocalLightSet set, float3 
         cand.normal = float3(0.0);
         cand.radius = radius;
         cand.sourceRadius = float((l.flags >> 8u) & 0xFFu) * 0.01;
-        cand.weight = lum * window / max(distSq, 1.0);
+        cand.powerSum = lum;
+        cand.voxelKey = int3(0, 0, 0);
+        cand.weight = lum * window / (distSq + 0.25);
         cand.areaLight = false;
         cand.excludeSelf = (l.flags & (1u << 3u)) != 0u;
         weatherInsertDynamicLight(set, cand);
@@ -2149,6 +2201,8 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 ro, float3 rd, float start,
         return set;
     }
     if (hasStatic) {
+        uint visitedFirstLight[WEATHER_LOCAL_LIGHT_VISITED_SPAN_MAX];
+        int visitedSpanCount = 0;
         int intervals = span <= 32.0 ? 0
                 : min(int(ceil(span / 32.0)), WEATHER_LOCAL_LIGHT_QUERY_INTERVAL_MAX);
         int queryCount = intervals <= 0 ? 1 : (intervals + 1);
@@ -2156,7 +2210,8 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 ro, float3 rd, float start,
         for (int i = 0; i < queryCount; ++i) {
             float t = intervals <= 0 ? (start + span * 0.5)
                     : (start + span * float(i) / float(intervals));
-            weatherGatherStaticLightsAt(set, ro + rd * t, ro, rd, start, localEnd,
+            weatherGatherStaticLightsAt(set, visitedFirstLight, visitedSpanCount,
+                    ro + rd * t, ro, rd, start, localEnd,
                     lightRebase, lightGridOrigin, lightGridDims, totalLightCount);
         }
     }
@@ -2221,7 +2276,7 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
         // Smoothly regularized perpendicular distance so D^2 + (t - tProj)^2 = dist^2 + minDist^2
         // cancels the equi-angular Jacobian exactly without a close-range singularity.
         float sourceRadius = max(l.sourceRadius, 0.05);
-        float minDist = l.excludeSelf ? max(sourceRadius, 1.35) : max(sourceRadius, 0.20);
+        float minDist = l.excludeSelf ? max(sourceRadius, 1.35) : max(sourceRadius, 0.35);
         float D = sqrt(perpSq + minDist * minDist);
         float theta0 = atan((t0 - tProj) / D);
         float theta1 = atan((t1 - tProj) / D);
@@ -2239,6 +2294,7 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
         float lightJitter = l.excludeSelf
                 ? 0.5
                 : weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0x3Du + uint(li) * 7u);
+        float occlusion = saturate(push.weatherFogExtra.y);
 
         [loop]
         for (int s = 0; s < samples; ++s) {
@@ -2246,10 +2302,11 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
             float tSample = clamp(tProj + D * tan(theta), t0, t1);
             float3 p = ro + rd * tSample;
 
+            float open;
             float surfaceSigma;
             float caveSigma;
-            weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
-                    surfaceSigma, caveSigma);
+            weatherFogSigmasWithOpen(p, push, densityBase, baseY, falloff, densityScale,
+                    open, surfaceSigma, caveSigma);
             float mistSigma = mistOn ? ambientMistSigma(p, push) : 0.0;
             float sigma = surfaceSigma + caveSigma + mistSigma;
             if (sigma <= 1.0e-7) {
@@ -2263,7 +2320,14 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
             }
             float dist = sqrt(distSq);
             float3 wi = toLight / dist;
-            float cosLight = l.areaLight ? saturate(dot(l.normal, -wi)) : 1.0;
+            // Smooth L1 directional lobe: isotropic (0.25) when opposite cube faces cancel to zero
+            // bias (preserving 6-face flux = 1.5 * le * area), tapering smoothly from 1.0 ahead to
+            // 0.0 behind for single-sided recessed panels without a razor-sharp face-plane cut.
+            float cosLight = 1.0;
+            if (l.areaLight) {
+                float dirDot = dot(l.normal, -wi);
+                cosLight = saturate(0.25 + 0.50 * dirDot + 0.25 * max(dirDot, 0.0));
+            }
             if (cosLight <= 0.0) {
                 continue;
             }
@@ -2287,9 +2351,10 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
                     ? (1.0 - exp(-tauStep)) / rEffSq
                     : (sigma * dTheta / D);
 
+            float shelterScale = lerp(1.0, open, occlusion);
             float tauToSample = (surfaceOn && surfaceSigma > 1.0e-7)
                     ? weatherAnalyticHeightFogOpticalDepth(ro, rd, start, tSample,
-                            densityBase * densityScale, baseY, falloff)
+                            densityBase * densityScale * shelterScale, baseY, falloff)
                     : 0.0;
             tauToSample += (caveSigma + mistSigma) * max(tSample - start, 0.0);
             float transToSample = exp(-min(tauToSample, 60.0));
@@ -2298,15 +2363,19 @@ public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
             float3 contribution = l.intensity
                     * (window * cosLight * phase * heldNearAtten
                             * pathExtinction * transToSample * scatterWeight * strength);
-            float lum = dot(contribution, ACESCG_LUMA);
-            if (!(lum * preExp > 5.0e-5)) {
+            float exposedLum = dot(contribution, ACESCG_LUMA) * preExp;
+            float contribFade = smoothstep(1.0e-6, 1.5e-5, exposedLum);
+            if (contribFade <= 0.0) {
                 continue;
             }
-            float shadowMax = dist - sourceRadius - 0.05;
-            if (shadowMax > 0.02) {
-                VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax,
-                        l.excludeSelf);
-                contribution *= vis.transmittance;
+            contribution *= contribFade;
+            if (exposedLum > 1.0e-5) {
+                float shadowMax = dist - sourceRadius - 0.05;
+                if (shadowMax > 0.02) {
+                    VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax,
+                            l.excludeSelf);
+                    contribution *= vis.transmittance;
+                }
             }
             totalSum += contribution;
         }
@@ -2431,11 +2500,13 @@ public WeatherFogSample weatherAnalyticFogSegment(float3 ro, float3 rd, float tS
     WeatherFogSample result;
     result.color = float3(0.0);
     result.transmittance = 1.0;
-    if (!weatherFogEnabled(push) || (push.flags & WORLD_FLAG_FOG_TAIL) == 0u
-            || !(tEnd > tStart + 1.0e-3)) {
+    if (!weatherFogEnabled(push) || !(tEnd > tStart + 1.0e-3)) {
         return result;
     }
-    float cappedEnd = min(tEnd, max(push.weatherFog.w, 512.0) + 4096.0);
+    float fogMax = max(push.weatherFog.w, 0.0);
+    float cappedEnd = (push.flags & WORLD_FLAG_FOG_TAIL) != 0u
+            ? min(tEnd, max(fogMax, 512.0) + 4096.0)
+            : min(tEnd, fogMax);
     if (!(cappedEnd > tStart + 1.0e-3)) {
         return result;
     }
@@ -2525,24 +2596,25 @@ public WeatherFogSample weatherMarchFogWithQualityAt<T : IWeatherShadowTracer>(
             ? weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0x29u)
             : 0.5;
     float3 fogMid = ro + rd * ((start + end) * 0.5);
+    float3 fogAmbient = float3(0.0);
+    float3 fogSun = float3(0.0);
     float3 fogSource = float3(0.0);
     if (surfaceOn) {
-        if (shafts) {
-            // The shadowed shaft march supplies single scattering; a fraction of the directional sun
-            // term remains as isotropic multiple-scatter fill so canopy shadows keep readable ambient
-            // instead of collapsing to the sky-only floor.
-            float phase = weatherPhase(dot(rd, light.dir), 0.45)
-                    * weatherCelestialDirectVisibility(push);
-            float3 sunFill = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
-                    * weatherStormSunScale(push) * 0.075;
-            sunFill *= weatherCloudShadowTransmittanceAt(cloudTransmittanceMap, fogMid, light.dir,
-                    push);
-            fogSource = min(weatherFogAmbientSource(push, state, rd, skyViewLut) + sunFill, float3(HALF_MAX));
-        } else {
-            fogSource = weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap,
-                    fogMid);
+        fogAmbient = weatherFogAmbientSource(push, state, rd, skyViewLut);
+        float phase = weatherPhase(dot(rd, light.dir), 0.45)
+                * weatherCelestialDirectVisibility(push);
+        float sunScale = shafts ? 0.075 : 0.22;
+        fogSun = light.illuminance * (WEATHER_INV_PI + phase * 0.24)
+                * weatherStormSunScale(push) * sunScale;
+        fogSun *= weatherCloudShadowTransmittanceAt(cloudTransmittanceMap, fogMid, light.dir, push);
+        if (!shafts && weatherLightningActive(push)) {
+            float flashPhase = weatherPhase(dot(rd, weatherLightningDirection(push)), 0.35);
+            fogSun += weatherLightningIlluminance(push)
+                    * (WEATHER_INV_PI + flashPhase * 0.24) * 0.22;
         }
+        fogSource = min(max(fogAmbient + fogSun, float3(0.0)), float3(HALF_MAX));
     }
+    float occlusion = saturate(push.weatherFogExtra.y);
     bool localCones = weatherLocalLightConesEnabled(push) && (surfaceOn || caveOn || mistOn);
     WeatherLocalLightSet localLights;
     localLights.staticCount = 0;
@@ -2572,10 +2644,11 @@ public WeatherFogSample weatherMarchFogWithQualityAt<T : IWeatherShadowTracer>(
     for (int i = 0; i < steps; i++) {
         float t = start + (float(i) + jitter) * dt;
         float3 p = ro + rd * t;
+        float open;
         float surfaceSigma;
         float caveSigma;
-        weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
-                surfaceSigma, caveSigma);
+        weatherFogSigmasWithOpen(p, push, densityBase, baseY, falloff, densityScale,
+                open, surfaceSigma, caveSigma);
         float mistSigma = mistOn ? ambientMistSigma(p, push) : 0.0;
         float sigma = surfaceSigma + caveSigma + mistSigma;
         if (sigma <= 1.0e-7) {
@@ -2597,8 +2670,12 @@ public WeatherFogSample weatherMarchFogWithQualityAt<T : IWeatherShadowTracer>(
             mistSource = min(baseMist + caveSource * 0.65, float3(HALF_MAX));
             mistSourceComputed = true;
         }
+        float shelterScale = lerp(1.0, open, occlusion);
+        float3 stepFogSource = min(max(
+                fogAmbient * shelterScale + fogSun * (shelterScale * shelterScale),
+                float3(0.0)), float3(HALF_MAX));
         float stepT = exp(-min(sigma * dt, 60.0));
-        float3 source = (fogSource * surfaceSigma + caveSource * caveSigma + mistSource * mistSigma) / sigma;
+        float3 source = (stepFogSource * surfaceSigma + caveSource * caveSigma + mistSource * mistSigma) / sigma;
         color += transmittance * source * (1.0 - stepT);
         transmittance *= stepT;
         if (transmittance < 0.01) {
@@ -2941,6 +3018,9 @@ WeatherCloudSample weatherMarchDeckCloudOnlyAt(float3 ro, float3 rd, SkyState st
     bool cheap = fastSecondary || weatherCloudFastHigh(push);
     bool detail = !fastSecondary;
     WeatherCloudShadingParams shading = weatherMakeCloudShading(push, light, rd, ambient, high);
+    WeatherCloudParams highParams = (!high && !shading.map.active && weatherHighCloudsEnabled(push))
+            ? weatherMakeCloudParams(push, true)
+            : cloudParams;
     float extinction = high ? WEATHER_HIGH_CLOUD_EXTINCTION : WEATHER_LOW_CLOUD_EXTINCTION;
     float transmittance = 1.0;
     float3 color = float3(0.0);
@@ -2973,7 +3053,7 @@ WeatherCloudSample weatherMarchDeckCloudOnlyAt(float3 ro, float3 rd, SkyState st
             if (prevDensity > 1.0e-4) {
                 float prevStepT = exp(-min(prevDensity * extinction * dt, 60.0));
                 float3 prevSrc = weatherCloudSourcePrepared(prevP, prevDensity, high, shading,
-                        cloudParams, cloudParams, cloudTransmittanceMap, pixel);
+                        cloudParams, highParams, cloudTransmittanceMap, pixel);
                 color += transmittance * prevSrc * (1.0 - prevStepT);
                 transmittance *= prevStepT;
                 if (transmittance < 0.015) {
@@ -2986,7 +3066,7 @@ WeatherCloudSample weatherMarchDeckCloudOnlyAt(float3 ro, float3 rd, SkyState st
         skippedStep = false;
         float stepT = exp(-min(density * extinction * dt, 60.0));
         float3 source = weatherCloudSourcePrepared(p, density, high, shading,
-                cloudParams, cloudParams, cloudTransmittanceMap, pixel);
+                cloudParams, highParams, cloudTransmittanceMap, pixel);
         color += transmittance * source * (1.0 - stepT);
         transmittance *= stepT;
         if (transmittance < 0.015) {

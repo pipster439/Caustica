@@ -19,6 +19,7 @@ import org.lwjgl.vulkan.VkDescriptorSetAllocateInfo;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo;
 import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkImageCopy;
 import org.lwjgl.vulkan.VkMemoryBarrier2;
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
@@ -68,9 +69,15 @@ public final class RtFogHalfResPipeline {
     private RtImage color;
     private RtImage depth;
     private RtImage normal;
+    private RtImage historyColor;
+    private RtImage historyDepth;
+    private RtImage historyNormal;
     private long boundColorView;
     private long boundDepthView;
     private long boundNormalView;
+    private long boundHistoryColorView;
+    private long boundHistoryDepthView;
+    private long boundHistoryNormalView;
     private long boundGDepthView;
     private long boundGNormalView;
     private long boundAtlasView;
@@ -111,7 +118,9 @@ public final class RtFogHalfResPipeline {
                     .descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
                     .descriptorCount(1).stageFlags(VK10.VK_SHADER_STAGE_COMPUTE_BIT);
             int[] storageBindings = {FOG_HALF_RES_FOG_OUTPUT, FOG_HALF_RES_FOG_DEPTH,
-                    FOG_HALF_RES_DEPTH, FOG_HALF_RES_NORMAL, FOG_HALF_RES_G_NORMAL};
+                    FOG_HALF_RES_DEPTH, FOG_HALF_RES_NORMAL, FOG_HALF_RES_G_NORMAL,
+                    FOG_HALF_RES_FOG_HISTORY, FOG_HALF_RES_FOG_HISTORY_DEPTH,
+                    FOG_HALF_RES_FOG_HISTORY_NORMAL};
             for (int binding : storageBindings) {
                 bindings.get(binding).binding(binding)
                         .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
@@ -210,6 +219,7 @@ public final class RtFogHalfResPipeline {
         int halfWidth = Math.max(1, (renderWidth + 1) / 2);
         int halfHeight = Math.max(1, (renderHeight + 1) / 2);
         if (color != null && depth != null && normal != null
+                && historyColor != null && historyDepth != null && historyNormal != null
                 && color.width == halfWidth && color.height == halfHeight) {
             return;
         }
@@ -226,6 +236,18 @@ public final class RtFogHalfResPipeline {
             normal.destroy();
             normal = null;
         }
+        if (historyColor != null) {
+            historyColor.destroy();
+            historyColor = null;
+        }
+        if (historyDepth != null) {
+            historyDepth.destroy();
+            historyDepth = null;
+        }
+        if (historyNormal != null) {
+            historyNormal.destroy();
+            historyNormal = null;
+        }
         invalidateImageBindings();
         color = ctx.createStorageImage(halfWidth, halfHeight, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
                 "fog half-res color " + halfWidth + "x" + halfHeight);
@@ -233,6 +255,12 @@ public final class RtFogHalfResPipeline {
                 "fog half-res depth " + halfWidth + "x" + halfHeight);
         normal = ctx.createStorageImage(halfWidth, halfHeight, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
                 "fog half-res normal " + halfWidth + "x" + halfHeight);
+        historyColor = ctx.createStorageImage(halfWidth, halfHeight, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
+                "fog half-res history color " + halfWidth + "x" + halfHeight);
+        historyDepth = ctx.createStorageImage(halfWidth, halfHeight, VK10.VK_FORMAT_R32_SFLOAT,
+                "fog half-res history depth " + halfWidth + "x" + halfHeight);
+        historyNormal = ctx.createStorageImage(halfWidth, halfHeight, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
+                "fog half-res history normal " + halfWidth + "x" + halfHeight);
     }
 
     /**
@@ -243,7 +271,8 @@ public final class RtFogHalfResPipeline {
     public void setImages(long gDepthView, long gNormalView, long atlasView, long atlasSampler,
                           long skyViewLutView, long transmittanceView, long lutSampler,
                           long cloudMapView, long cloudMapSampler) {
-        if (color == null || depth == null || normal == null) {
+        if (color == null || depth == null || normal == null
+                || historyColor == null || historyDepth == null || historyNormal == null) {
             throw new IllegalStateException("ensureResources must allocate the fog half-res images first");
         }
         if (gDepthView == 0L || gNormalView == 0L || atlasView == 0L || skyViewLutView == 0L
@@ -254,6 +283,9 @@ public final class RtFogHalfResPipeline {
         }
         if (boundColorView == color.view && boundDepthView == depth.view
                 && boundNormalView == normal.view
+                && boundHistoryColorView == historyColor.view
+                && boundHistoryDepthView == historyDepth.view
+                && boundHistoryNormalView == historyNormal.view
                 && boundGDepthView == gDepthView && boundGNormalView == gNormalView
                 && boundAtlasView == atlasView
                 && boundAtlasSampler == atlasSampler && boundSkyViewLutView == skyViewLutView
@@ -272,8 +304,11 @@ public final class RtFogHalfResPipeline {
             for (int ring = 0; ring < RING; ring++) {
                 long dstSet = descriptorSets[ring];
                 int[] storageBindings = {FOG_HALF_RES_FOG_OUTPUT, FOG_HALF_RES_FOG_DEPTH,
-                        FOG_HALF_RES_DEPTH, FOG_HALF_RES_NORMAL, FOG_HALF_RES_G_NORMAL};
-                long[] storageViews = {color.view, depth.view, gDepthView, normal.view, gNormalView};
+                        FOG_HALF_RES_DEPTH, FOG_HALF_RES_NORMAL, FOG_HALF_RES_G_NORMAL,
+                        FOG_HALF_RES_FOG_HISTORY, FOG_HALF_RES_FOG_HISTORY_DEPTH,
+                        FOG_HALF_RES_FOG_HISTORY_NORMAL};
+                long[] storageViews = {color.view, depth.view, gDepthView, normal.view, gNormalView,
+                        historyColor.view, historyDepth.view, historyNormal.view};
                 for (int i = 0; i < storageBindings.length; i++) {
                     int binding = storageBindings[i];
                     images.get(binding).imageView(storageViews[i])
@@ -304,6 +339,9 @@ public final class RtFogHalfResPipeline {
         boundColorView = color.view;
         boundDepthView = depth.view;
         boundNormalView = normal.view;
+        boundHistoryColorView = historyColor.view;
+        boundHistoryDepthView = historyDepth.view;
+        boundHistoryNormalView = historyNormal.view;
         boundGDepthView = gDepthView;
         boundGNormalView = gNormalView;
         boundAtlasView = atlasView;
@@ -359,6 +397,28 @@ public final class RtFogHalfResPipeline {
         }
     }
 
+    /** Copy the finished half-resolution color, depth, and normal+age outputs into history images. */
+    public void copyToHistory(VkCommandBuffer cmd) {
+        if (destroyed || color == null || depth == null || normal == null
+                || historyColor == null || historyDepth == null || historyNormal == null) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageCopy.Buffer region = VkImageCopy.calloc(1, stack);
+            region.get(0).srcSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            region.get(0).dstSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            region.get(0).extent().set(color.width, color.height, 1);
+            VK10.vkCmdCopyImage(cmd, color.image, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    historyColor.image, VK10.VK_IMAGE_LAYOUT_GENERAL, region);
+            VK10.vkCmdCopyImage(cmd, depth.image, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    historyDepth.image, VK10.VK_IMAGE_LAYOUT_GENERAL, region);
+            VK10.vkCmdCopyImage(cmd, normal.image, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    historyNormal.image, VK10.VK_IMAGE_LAYOUT_GENERAL, region);
+        }
+    }
+
     public RtImage colorImage() {
         return color;
     }
@@ -371,9 +431,11 @@ public final class RtFogHalfResPipeline {
         return normal;
     }
 
-    /** True when the output images exist and the descriptor set has been populated for this frame. */
+    /** True when the output and history images exist and descriptor bindings are populated. */
     public boolean ready() {
         return !destroyed && color != null && depth != null && normal != null
+                && historyColor != null && historyDepth != null && historyNormal != null
+                && boundHistoryColorView == historyColor.view
                 && boundGDepthView != 0L && boundGNormalView != 0L;
     }
 
@@ -381,6 +443,9 @@ public final class RtFogHalfResPipeline {
         boundColorView = 0L;
         boundDepthView = 0L;
         boundNormalView = 0L;
+        boundHistoryColorView = 0L;
+        boundHistoryDepthView = 0L;
+        boundHistoryNormalView = 0L;
         boundGDepthView = 0L;
         boundGNormalView = 0L;
         boundAtlasView = 0L;
@@ -412,6 +477,18 @@ public final class RtFogHalfResPipeline {
         if (normal != null) {
             normal.destroy();
             normal = null;
+        }
+        if (historyColor != null) {
+            historyColor.destroy();
+            historyColor = null;
+        }
+        if (historyDepth != null) {
+            historyDepth.destroy();
+            historyDepth = null;
+        }
+        if (historyNormal != null) {
+            historyNormal.destroy();
+            historyNormal = null;
         }
         invalidateImageBindings();
         destroyed = true;
