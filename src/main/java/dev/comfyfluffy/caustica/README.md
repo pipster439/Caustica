@@ -26,7 +26,7 @@ This package defines the Fabric mod entrypoint (`CausticaMod`) and the layered T
 - `FloatSetting.outputTransform` is the inverse of `inputTransform`, `writeToFile` uses shortest `Float.toString()`, and `valueClamp` is idempotent.
 - `Weather.sanitizeMode` accepts `off`, `dynamic`, `manual`, else `vanilla`; `Exposure.sanitizeMode` accepts `auto`, `manual`, else `auto`.
 - `DlssRr.QUALITY_STEPS` is `List.of(3, 0, 1, 2, 5)` (excluding 4); `Hdr.PEAK_NITS_STEPS` is `List.of(500, 1000, 2000, 4000)`; `Hdr.enabled()` requires both `SWAPCHAIN_PQ_ACTIVE` and `ENABLED`.
-- `Entities.maxEntities()` sums ordinary entities, block entities, and particles via `Math.addExact`; list/map capacities clamp to at least 16; `Exposure.clampScale` clamps to `[1.0e-8f, 1.0e8f]`; default worker threads is `clamp(availableProcessors() / 2, 1, 4)`.
+- `Entities.maxEntities()` sums ordinary entities, block entities, and particles via `Math.addExact`; list/map capacities clamp to at least 16; `Exposure.clampScale` clamps to `[1.0e-8f, 1.0e8f]`; `Lights.RIS_CANDIDATES` defaults to `16` (clamped `[0, 32]`); `Exposure.UNDERWATER_NIGHT_EV_BIAS` defaults to `0.5f` (paired with `UNDERWATER_EV_BIAS = -1.0f`, `NIGHT_EV_BIAS = 0.5f`, all clamped `[-4.0f, 4.0f]`); default worker threads is `clamp(availableProcessors() / 2, 1, 4)`.
 - `OptionalStringSetting.writeToFile` removes the TOML key when value is null.
 - `CausticaMod.onInitialize` registers all settings and writes default config only when missing.
 

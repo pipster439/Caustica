@@ -22,6 +22,7 @@ This package contains Caustica's core Vulkan ray tracing runtime: the `RtComposi
 - `RtDebugLabels`: Debug object naming and scoped command labels (`name`, `nameBuffer`, `nameImage`, `nameImageView`, `nameAccelerationStructure`, `nameMicromap`, `scope`, `Scope.NOOP`).
 - Subdirectories:
   - [accel](./accel/README.md): Vulkan buffer/image wrappers and BLAS/TLAS/opacity-micromap acceleration structure management.
+  - [ambient](./ambient/README.md): Client ambient particle simulation (leaves, fireflies, waterfall mist, cave drips, ripples) and 4-slot ring GPU ambient effects buffer.
   - [entity](./entity/README.md): Entity, block-entity, particle, glow, and name-tag capture into terrain layout with BLAS/TLAS management.
   - [light](./light/README.md): Intermediate lighting grouping (dynamic lights in `light/dynamic`, ReSTIR reservoirs in `light/restir`).
   - [material](./material/README.md): LabPBR/normal/emission material pages, material registry, and override rules.

@@ -6,8 +6,10 @@ Python utilities for Caustica's ACES 2.0 display color management and EXR inspec
 
 - `bake_display_lut.py`: Bakes the ray tracer's ACES display-transform 3D LUTs (`CLUT` binary format) into `src/main/resources/caustica/color/luts/` and imports normalized log-shaper `.cube` files as the default look package's scene-referred LMT (`src/main/resources/caustica/color/looks/default/lmt.bin`).
 - `inspect_exr.py`: Reads the header of a Caustica F2 EXR file without decoding pixel data and prints its dimensions, channel names, and Caustica exposure/recovery metadata.
+- `visual_regression.py`: Semi-automated live-GPU visual regression runner (`run` / `analyze`), telemetry parser, diagnostic contact-sheet & 10× frame-diff heatmap builder, and 7-check PASS/WARN/FAIL assertion suite with automatic temporary SPBR zip mount/cleanup.
 - `__init__.py`: Package marker with no exported symbols.
 - `test_bake_display_lut.py`: Unit tests covering the baked `lmt.bin` header/payload invariants and `.cube` shaper importer validation.
+- `test_visual_regression.py`: Unit tests covering `visual_regression.py` log parsing, grid-discontinuity detection, and PASS/WARN/FAIL metric assertions.
 
 ## Interface
 
@@ -51,5 +53,13 @@ Python utilities for Caustica's ACES 2.0 display color management and EXR inspec
 
 ## Verification
 
-- Run: `python -m unittest tools.test_bake_display_lut`
+- **Constants & functions (`visual_regression.py`)**:
+  - `DEFAULT_THRESHOLDS` (`[visual_regression.py:DEFAULT_THRESHOLDS]`): Calibrated PASS/WARN/FAIL thresholds for entity Laplacian sharpness, rain grid column/row gradient discontinuity & sky L/R asymmetry, static 2-frame temporal flicker, indoor/underwater 1% black-level washout, `clipHigh` & pure-white fraction, night water/shore luminance ratio, LabPBR normal guide sharpness, and GPU/4x-FG baseline perf deltas.
+  - `CheckResult` (`[visual_regression.py:CheckResult]`): Dataclass `(check_id, status, summary, metrics)` for structured verdicts.
+  - `parse_log_telemetry(log_text)` (`[visual_regression.py:parse_log_telemetry]`): Extracts per-shot `RT GPU timings`, `[FG present-rate]`, `RT exposure diag`, and RT fallback exceptions from `run/logs/latest.log`.
+  - `laplacian_variance(luma)`, `grid_discontinuity_ratio(luma)`, `frame_diff_metrics(luma0, luma1)`, `make_diff_heatmap(rgb0, rgb1, gain=10.0)`, `save_contact_sheet(...)` (`[visual_regression.py:evaluate_run]`): Image metric evaluators and diagnostic pack generators.
+  - `evaluate_run(run_dir, baseline=None, thresholds=None, export_diag_dir=None)` (`[visual_regression.py:evaluate_run]`): Runs all 7 assertions, generates `diagnostics/diff_*.jpg` + `diag_*_pack.jpg`, and writes `verdict.json` + `summary.md`.
+  - `main(argv=None)` (`[visual_regression.py:main]`): CLI entry point supporting `run` (live-GPU execution of `regression-suite` and optional temporary `--spbr-zip` `labpbr-accept` with `finally:` unmount) and `analyze` (offline evaluation).
+- **Verification**:
+  - Run: `python -m unittest tools.test_bake_display_lut tools.test_visual_regression`
 - Repo-wide: `./gradlew test`

@@ -1,10 +1,11 @@
 ---
 name: caustica-visual-acceptance
 description: >-
-  Run Caustica's automated live-GPU visual acceptance scenarios, collect RtGpuProfiler
-  pass timings and 4x DLSS-FG FPS metrics, author VisualTestDriver scenes safely, and
-  export before/after comparison reports on Windows. Use when verifying shader/RT visual
-  fixes, benchmarking DLSS-RR/FG performance, or adding scenarios to VisualTestDriver.
+  Run Caustica's automated live-GPU visual acceptance and regression suites, collect
+  RtGpuProfiler pass timings and 4x DLSS-FG FPS metrics, generate diagnostic packs and
+  automated PASS/WARN/FAIL verdicts via tools/visual_regression.py, enforce cross-module
+  regression rules, and export lightweight reports on Windows. Use when verifying shader/RT
+  visual fixes, benchmarking DLSS-RR/FG performance, or adding scenarios to VisualTestDriver.
 ---
 
 # Caustica Visual & Performance Acceptance Workflow
@@ -19,18 +20,48 @@ Run incremental checks before launching the live client:
 
 # Targeted unit tests (avoid full suite during iteration)
 .\gradlew.bat test --tests "dev.comfyfluffy.caustica.rt.terrain.RtLight*" --console=plain
+
+# Python visual-regression suite unit tests
+python -m unittest tools.test_visual_regression -v
 ```
 
 ### Shader & Tooling Gotchas
 - **Slang `inout` l-values**: Functions taking `inout uint` (e.g., `pcg(inout uint)`) reject r-value expressions (`E30047`). Bind to a local `uint` variable first.
 - **Display LUT baking**: `tools/bake_display_lut.py` requires `PyOpenColorIO`, which is not installed in the default local Python environment. Prefer GPU-side filtering adjustments in `shaders/pipelines/display/main.comp.slang` unless OCIO is explicitly installed.
 
-## 2. Launching Automated Visual Acceptance (`VisualTestDriver`)
+## 2. One-Click Semi-Automated Visual Regression Suite (`tools/visual_regression.py`)
 
-`VisualTestDriver` launches the saved world `caustica-visual-test`, runs each scene, saves PNGs to `run/screenshots/`, and exits automatically.
+Prefer the unified Python runner over ad-hoc manual runs — it runs `regression-suite` (22 vanilla shots) and optional `labpbr-accept` (10 SPBR shots with automatic temporary mount & cleanup), parses `run/logs/latest.log` into `telemetry.json`, builds diagnostic contact sheets + 10× frame-diff heatmaps, and evaluates 7 automated `PASS / WARN / FAIL` checks:
+
+```powershell
+# Full live-GPU regression (vanilla + optional temporary SPBR pack; auto-cleans SPBR zip in finally)
+python tools/visual_regression.py run `
+  --out-dir run/regression/latest `
+  --spbr-zip "C:\Users\ROG\Downloads\Compressed\SPBR-23.zip" `
+  --baseline docs/reports/baselines/visual_regression_baseline.json
+
+# Vanilla-only regression (skips LabPBR cleanly if SPBR zip is unavailable)
+python tools/visual_regression.py run `
+  --out-dir run/regression/latest `
+  --baseline docs/reports/baselines/visual_regression_baseline.json
+
+# Fast offline re-analysis on an archived run directory
+python tools/visual_regression.py analyze `
+  --run-dir run/regression/latest `
+  --baseline docs/reports/baselines/visual_regression_baseline.json
+```
+
+### Mandatory Acceptance Scenario Matrix
+
+| Scenario (`-Dcaustica.visualTest=`) | Quality Tier | Coverage (Historical Pitfalls) |
+|---|---|---|
+| `regression-suite` (22 shots, default via `visual_regression.py`) | `1` (`1114x626`, default) | Consolidated gate covering: large heterochromatic emitters (6×6 lava + glowstone + sea lantern) with 2-frame static diff, `DEBUG_VIEW=8` exposure false-color, DLSS-RR-off raw frame, and lava close-up (`01`–`05`); enclosed wood cabin held glowstone still (2-frame diff + false-color), rapid yaw spin disocclusion, held-light lookdown no-self-shadow, and placed-lantern real player torso shadow (`06`–`11`); night rain multi-angle (2-frame diff, angled, offhand glowstone sky) + daylight floating stone ledge vertical wetness (`12`–`16`); night water shore, night underwater (+ false-color), drift-free spectator half-waterline, and daylight underwater caustics (`17`–`21`); zombie + third-person player skin sharpness (`22`). |
+| `labpbr-accept` (10 shots, via `--spbr-zip`) | `1` (`1114x626`, default) | Dry vs. rain-wet oblique grazing & close-up LabPBR panels (`stone_bricks`, `cobblestone`, `oak_planks`, `iron_block`, `gold_block`, `copper_block`, `bricks`, `glass`, `light_blue_stained_glass`): normal Y-axis orientation, 16×16 `_n`/`_s` crispness with zero UV seams, wet normal preservation, plus `DEBUG_VIEW=1` (Normals), `4` (Roughness), and `6` (Specular reflectance) in both dry and wet states. |
+| `visual-polish-accept` (6 shots) | `0` (`960x540`) | Same-baseline GPU/4x-FG performance comparison against `REPORT_VISUAL_POLISH.md`, storm clouds (`02`), night rain puddles (`03`), underwater caustics (`04`), indoor held lights (`05`–`06`). |
+| `round3-accept` (14 shots) | `1` (`1114x626`, default) | Targeted Round 3 acceptance set including `snow-night-sky` (`snowy_plains`). |
 
 ### DLSS-RR Quality Index Mapping
-`run/config/caustica.toml` defaults to **Balanced (1114×626)** unless overridden via JVM property. Always match the baseline resolution when comparing against prior reports (e.g., `REPORT_VISUAL_POLISH.md` uses **Performance 960×540**):
+`run/config/caustica.toml` defaults to **Balanced (1114×626)** unless overridden via `--dlss-quality` or `-Dcaustica.rt.dlssRr.quality`:
 
 | `-Dcaustica.rt.dlssRr.quality` | Tier | Internal Render (at 1080p display) |
 |---|---|---|
@@ -38,44 +69,28 @@ Run incremental checks before launching the live client:
 | `1` | Balanced (default) | `1114x626` |
 | `2` | Quality | `1280x720` |
 
-### Launch Command (Windows PowerShell 5.1)
+## 3. Cross-Module Mandatory Regression Matrix（跨模块连带必测规则）
 
-```powershell
-# Example: 960x540 Performance benchmark
-$env:JAVA_TOOL_OPTIONS = '-Dcaustica.visualTest=visual-polish-accept -Dcaustica.rt.frameStats=true -Dcaustica.rt.dlssRr.quality=0'
-.\gradlew.bat runClient --args="--quickPlaySingleplayer caustica-visual-test" --console=plain
+Whenever touching shared infrastructure, run all linked checks below — never verify only the single feature you edited:
 
-# Example: default Balanced (1114x626) Round 2 scenario
-$env:JAVA_TOOL_OPTIONS = '-Dcaustica.visualTest=round2-accept -Dcaustica.rt.frameStats=true'
-.\gradlew.bat runClient --args="--quickPlaySingleplayer caustica-visual-test" --console=plain
-```
+| Modified Shared Subsystem | Mandatory Linked Regression Targets | Key Automated Checks / Diagnostic Packs |
+|---|---|---|
+| **Shared sampler / UV sharpening** (`atlasSampler`, `VK_FILTER_LINEAR`, `sharpTexelUv`, `sharpBlockAtlasUv`, `sharpMaterialPageUv`, `RtBlockMaterials`) | 1. Opaque/cutout block albedos<br>2. Emissive heuristic masks (`sea_lantern`, `glowstone`)<br>3. Entity/player skins (`zombie-player-closeup`)<br>4. LabPBR `_n`/`_s` pages (`labpbr-accept` + `DEBUG_VIEW=1/4/6`) | `entity_sharpness`, `labpbr_guides`, `diag_emissive_pack.jpg`, `diag_core_checks_pack.jpg`, `diag_labpbr_pack.jpg` |
+| **Exposure / Volumetric Fog / Water Scattering** (`exposure_*`, `RtComposite` EV bias, `weather.slang`, `fog_half_res`, `camera_media`, `water.slang`, `waterSkyRadiance`) | 1. Enclosed wood cabin black level (`cabin-held-still`)<br>2. Night water shore, night underwater (+ false-color), and half-waterline seam (`17`–`20`)<br>3. Daylight underwater caustics (`21`)<br>4. Offhand glowstone rain sky (`15`) | `exposure_and_clipping`, `night_water_luminance`, `diag_cabin_pack.jpg`, `diag_water_pack.jpg` |
+| **Light Collection / RIS / ReSTIR / Dynamic Lights** (`RtLightCollector`, `RtLightGrid`, `ris_pool`, `lighting.slang`, `restir_gi.slang`, `dynamic_lights.slang`, `indirect.rgen.slang` NEE/RIS gating) | 1. Large heterochromatic emitters wall (`emissive-wall` t0/t1, `DEBUG_VIEW=8`, DLSS-RR-off raw) + `lava-closeup`<br>2. Rapid yaw spin disocclusion (`cabin-held-spin`)<br>3. Held glowstone lookdown (no self-shadow) vs. placed lantern real player shadow (`10`–`11`)<br>4. Polished metal sun NEE vs. puddle emitter reflection (`labpbr-accept`, `rain-night-level`) | `temporal_flicker`, `exposure_and_clipping`, `perf_and_fallback`, `diag_emissive_pack.jpg`, `diag_cabin_pack.jpg` |
+| **Precipitation / Surface Wetness / Weather** (`rain/main.comp.slang`, `world/rain.slang`, `world/weather.slang`, `godrays.slang`) | 1. Night rain multi-angle (`level` t0/t1, `angled`, `sky`)<br>2. Floating stone ledge vertical side & underside wetness + puddle reflections (`16`)<br>3. Dry vs. wet LabPBR normal relief (`labpbr-accept` `01/04/09/10`)<br>4. `visual-polish-accept` storm clouds & night puddles (`02`–`03`) | `rain_grid_discontinuity`, `perf_and_fallback`, `diag_rain_pack.jpg`, `diag_labpbr_pack.jpg` |
 
-## 3. Archiving Screenshots & Extracting Metrics
+## 4. Mandatory Sanity Checks & Pre-Merge Hygiene
 
-Archive `run/screenshots/` and `run/logs/latest.log` immediately after each run (subsequent runs overwrite `latest.log` and identically named screenshots):
+1. **Zero silent RT fallback**: `perf_and_fallback` fails immediately if any shot lacks `RT GPU timings` or any RT exception/fallback appears in `latest.log`.
+2. **4x DLSS-FG health**: Confirm `interpFallbackDuplicate=0` across every shot.
+3. **Inspect diagnostic packs**: Always inspect generated `diag_*_pack.jpg` contact sheets and `diff_*.jpg` 10× heatmaps alongside automated `PASS/WARN/FAIL` verdicts, plus `DEBUG_VIEW=1/4/6/8` when testing LabPBR, wetness, or exposure.
+4. **Temporary SPBR/LabPBR zip hygiene (CRITICAL before merge or vanilla runs)**:
+   - Confirm **zero** `.zip` resource packs exist in tracked or staged paths (`git status --ignored -s`).
+   - Verify `run/resourcepacks/` has no leftover temporary `SPBR-*.zip` and `run/options.txt` is restored to `resourcePacks:[]` (using case-sensitive `^resourcePacks:` matching so `incompatibleResourcePacks:[]` is untouched). `tools/visual_regression.py run` enforces this automatically in a `finally:` block unless `--keep-spbr` is passed.
 
-```powershell
-$lines = Get-Content 'run\logs\latest.log'
-$lastGpu = ''; $lastFg = ''; $lastExp = ''
-foreach ($l in $lines) {
-  if ($l -match 'RT GPU timings') { $lastGpu = $l }
-  elseif ($l -match 'FG present-rate') { $lastFg = $l }
-  elseif ($l -match 'RT exposure diag') { $lastExp = $l }
-  elseif ($l -match 'visual test requested screenshot (\S+)') {
-    Write-Output "=== $($Matches[1]) ==="
-    Write-Output "  $lastGpu"
-    Write-Output "  $lastFg"
-    Write-Output "  $lastExp"
-  }
-}
-```
+## 5. Authoring `VisualTestDriver` Scenarios Safely
 
-### Mandatory Sanity Checks
-1. **Check for silent RT fallback**: If `RT GPU timings` is missing for any scene, search `run/logs/latest.log` for `Exception` / `fallback` — render-thread exceptions silently fall back to vanilla rendering while screenshots still succeed.
-2. **Check 4x DLSS-FG health**: Confirm `interpFallbackDuplicate=0` in `[FG present-rate]`.
-3. **Inspect every screenshot visually**: Read captured PNGs directly to verify both the targeted fix and absence of regressions (e.g., banding, clipping, exposure shift, or residual geometry).
-
-## 4. Authoring `VisualTestDriver` Scenarios Safely
-
-- **Minecraft `/fill` 32,768-block limit**: A single `/fill` command silently fails if `(dx * dy * dz) > 32768`, leaving structures from previous scenes blocking subsequent shots. Always split large clears into chunks of `<= 32,768` blocks.
-- **Keep report images lightweight**: When embedding before/after screenshots under `docs/reports/images/`, resize to 1280×720 JPEG (quality ~88) rather than committing multi-MB 1080p PNGs.
+- **Minecraft `/fill` 32,768-block limit**: A single `/fill` command silently fails if `(dx * dy * dz) > 32768`, leaving stale structures blocking subsequent shots. Split large clears into chunks of `<= 32,768` blocks.
+- **Drift-free waterline camera**: Use `gamemode spectator` strictly around half-waterline shots (`night-water-halfline`) so creative water buoyancy/sinking momentum cannot pull the camera underwater, then restore `gamemode creative` immediately after.
+- **Keep report images lightweight**: Export report images and diagnostic contact sheets under `docs/reports/images/` as 1280px-wide JPEGs (quality 86–88) rather than committing multi-MB 1080p PNGs.
