@@ -11,6 +11,7 @@ import dev.comfyfluffy.caustica.rt.terrain.RtTerrain;
 import dev.comfyfluffy.caustica.rt.weather.WeatherState;
 import dev.comfyfluffy.caustica.rt.weather.WeatherSystem;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
@@ -169,6 +170,7 @@ public final class VisualTestDriver {
             case "connected-textures-ab" -> buildConnectedTexturesAb(client);
             case "visual-polish-accept" -> buildVisualPolishAccept(client);
             case "round2-accept" -> buildRound2Accept(client);
+            case "round3-accept" -> buildRound3Accept(client);
             default -> {
             }
         }
@@ -653,6 +655,190 @@ public final class VisualTestDriver {
         step(client, 100, () -> {
             logState(client, "held-self-shadow");
             capture(client, "held-self-shadow");
+        });
+    }
+
+    private static void buildRound3Accept(Minecraft client) {
+        // 1-3. Large heterochromatic emitters (6x6 lava pool + 2x6 glowstone pillar + 2x6 sea lantern
+        // pillar) illuminating a stone wall behind a foreground dirt mound, plus exposure false-color
+        // and a close-up of the lava pool.
+        prepareOverworld(client, "18000");
+        command(client, "forceload add -32 -48 32 48");
+        command(client, "kill @e[type=minecraft:zombie]");
+        command(client, "fillbiome -12 116 12 12 128 36 minecraft:plains");
+        command(client, "fill -16 118 -8 16 119 16 stone");
+        command(client, "fill -16 120 -8 16 132 16 air");
+        command(client, "fill -16 120 11 16 130 11 smooth_stone");
+        // 6x6 lava pool recessed into the floor.
+        command(client, "fill -10 119 3 -5 119 8 lava");
+        // 2x6 glowstone pillar and 2x6 sea lantern pillar.
+        command(client, "fill -1 120 7 0 125 8 glowstone");
+        command(client, "fill 5 120 7 6 125 8 sea_lantern");
+        // Foreground dirt mound casting real shadows onto the stone wall.
+        command(client, "fill -3 120 4 2 121 5 dirt");
+        command(client, "tp @s 0.5 122.0 -1.5 0 6");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Lights.RIS_CANDIDATES.set(
+                    CausticaConfig.Rt.Lights.RIS_CANDIDATES.defaultValue());
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.set(true);
+            CausticaConfig.Rt.Exposure.UNDERWATER_NIGHT_EV_BIAS.set(
+                    CausticaConfig.Rt.Exposure.UNDERWATER_NIGHT_EV_BIAS.defaultValue());
+            CausticaConfig.Rt.Composite.WATER_WAVES.set(true);
+            CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0002f);
+            CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(
+                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.defaultValue());
+            client.options.setCameraType(CameraType.FIRST_PERSON);
+        });
+        step(client, 100, () -> {
+            logState(client, "emissive-wall-mix");
+            capture(client, "emissive-wall-mix");
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(8));
+        step(client, 20, () -> {
+            logState(client, "emissive-wall-falsecolor");
+            capture(client, "emissive-wall-falsecolor");
+            CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
+        });
+        command(client, "tp @s -7.5 121.0 1.5 0 42");
+        step(client, 90, () -> {
+            logState(client, "lava-pool-closeup");
+            capture(client, "lava-pool-closeup");
+        });
+
+        // 4-6. Night rain (level + angled) near lanterns/emitters and night snow sky with offhand glowstone.
+        command(client, "tp @s 0.5 121.0 -3.5 12 -6");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0004f);
+        });
+        step(client, 90, () -> {
+            logState(client, "rain-night-level");
+            capture(client, "rain-night-level");
+        });
+        command(client, "tp @s -4.5 121.5 -2.5 -24 -26");
+        step(client, 70, () -> {
+            logState(client, "rain-night-angled");
+            capture(client, "rain-night-angled");
+        });
+        command(client, "item replace entity @s weapon.offhand with minecraft:glowstone");
+        command(client, "tp @s 0.5 121.0 22.0 0 -22");
+        step(client, 70, () -> {
+            logState(client, "rain-night-glowstone-sky");
+            capture(client, "rain-night-glowstone-sky");
+        });
+        command(client, "fillbiome -12 116 12 12 128 36 minecraft:snowy_plains");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.SNOW_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+        });
+        step(client, 90, () -> {
+            logState(client, "snow-night-sky");
+            capture(client, "snow-night-sky");
+        });
+
+        // 7-9. Night water basin: dark shore, submerged underwater, and waterline near-plane check.
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        command(client, "fillbiome -12 116 12 12 128 36 minecraft:plains");
+        command(client, "fill -20 115 16 20 119 42 stone");
+        command(client, "fill -20 120 16 20 132 42 air");
+        command(client, "fill -20 119 16 20 119 20 grass_block");
+        command(client, "fill -16 116 21 16 119 40 water");
+        command(client, "fill -16 115 21 16 115 40 sand");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0002f);
+            CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(
+                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.defaultValue());
+            CausticaConfig.Rt.Composite.WATER_WAVES.set(true);
+        });
+        command(client, "tp @s 0.5 120.2 18.5 0 14");
+        step(client, 100, () -> {
+            logState(client, "night-water-shore");
+            capture(client, "night-water-shore");
+        });
+        command(client, "tp @s 0.5 117.0 26.5 0 4");
+        step(client, 100, () -> {
+            logState(client, "night-water-underwater");
+            capture(client, "night-water-underwater");
+        });
+        // Eye height in creative is +1.62 -> feet at 118.28 puts eye at 119.90, ~0.01 blocks above
+        // the 119.889 water surface.
+        command(client, "tp @s 0.5 118.28 24.5 0 10");
+        step(client, 100, () -> {
+            logState(client, "night-water-halfline");
+            capture(client, "night-water-halfline");
+        });
+
+        // 10. Daylight close-up of zombie + third-person player skin sharpness.
+        command(client, "time set 3000");
+        command(client, "fill -8 119 -12 8 119 -2 grass_block");
+        command(client, "fill -8 120 -12 8 128 -2 air");
+        command(client, "summon minecraft:zombie 1.5 120.0 -5.8 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Rotation:[165f,0f]}");
+        command(client, "tp @s 0.2 120.0 -8.2 -12 6");
+        step(client, 10, () -> client.options.setCameraType(CameraType.THIRD_PERSON_BACK));
+        step(client, 90, () -> {
+            logState(client, "zombie-player-closeup");
+            capture(client, "zombie-player-closeup");
+            client.options.setCameraType(CameraType.FIRST_PERSON);
+        });
+        command(client, "kill @e[type=minecraft:zombie]");
+
+        // 11. Floating stone platform vertical side & underside in heavy rain (High wetness detail).
+        command(client, "time set 6000");
+        command(client, "fill -10 119 -14 10 119 2 stone");
+        command(client, "fill -10 120 -14 10 130 2 air");
+        command(client, "fill -3 123 -6 3 125 -2 smooth_stone");
+        command(client, "tp @s 0.5 121.0 -11.5 0 -10");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.WETNESS_DETAILS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY.set(2);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0003f);
+        });
+        step(client, 100, () -> {
+            logState(client, "floating-stone-ledge-rain");
+            capture(client, "floating-stone-ledge-rain");
+        });
+
+        // 12 & 13. Enclosed smooth-stone room at night:
+        //   (12) Held glowstone looking down -> NO giant false triangular self-shadow.
+        //   (13) Back to placed static lantern -> real first-person player torso shadow on floor/wall.
+        command(client, "time set 18000");
+        command(client, "fill -6 119 -28 6 126 -16 smooth_stone");
+        command(client, "fill -5 120 -27 5 125 -17 air");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:glowstone");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        command(client, "tp @s 0.5 120.0 -22.0 0 62");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+            client.options.setCameraType(CameraType.FIRST_PERSON);
+        });
+        step(client, 100, () -> {
+            logState(client, "held-glowstone-lookdown");
+            capture(client, "held-glowstone-lookdown");
+        });
+
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "setblock 0 121 -25 minecraft:lantern");
+        command(client, "tp @s 0.5 120.0 -22.2 0 32");
+        step(client, 100, () -> {
+            logState(client, "placed-lantern-player-shadow");
+            capture(client, "placed-lantern-player-shadow");
         });
     }
 

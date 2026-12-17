@@ -38,13 +38,23 @@ import weather;
 import ambient_effects;
 import rain;
 
-// The moon enters through a narrow refracted cone and is multiply scattered before it reaches a
-// submerged receiver. The single-scatter hemisphere conversion omits that concentration and the
-// multiple-scattering tail, so the direct term uses a bounded gain to keep the water ambient visible.
-static const float WATER_MOON_AMBIENT_GAIN = 8.0;
+// The moon enters through a narrow refracted cone and scatters modestly in clear water; keep the
+// gain conservative so moonlit water does not glow brighter than surrounding night terrain.
+static const float WATER_MOON_AMBIENT_GAIN = 0.45;
 static const float WATER_SHAFT_MAX_DISTANCE = 48.0;
 static const float WATER_SHAFT_GAIN = 0.14;
 static const float WATER_DIRECT_FILL = 0.03;
+
+// Local sky visibility above a water segment midpoint. Roofed and subterranean water bodies
+// attenuate zenith sky scattering while open oceans and lakes keep full sky transmission.
+float waterSegmentSkyVisibility(float3 ro, float3 rd, float dist, bool surfaceValid, float surfaceY) {
+    if (worldPush.roofHeightmapAddr == 0u) {
+        return 1.0;
+    }
+    float3 mid = ro + rd * (max(dist, 0.0) * 0.5);
+    float probeY = surfaceValid ? max(surfaceY, mid.y) + 0.5 : (mid.y + 0.5);
+    return lerp(0.10, 1.0, weatherColumnOpen(float3(mid.x, probeY, mid.z), worldPush));
+}
 
 /**
  * Underwater light shafts: shadow-traced single scattering of the wave-refracted celestial light
@@ -294,16 +304,28 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
 #ifdef CAUSTICA_ENABLE_EXT_SER
             if (bounce == 0) {
                 // Primary camera rays are already spatially coherent; skip SER reorder overhead.
-                traceRadiance(CULL_PRIMARY, ro, 0.0, rd, 10000.0,
+                traceRadiance(CULL_PRIMARY, ro, 1.0e-4, rd, 10000.0,
                               showCelestial, rayConeWidth, rayConeSpread, medium.current.water);
             } else {
+                // A primary water/glass interface within the first-person body volume (~0.65 blocks
+                // of the camera eye) intersects the local player mesh. Skip MASK_SELF on that immediate
+                // bounce-1 reflection/refraction so waterline views do not slam into the dark hollow
+                // interior of the player's own head/torso.
+                float3 roCamRel = ro - worldPush.camOffset;
+                uint secondaryMask = (bounce == 1 && dot(roCamRel, roCamRel) < 0.65 * 0.65)
+                        ? CULL_SECONDARY_NO_SELF : CULL_SECONDARY;
                 uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
-                traceRadianceReordered(CULL_SECONDARY, ro, 0.0, rd, 10000.0,
+                traceRadianceReordered(secondaryMask, ro, 0.0, rd, 10000.0,
                                        showCelestial, rayConeWidth, rayConeSpread, pathPhaseHint,
                                        medium.current.water);
             }
 #else
-            traceRadiance(bounce == 0 ? CULL_PRIMARY : CULL_SECONDARY, ro, 0.0, rd, 10000.0,
+            float3 roCamRel = ro - worldPush.camOffset;
+            uint rayMask = bounce == 0 ? CULL_PRIMARY
+                    : ((bounce == 1 && dot(roCamRel, roCamRel) < 0.65 * 0.65)
+                            ? CULL_SECONDARY_NO_SELF : CULL_SECONDARY);
+            traceRadiance(rayMask, ro,
+                          bounce == 0 ? 1.0e-4 : 0.0, rd, 10000.0,
                           showCelestial, rayConeWidth, rayConeSpread, medium.current.water);
 #endif
 
@@ -324,16 +346,18 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             }
             if (miss && medium.current.water) {
                 float missDistance = WATER_MISS_SCATTER_DISTANCE;
+                float skyVis = waterSegmentSkyVisibility(ro, rd, missDistance, waterSurfaceValid, waterSurfaceY);
+                float3 localWaterSky = waterSkyRadiance * skyVis;
                 if (weatherUnderwaterGodRaysEnabled(worldPush)) {
                     float depth = waterSurfaceValid
                             ? waterDepthAtSurface(ro, rd, missDistance, waterSurfaceY) : 0.0;
-                    L += throughput * (waterInScatterDepth(waterSkyRadiance, waterDirectFill,
+                    L += throughput * (waterInScatterDepth(localWaterSky, waterDirectFill * skyVis,
                             medium.current.extinction, depth, missDistance)
                             + waterGodRayShafts(ro, rd, 0.0, missDistance, waterSurfaceY,
                                     waterSurfaceValid, pathCelestialLight,
                                     medium.current.extinction, bounce <= 1));
                 } else {
-                    L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                    L += throughput * waterInScatter(localWaterSky, medium.current.extinction,
                             waterDepthAtMidpoint(ro, rd, missDistance), missDistance);
                 }
                 break;
@@ -342,16 +366,18 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             float segmentT = miss ? 10000.0 : payload.hitT;
             if (!miss) {
                 if (medium.current.water) {
+                    float skyVis = waterSegmentSkyVisibility(ro, rd, payload.hitT, waterSurfaceValid, waterSurfaceY);
+                    float3 localWaterSky = waterSkyRadiance * skyVis;
                     if (weatherUnderwaterGodRaysEnabled(worldPush)) {
                         float depth = waterSurfaceValid
                                 ? waterDepthAtSurface(ro, rd, payload.hitT, waterSurfaceY) : 0.0;
-                        L += throughput * (waterInScatterDepth(waterSkyRadiance, waterDirectFill,
+                        L += throughput * (waterInScatterDepth(localWaterSky, waterDirectFill * skyVis,
                                 medium.current.extinction, depth, payload.hitT)
                                 + waterGodRayShafts(ro, rd, 0.0, payload.hitT, waterSurfaceY,
                                         waterSurfaceValid, pathCelestialLight,
                                         medium.current.extinction, bounce <= 1));
                     } else {
-                        L += throughput * waterInScatter(waterSkyRadiance, medium.current.extinction,
+                        L += throughput * waterInScatter(localWaterSky, medium.current.extinction,
                                 waterDepthAtMidpoint(ro, rd, payload.hitT), payload.hitT);
                     }
                 }
@@ -423,6 +449,12 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                     float waterFootprint = rayConeWidth / max(abs(dot(-rd, geometricNormal)), 0.2);
                     n = applyWaterWaves(geometricNormal, waterDomain,
                                         worldPush.waterParams.w, waterFootprint);
+                    float waveNdv = dot(-rd, n);
+                    if (waveNdv < 0.05) {
+                        float blend = saturate((0.05 - waveNdv)
+                                / max(dot(-rd, geometricNormal) - waveNdv, 1.0e-4));
+                        n = normalize(lerp(n, geometricNormal, blend));
+                    }
                 }
                 float refractedConeSpread = rayConeSpread;
                 if (isWater && waterWaves && weatherUnderwaterGodRaysEnabled(worldPush)) {
@@ -446,6 +478,10 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                 float3 reflectedDir = reflect(rd, interfaceNormal);
                 if (dot(reflectedDir, n) <= 0.0) {
                     reflectedDir = reflect(rd, n);
+                }
+                if (dot(reflectedDir, geometricNormal) <= 0.0) {
+                    reflectedDir = normalize(reflectedDir
+                            - geometricNormal * (dot(reflectedDir, geometricNormal) - 0.02));
                 }
 
                 float cosI = clamp(dot(-rd, interfaceNormal), 0.0, 1.0);
@@ -533,7 +569,18 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                 float3 particleAlb = payloadAlbedo();
                 float particleEmission = payloadEmission();
                 if (particleEmission > 0.0) {
-                    L += throughput * particleAlb * particleEmission;
+                    float3 emitRad = particleAlb * particleEmission;
+                    // Exposure-adaptive C1 knee keeps emissive particles (e.g. fireflies) delicate
+                    // under dark-adapted night exposure without triggering bloom orbs or bright
+                    // reflection squares.
+                    float preExp = max(worldPush.preExposure, 1.0e-6);
+                    float lum = luminance(emitRad);
+                    float knee = 0.65 / preExp;
+                    if (lum > knee && lum > 1.0e-6) {
+                        float excess = lum / knee - 1.0;
+                        emitRad *= (knee * (1.0 + excess / (1.0 + excess))) / lum;
+                    }
+                    L += throughput * emitRad;
                 }
 
                 float3 lightDir = celestialLight.dir;
@@ -953,22 +1000,18 @@ void main() {
     // weatherSkyAmbient, with a small starfield floor in the End to keep deep water readable.
     float3 waterSkyRadiance;
     if (pathSky.skyMode == SKY_MODE_EARTH) {
+        // Attenuate night zenith/airglow transmission into water in-scatter so dark night water
+        // matches the surrounding terrain instead of glowing blue while land is dark.
+        float dayWeight = smoothstep(-0.08, 0.12, pathSky.sunDir.y);
+        float nightWaterScale = lerp(0.22, 1.0, dayWeight);
         waterSkyRadiance = bt709ToAcesCg(
                 (skyViewRadiance(skyViewLut, float3(0.0, 1.0, 0.0), pathSky)
-                        + pathSky.airglowLuminance) * weatherStormSkyScale(worldPush));
-        // The sky LUT contains scattered moonlight but not the moon's direct irradiance. Underwater
-        // geometry receives that irradiance through the surface, and its scattered fill is what keeps a
-        // moonlit water column blue-green instead of taking the warm direct-light colour of the surfaces
-        // around it. The water extinction still supplies the depth-dependent colour shift.
+                        + pathSky.airglowLuminance) * weatherStormSkyScale(worldPush))
+                * nightWaterScale;
         if (pathCelestialLight.isMoon) {
             waterSkyRadiance += bt709ToAcesCg(pathCelestialLight.illuminance)
-                    * (WATER_MOON_AMBIENT_GAIN * INV_PI);
+                    * (WATER_MOON_AMBIENT_GAIN * INV_PI * weatherStormSkyScale(worldPush));
         }
-        // Starlight and airglow are present even at new moon, when the dominant-light branch has no
-        // direct moon term. Treat the look package's star anchor as a weak hemispherical ambient so the
-        // water column retains a readable blue-green floor instead of collapsing to black.
-        waterSkyRadiance += bt709ToAcesCg(
-                float3(pathSky.starLuminance * 0.25 + pathSky.airglowLuminance));
     } else {
         float3 ambientUp = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), pathSky, worldPush);
         if (pathSky.skyMode == SKY_MODE_END) {
@@ -1028,18 +1071,20 @@ void main() {
                 }
                 if (submerged) {
                     float3 waterExt = waterExtinction(worldPush.waterParams.xyz);
+                    float surfaceY = worldPush.camOffset.y + max(worldPush.waterAnchor.w, 0.0);
+                    float skyVis = waterSegmentSkyVisibility(camOrigin, camDir, prefixDistance,
+                            true, surfaceY);
+                    float3 localWaterSky = waterSkyRadiance * skyVis;
                     if (weatherUnderwaterGodRaysEnabled(worldPush)) {
-                        float surfaceY = worldPush.camOffset.y
-                                + max(worldPush.waterAnchor.w, 0.0);
                         float depth = waterDepthAtSurface(camOrigin, camDir, prefixDistance, surfaceY);
                         float3 directFill = bt709ToAcesCg(pathCelestialLight.illuminance)
-                                * (weatherShaftTransmittance(worldPush) * WATER_DIRECT_FILL);
-                        prefixRadiance += waterInScatterDepth(waterSkyRadiance, directFill, waterExt,
+                                * (weatherShaftTransmittance(worldPush) * WATER_DIRECT_FILL * skyVis);
+                        prefixRadiance += waterInScatterDepth(localWaterSky, directFill, waterExt,
                                 depth, prefixDistance);
                         prefixRadiance += waterGodRayShafts(camOrigin, camDir, 0.0, prefixDistance,
                                 surfaceY, true, pathCelestialLight, waterExt, true);
                     } else {
-                        prefixRadiance += waterInScatter(waterSkyRadiance, waterExt,
+                        prefixRadiance += waterInScatter(localWaterSky, waterExt,
                                 waterDepthAtMidpoint(camOrigin, camDir, prefixDistance),
                                 prefixDistance);
                     }

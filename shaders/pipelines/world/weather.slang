@@ -2167,19 +2167,18 @@ WeatherLocalLightSet weatherGatherLocalLights(float3 ro, float3 rd, float start,
     return set;
 }
 
-// In-scattered BT.709 radiance from the gathered local lights at one fog sample. Each light is
-// modulated by its range window, emitter-normal cosine for area emitters, a forward-scattering
-// phase function, and endpoint extinction over the light-to-sample distance. Every accepted
-// candidate traces a shadow ray (held dynamic lights with the no-self cull mask) so occluded
-// lights never contribute unshadowed; only samples inside a light's source-exclusion sphere skip
-// the ray, matching the dynamic-light NEE exclusion contract. Candidate counts are 2 (Low),
-// 3 (Medium), and 4 (High) split across the nearest static and dynamic lights.
-public float3 weatherLocalLightSource<T : IWeatherShadowTracer>(
-        float3 p, float3 rd, WorldPush push, WeatherLocalLightSet set,
-        float sigma, float stepWeight, int quality, T tracer) {
+// Integrates in-scattered BT.709 radiance from the gathered local lights along each light's
+// bounded ray-sphere intersection chord [t0, t1] clipped to [start, end]. Equi-angular sampling
+// cancels the inverse-square singularity analytically and decouples local-light scattering from
+// the coarse full-range fog march step dt (which reaches hundreds of blocks on sky rays),
+// eliminating stochastic dot noise on open sky and water reflections while preserving shadowed
+// volumetric cones indoors.
+public float3 weatherIntegrateLocalLights<T : IWeatherShadowTracer>(
+        float3 ro, float3 rd, float start, float end, WorldPush push, WeatherLocalLightSet set,
+        float densityBase, float baseY, float falloff, float densityScale,
+        bool surfaceOn, bool mistOn, float jitter, int quality, T tracer) {
     float strength = weatherLocalLightConesStrength(push);
-    if (strength <= 1.0e-4 || stepWeight <= 1.0e-7
-            || (set.staticCount <= 0 && set.dynamicCount <= 0)) {
+    if (strength <= 1.0e-4 || (set.staticCount <= 0 && set.dynamicCount <= 0)) {
         return float3(0.0);
     }
     int maxStatic = quality <= 0 ? 1 : 2;
@@ -2190,63 +2189,119 @@ public float3 weatherLocalLightSource<T : IWeatherShadowTracer>(
     if (count <= 0) {
         return float3(0.0);
     }
-    // Stochastically select one gathered light per fog step (scaled by count) so fog marches keep
-    // unbiased local-light cones with one RayQuery instead of tracing every light at every step.
-    int pick = 0;
-    float weightScale = 1.0;
-    if (count > 1) {
-        float h = weatherHash13(p * 0.317 + rd * 5.71 + float(push.frameIndex & 1023u) * 0.618);
-        pick = min(int(h * float(count)), count - 1);
-        weightScale = float(count);
+    int samples = quality <= 0 ? 1 : (quality == 1 ? 2 : 3);
+    float invSamples = 1.0 / float(samples);
+    float preExp = max(push.preExposure, 1.0e-6);
+    float3 totalSum = float3(0.0);
+
+    [loop]
+    for (int li = 0; li < count; ++li) {
+        WeatherLocalLight l = li < staticCount
+                ? set.staticLights[li] : set.dynamicLights[li - staticCount];
+        float radius = max(l.radius, 0.01);
+        float3 oc = l.pos - ro;
+        float tProj = dot(oc, rd);
+        float perpSq = max(dot(oc, oc) - tProj * tProj, 0.0);
+        float rSq = radius * radius;
+        if (perpSq >= rSq) {
+            continue;
+        }
+        float halfChord = sqrt(rSq - perpSq);
+        float t0 = max(start, tProj - halfChord);
+        float t1 = min(end, tProj + halfChord);
+        if (!(t1 > t0 + 1.0e-3)) {
+            continue;
+        }
+
+        // Smoothly regularized perpendicular distance so D^2 + (t - tProj)^2 = dist^2 + minDist^2
+        // cancels the equi-angular Jacobian exactly without a close-range singularity.
+        float sourceRadius = max(l.sourceRadius, 0.05);
+        float minDist = l.excludeSelf ? max(sourceRadius, 1.35) : max(sourceRadius, 0.20);
+        float D = sqrt(perpSq + minDist * minDist);
+        float theta0 = atan((t0 - tProj) / D);
+        float theta1 = atan((t1 - tProj) / D);
+        float dTheta = (theta1 - theta0) * invSamples;
+        if (!(dTheta > 1.0e-6)) {
+            continue;
+        }
+
+        // Held lights sit within ~0.65 blocks of the eye; use a gentler forward phase and near
+        // fade so they do not wash nearby walls in a milky veil while still lighting deep mist.
+        float phaseG = l.excludeSelf ? 0.25 : 0.55;
+        float lightJitter = frac(jitter + float(li) * 0.61803399);
+
+        [loop]
+        for (int s = 0; s < samples; ++s) {
+            float theta = theta0 + (float(s) + lightJitter) * dTheta;
+            float tSample = clamp(tProj + D * tan(theta), t0, t1);
+            float3 p = ro + rd * tSample;
+
+            float surfaceSigma;
+            float caveSigma;
+            weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
+                    surfaceSigma, caveSigma);
+            float mistSigma = mistOn ? ambientMistSigma(p, push) : 0.0;
+            float sigma = surfaceSigma + caveSigma + mistSigma;
+            if (sigma <= 1.0e-7) {
+                continue;
+            }
+
+            float3 toLight = l.pos - p;
+            float distSq = dot(toLight, toLight);
+            if (distSq <= 1.0e-6 || distSq >= rSq) {
+                continue;
+            }
+            float dist = sqrt(distSq);
+            float3 wi = toLight / dist;
+            float cosLight = l.areaLight ? saturate(dot(l.normal, -wi)) : 1.0;
+            if (cosLight <= 0.0) {
+                continue;
+            }
+            float ratio = saturate(dist / radius);
+            float r2 = ratio * ratio;
+            float wHalf = saturate(1.0 - r2 * r2);
+            float window = wHalf * wHalf;
+            if (window <= 0.0) {
+                continue;
+            }
+            float heldNearAtten = l.excludeSelf ? (smoothstep(0.60, 2.80, dist) * 0.45) : 1.0;
+            if (heldNearAtten <= 1.0e-5) {
+                continue;
+            }
+
+            float phase = 0.35 * WEATHER_INV_PI + 0.65 * weatherPhase(dot(wi, rd), phaseG);
+            float rEffSq = distSq + minDist * minDist;
+            float dtEff = dTheta * rEffSq / D;
+            float tauStep = min(sigma * dtEff, 60.0);
+            float scatterWeight = tauStep > 1.0e-4
+                    ? (1.0 - exp(-tauStep)) / rEffSq
+                    : (sigma * dTheta / D);
+
+            float tauToSample = (surfaceOn && surfaceSigma > 1.0e-7)
+                    ? weatherAnalyticHeightFogOpticalDepth(ro, rd, start, tSample,
+                            densityBase * densityScale, baseY, falloff)
+                    : 0.0;
+            tauToSample += (caveSigma + mistSigma) * max(tSample - start, 0.0);
+            float transToSample = exp(-min(tauToSample, 60.0));
+            float pathExtinction = exp(-min(sigma * max(dist, minDist), 20.0));
+
+            float3 contribution = l.intensity
+                    * (window * cosLight * phase * heldNearAtten
+                            * pathExtinction * transToSample * scatterWeight * strength);
+            float lum = dot(contribution, ACESCG_LUMA);
+            if (!(lum * preExp > 5.0e-5)) {
+                continue;
+            }
+            float shadowMax = dist - sourceRadius - 0.05;
+            if (shadowMax > 0.02) {
+                VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax,
+                        l.excludeSelf);
+                contribution *= vis.transmittance;
+            }
+            totalSum += contribution;
+        }
     }
-    WeatherLocalLight l = pick < staticCount
-            ? set.staticLights[pick] : set.dynamicLights[pick - staticCount];
-    float3 toLight = l.pos - p;
-    float distSq = dot(toLight, toLight);
-    float radius = max(l.radius, 0.01);
-    if (distSq <= 1.0e-6 || distSq >= radius * radius) {
-        return float3(0.0);
-    }
-    float dist = sqrt(distSq);
-    float3 wi = toLight / dist;
-    float cosLight = l.areaLight ? saturate(dot(l.normal, -wi)) : 1.0;
-    if (cosLight <= 0.0) {
-        return float3(0.0);
-    }
-    float ratio = saturate(dist / radius);
-    float r2 = ratio * ratio;
-    float wHalf = saturate(1.0 - r2 * r2);
-    float window = wHalf * wHalf;
-    if (window <= 0.0) {
-        return float3(0.0);
-    }
-    // Held lights sit within ~0.65 blocks of the camera eye. Suppress the close-range forward
-    // scattering singularity (0.5..2.5 blocks) so held glowstone/torches do not wash nearby indoor
-    // walls in a milky veil while still throwing subtle volumetric cones deeper into caves.
-    float phaseG = l.excludeSelf ? 0.25 : 0.55;
-    float phase = 0.35 * WEATHER_INV_PI + 0.65 * weatherPhase(dot(wi, rd), phaseG);
-    float sourceRadius = max(l.sourceRadius, 0.05);
-    float scatterDist = max(dist, l.excludeSelf ? max(sourceRadius, 1.35) : sourceRadius);
-    float heldNearAtten = l.excludeSelf ? (smoothstep(0.60, 2.80, dist) * 0.45) : 1.0;
-    if (heldNearAtten <= 1.0e-5) {
-        return float3(0.0);
-    }
-    float pathExtinction = exp(-min(sigma * scatterDist, 20.0));
-    float3 contribution = l.intensity
-            * (window * cosLight * phase * heldNearAtten * pathExtinction
-                    / (scatterDist * scatterDist));
-    float lum = dot(contribution, ACESCG_LUMA);
-    if (!(lum * strength * weightScale * stepWeight * max(push.preExposure, 1.0e-6) > 5.0e-5)) {
-        return float3(0.0);
-    }
-    float shadowMax = dist - sourceRadius - 0.05;
-    if (shadowMax > 0.02) {
-        VisibilityResult vis = tracer.traceWeatherShadow(p + wi * 0.05, wi, shadowMax,
-                l.excludeSelf);
-        contribution *= vis.transmittance;
-    }
-    float3 sum = contribution * (strength * weightScale);
-    return min(max(acesCgToBt709(sum), float3(0.0)), float3(HALF_MAX));
+    return min(max(acesCgToBt709(totalSum), float3(0.0)), float3(HALF_MAX));
 }
 
 public bool weatherGodRaysEnabled(WorldPush push) {
@@ -2523,16 +2578,18 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
         }
         float stepT = exp(-min(sigma * dt, 60.0));
         float3 source = (fogSource * surfaceSigma + caveSource * caveSigma + mistSource * mistSigma) / sigma;
-        if (localLightActive) {
-            source += weatherLocalLightSource(p, rd, push, localLights, sigma,
-                    transmittance * (1.0 - stepT), quality, tracer);
-        }
         color += transmittance * source * (1.0 - stepT);
         transmittance *= stepT;
         if (transmittance < 0.01) {
             transmittance = 0.0;
             break;
         }
+    }
+
+    if (localLightActive) {
+        color += weatherIntegrateLocalLights(ro, rd, start, end, push, localLights,
+                densityBase, baseY, falloff, densityScale, surfaceOn, mistOn, jitter, quality,
+                tracer);
     }
 
     // Closed-form exponential tail past the marched range: extends smoothly to the cloud base or

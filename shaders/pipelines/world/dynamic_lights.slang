@@ -147,7 +147,8 @@ DynamicLightCandidate evaluateDynamicLight(DynamicLight light, float3 hitPos, fl
     c.sourceRadius = sourceRadius;
     c.shadowDelta = light.pos - c.origin;
     c.shadowDistance = length(c.shadowDelta);
-    c.shadowCullMask = CULL_SECONDARY;
+    c.shadowCullMask = (light.flags & DYNAMIC_LIGHT_SOURCE_HELD) != 0u
+            ? CULL_SECONDARY_NO_SELF : CULL_SECONDARY;
     // No shadow ray is traced when either the hit or the biased origin lies inside the exclusion
     // sphere, matching the unshadowed interior response.
     c.castShadow = distance > sourceRadius && c.shadowDistance > sourceRadius;

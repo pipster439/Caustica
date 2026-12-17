@@ -330,7 +330,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
             }
         }
     }
-    if (tScene <= 0.0) {
+    if (tScene <= 0.0
+            || (hasPrefix && tScene < 0.5
+                    && (!weatherLowCloudsEnabled(worldPush)
+                            || camOrigin.y < weatherLowCloudBaseY(worldPush) - 8.0))) {
         cameraMedia[pix] = float4(0.0, 0.0, 0.0, 1.0);
         return;
     }

@@ -149,5 +149,14 @@
 	"caustica.options.rt.debugView.6": "高光",
 	"caustica.options.rt.debugView.7": "高光运动",
 	"caustica.options.rt.debugView.8": "曝光伪色",
-	"caustica.options.rt.debugView.9": "测光权重"
+	"caustica.options.rt.debugView.9": "测光权重",
+
+	"caustica.options.lighting.risCandidates": "RIS 候选光源数",
+	"caustica.options.lighting.risCandidates.tooltip": "每个着色顶点重采样的发光方块候选数（0 为关闭，最高 32）。更高数值可显著降低多光源噪点，代价略升。",
+	"caustica.options.exposure.underwaterBias": "水下曝光偏置",
+	"caustica.options.exposure.underwaterBias.tooltip": "相机位于水下时叠加到自动曝光上的额外 EV 偏置。",
+	"caustica.options.exposure.underwaterNightBias": "夜间水下曝光偏置",
+	"caustica.options.exposure.underwaterNightBias.tooltip": "仅在夜间且相机位于水下时叠加到自动曝光上的额外 EV 偏置。",
+	"caustica.options.exposure.nightBias": "夜间曝光偏置",
+	"caustica.options.exposure.nightBias.tooltip": "夜间场景下叠加到自动曝光上的额外 EV 偏置。"
 }

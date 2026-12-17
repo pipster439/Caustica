@@ -527,19 +527,27 @@ public RainSurface rainApplySurfaceWetness(
                 previousTime = rain.params.w;
             }
             float upness = saturate(geometricNormal.y);
-            float verticalFace = 1.0 - smoothstep(0.15, 0.75, upness);
-            float surfaceWetness = wetness;
+            float upwardBlend = smoothstep(0.15, 0.75, upness);
+            float notUnderside = smoothstep(-0.35, -0.05, geometricNormal.y);
+            float verticalFace = (1.0 - upwardBlend) * notUnderside;
+            // Vertical walls receive only a light wet film compared to upward-facing ground, and
+            // downward-facing undersides remain dry so floating ledges do not collect dark stains.
+            static const float VERTICAL_WETNESS_SCALE = 0.35;
+            float surfaceWetness = wetness * lerp(VERTICAL_WETNESS_SCALE, 1.0, upwardBlend)
+                    * notUnderside;
             float streakMask = 0.0;
             float dripMask = 0.0;
             float2 tangent = float2(0.0, 0.0);
             if (detail > 0.5 && verticalFace > 0.0) {
                 rainVerticalWetness(rain, hitPos, geometricNormal, rain.params.w,
                         streakMask, dripMask, tangent);
-                float streakMod = lerp(0.66, 1.16, streakMask);
+                float streakMod = lerp(0.82, 1.12, streakMask);
                 if (detail >= 2.5) {
-                    streakMod *= lerp(0.92, 1.10, dripMask);
+                    streakMod *= lerp(0.96, 1.05, dripMask);
                 }
-                surfaceWetness = wetness * lerp(1.0, streakMod, verticalFace);
+                surfaceWetness = wetness
+                        * lerp(1.0, VERTICAL_WETNESS_SCALE * streakMod, verticalFace)
+                        * notUnderside;
             }
             float puddle = rainPuddleMask(rain, hitPos, geometricNormal, exposure);
             float roughnessPorosity = rainSmoothstep(0.02, 0.65, clamp(roughness, 0.0, 1.0));
@@ -570,7 +578,7 @@ public RainSurface rainApplySurfaceWetness(
             float3 streakTilt = float3(0.0);
             if (detail > 0.5 && verticalFace > 0.0) {
                 streakTilt = float3(tangent.x, 0.0, tangent.y)
-                        * ((streakMask - 0.5) * 0.06 * verticalFace * surfaceWetness);
+                        * ((streakMask - 0.5) * 0.018 * verticalFace * surfaceWetness);
             }
             float3 flattened = normalize(flattenedBase + streakTilt);
 

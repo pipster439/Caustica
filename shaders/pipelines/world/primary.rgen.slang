@@ -79,7 +79,7 @@ public PathSegment tracePrimary(PathSegment seg,
         PathSegment terminal = makePathSegment(ro, rd, throughput, medium,
                                                rayConeWidth, rayConeSpread, seed, bounce,
                                                showCelestial);
-        tracePrimaryRadiance(CULL_PRIMARY, ro, 0.0, rd, 10000.0,
+        tracePrimaryRadiance(CULL_PRIMARY, ro, 1.0e-4, rd, 10000.0,
                              showCelestial, rayConeWidth, rayConeSpread,
                              medium.current.water);
 
@@ -223,6 +223,13 @@ public PathSegment tracePrimary(PathSegment seg,
                 n = applyWaterWaves(geometricNormal, waterDomain,
                                     worldPush.waterParams.w, waterFootprint);
             }
+            // At grazing waterline angles a wave slope can face away from the incoming ray; blend
+            // smoothly back toward the macro plane so reflection stays on the incident side.
+            float waveNdv = dot(-rd, n);
+            if (waveNdv < 0.05) {
+                float blend = saturate((0.05 - waveNdv) / max(dot(-rd, geometricNormal) - waveNdv, 1.0e-4));
+                n = normalize(lerp(n, geometricNormal, blend));
+            }
         }
         // Wave-tilted refraction blurs the transmitted image: widen only the transmitted ray's cone
         // so underwater texture LOD softens with the wave slope while the reflected lobe keeps its
@@ -253,6 +260,10 @@ public PathSegment tracePrimary(PathSegment seg,
         float3 reflectedDir = reflect(rd, interfaceNormal);
         if (dot(reflectedDir, n) <= 0.0) {
             reflectedDir = reflect(rd, n);
+        }
+        if (dot(reflectedDir, geometricNormal) <= 0.0) {
+            reflectedDir = normalize(reflectedDir
+                    - geometricNormal * (dot(reflectedDir, geometricNormal) - 0.02));
         }
         float F = fresnelDielectric(clamp(dot(-rd, interfaceNormal), 0.0, 1.0), etaI, etaT);
         float3 transmittedDir = refract(rd, interfaceNormal, etaI / etaT);
@@ -358,7 +369,7 @@ void main() {
     float4 farH = mul(worldPush.invViewProj, float4(jndc.x, jndc.y, 0.0, 1.0));
     float3 nearP = nearH.xyz / nearH.w;
     float3 farP = farH.xyz / farH.w;
-    float3 origin = nearP + worldPush.camOffset;
+    float3 origin = primaryCameraEye();
     float3 dir = normalize(farP - nearP);
     float rayConeSpread = primaryRayConeSpread(jndc, size, dir);
     uint seed = (dispatchIndex.x * 1973u + dispatchIndex.y * 9277u + 26699u)

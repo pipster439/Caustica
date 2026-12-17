@@ -6,6 +6,10 @@ import dev.comfyfluffy.caustica.rt.material.RtMaterialRegistry;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
 /**
  * RIS emitter-NEE light collection. Enumerates a section's emissive terrain quads into a
  * samplable light list, in <b>section-local</b> coordinates (flattened into rebased world space at
@@ -53,6 +57,17 @@ final class RtLightCollector {
     private static final float AREA_EPS = 1.0e-9f;
 
     /**
+     * Maximum span (in blocks) of a merged coplanar area light along either tangent axis. Capping at
+     * 4x4 blocks collapses large lava pools and emitter walls by up to 16x while keeping uniform (s,t)
+     * area sampling low-variance for near-field receivers.
+     */
+    static final float MAX_MERGE_EXTENT = 4.0f;
+    private static final float AXIS_ALIGN_EPS = 1.0e-3f;
+    private static final float COPLANAR_EPS = 2.0e-3f;
+    private static final float RADIANCE_REL_TOL = 0.03f;
+    private static final float RADIANCE_ABS_TOL = 1.0e-3f;
+
+    /**
      * An emitter whose rectangle-mean radiance luminance is below this is too weak to bother sampling:
      * keep it out of the buffer (always-gathered on hits instead).
      *
@@ -84,6 +99,7 @@ final class RtLightCollector {
         float[] v = verts.elements();
         float[] p = prim.elements();
         float[] uv = cornerUv.elements();
+        ArrayList<CoplanarRect> coplanar = null;
         for (int k = 0; k < quads; k++) {
             int pb = k * 2 * PRIM_FLOATS;
             int materialId = Float.floatToRawIntBits(p[pb + 8]);
@@ -255,20 +271,261 @@ final class RtLightCollector {
                 uvHvV = 0.5f * (bHi - bLo);
             }
 
-            append(out,
-                    c0x + aC * e01x + bC * e03x, c0y + aC * e01y + bC * e03y, c0z + aC * e01z + bC * e03z,
-                    rectArea,
-                    p[pb], p[pb + 1], p[pb + 2], materialId,
-                    0.5f * (aHi - aLo) * e01x, 0.5f * (aHi - aLo) * e01y, 0.5f * (aHi - aLo) * e01z,
-                    packHalf2(uvHuU, uvHuV),
-                    0.5f * (bHi - bLo) * e03x, 0.5f * (bHi - bLo) * e03y, 0.5f * (bHi - bLo) * e03z,
-                    packHalf2(uvHvU, uvHvV),
-                    leR, leG, leB, packHalf2(uvCu, uvCv));
+            float px = c0x + aC * e01x + bC * e03x;
+            float py = c0y + aC * e01y + bC * e03y;
+            float pz = c0z + aC * e01z + bC * e03z;
+            float nx = p[pb], ny = p[pb + 1], nz = p[pb + 2];
+            float hux = 0.5f * (aHi - aLo) * e01x;
+            float huy = 0.5f * (aHi - aLo) * e01y;
+            float huz = 0.5f * (aHi - aLo) * e01z;
+            float hvx = 0.5f * (bHi - bLo) * e03x;
+            float hvy = 0.5f * (bHi - bLo) * e03y;
+            float hvz = 0.5f * (bHi - bLo) * e03z;
+
+            CoplanarRect candidate = tryBuildCoplanarRect(
+                    px, py, pz, rectArea, nx, ny, nz, materialId,
+                    hux, huy, huz, hvx, hvy, hvz, leR, leG, leB);
+            if (candidate != null) {
+                if (coplanar == null) {
+                    coplanar = new ArrayList<>();
+                }
+                coplanar.add(candidate);
+            } else {
+                append(out,
+                        px, py, pz, rectArea,
+                        nx, ny, nz, materialId,
+                        hux, huy, huz, packHalf2(uvHuU, uvHuV),
+                        hvx, hvy, hvz, packHalf2(uvHvU, uvHvV),
+                        leR, leG, leB, packHalf2(uvCu, uvCv));
+            }
 
             p[pb + PRIM_FLAGS_LANE] = Float.intBitsToFloat(
                     Float.floatToRawIntBits(p[pb + PRIM_FLAGS_LANE]) | PRIM_FLAG_IN_LIGHT_BUFFER);
             p[pb + PRIM_FLOATS + PRIM_FLAGS_LANE] = Float.intBitsToFloat(
                     Float.floatToRawIntBits(p[pb + PRIM_FLOATS + PRIM_FLAGS_LANE]) | PRIM_FLAG_IN_LIGHT_BUFFER);
+        }
+        if (coplanar != null && !coplanar.isEmpty()) {
+            emitMergedCoplanarRects(out, coplanar);
+        }
+    }
+
+    static final class CoplanarRect {
+        final int faceDir; // 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z
+        final int planeKey;
+        final int materialId;
+        final float plane;
+        float uMin;
+        float uMax;
+        float vMin;
+        float vMax;
+        float area;
+        float leR;
+        float leG;
+        float leB;
+
+        CoplanarRect(int faceDir, int materialId, float plane,
+                     float uMin, float uMax, float vMin, float vMax,
+                     float leR, float leG, float leB) {
+            this.faceDir = faceDir;
+            this.planeKey = Math.round(plane * 500.0f);
+            this.materialId = materialId;
+            this.plane = plane;
+            this.uMin = uMin;
+            this.uMax = uMax;
+            this.vMin = vMin;
+            this.vMax = vMax;
+            this.area = (uMax - uMin) * (vMax - vMin);
+            this.leR = leR;
+            this.leG = leG;
+            this.leB = leB;
+        }
+    }
+
+    static CoplanarRect tryBuildCoplanarRect(float px, float py, float pz, float rectArea,
+                                             float nx, float ny, float nz, int materialId,
+                                             float hux, float huy, float huz,
+                                             float hvx, float hvy, float hvz,
+                                             float leR, float leG, float leB) {
+        float nLen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (nLen <= 1.0e-6f) {
+            return null;
+        }
+        float inx = nx / nLen, iny = ny / nLen, inz = nz / nLen;
+        int faceDir;
+        float plane, cU, cV;
+        float uAxisHu, uAxisHv, vAxisHu, vAxisHv, planeHu, planeHv;
+        if (Math.abs(inx) >= 1.0f - AXIS_ALIGN_EPS) {
+            faceDir = inx >= 0.0f ? 0 : 1;
+            plane = px;
+            cU = pz;
+            cV = py;
+            planeHu = hux;
+            planeHv = hvx;
+            uAxisHu = huz;
+            uAxisHv = hvz;
+            vAxisHu = huy;
+            vAxisHv = hvy;
+        } else if (Math.abs(iny) >= 1.0f - AXIS_ALIGN_EPS) {
+            faceDir = iny >= 0.0f ? 2 : 3;
+            plane = py;
+            cU = px;
+            cV = pz;
+            planeHu = huy;
+            planeHv = hvy;
+            uAxisHu = hux;
+            uAxisHv = hvx;
+            vAxisHu = huz;
+            vAxisHv = hvz;
+        } else if (Math.abs(inz) >= 1.0f - AXIS_ALIGN_EPS) {
+            faceDir = inz >= 0.0f ? 4 : 5;
+            plane = pz;
+            cU = px;
+            cV = py;
+            planeHu = huz;
+            planeHv = hvz;
+            uAxisHu = hux;
+            uAxisHv = hvx;
+            vAxisHu = huy;
+            vAxisHv = hvy;
+        } else {
+            return null;
+        }
+        if (Math.abs(planeHu) > AXIS_ALIGN_EPS || Math.abs(planeHv) > AXIS_ALIGN_EPS) {
+            return null;
+        }
+        boolean uvAligned = Math.abs(vAxisHu) <= AXIS_ALIGN_EPS && Math.abs(uAxisHv) <= AXIS_ALIGN_EPS;
+        boolean vuAligned = Math.abs(uAxisHu) <= AXIS_ALIGN_EPS && Math.abs(vAxisHv) <= AXIS_ALIGN_EPS;
+        if (!uvAligned && !vuAligned) {
+            return null;
+        }
+        float extU = Math.abs(uAxisHu) + Math.abs(uAxisHv);
+        float extV = Math.abs(vAxisHu) + Math.abs(vAxisHv);
+        float computedArea = 4.0f * extU * extV;
+        if (computedArea <= AREA_EPS || Math.abs(computedArea - rectArea) > 1.0e-2f * Math.max(1.0f, rectArea)) {
+            return null;
+        }
+        return new CoplanarRect(faceDir, materialId, plane,
+                cU - extU, cU + extU, cV - extV, cV + extV, leR, leG, leB);
+    }
+
+    static List<CoplanarRect> mergeCoplanarRects(List<CoplanarRect> input) {
+        if (input.size() <= 1) {
+            return input;
+        }
+        // Pass 1: merge contiguous coplanar rectangles along U for identical V spans.
+        ArrayList<CoplanarRect> sortedU = new ArrayList<>(input);
+        sortedU.sort(Comparator.comparingInt((CoplanarRect r) -> r.faceDir)
+                .thenComparingInt(r -> r.materialId)
+                .thenComparingInt(r -> r.planeKey)
+                .thenComparingInt(r -> Math.round(r.vMin * 500.0f))
+                .thenComparingInt(r -> Math.round(r.vMax * 500.0f))
+                .thenComparingDouble(r -> r.uMin));
+        ArrayList<CoplanarRect> mergedU = new ArrayList<>(sortedU.size());
+        for (CoplanarRect next : sortedU) {
+            if (!mergedU.isEmpty()) {
+                CoplanarRect prev = mergedU.get(mergedU.size() - 1);
+                if (canMergeAlongU(prev, next)) {
+                    float totalArea = prev.area + next.area;
+                    prev.leR = (prev.leR * prev.area + next.leR * next.area) / totalArea;
+                    prev.leG = (prev.leG * prev.area + next.leG * next.area) / totalArea;
+                    prev.leB = (prev.leB * prev.area + next.leB * next.area) / totalArea;
+                    prev.uMax = next.uMax;
+                    prev.area = totalArea;
+                    continue;
+                }
+            }
+            mergedU.add(next);
+        }
+        // Pass 2: merge contiguous U-strips along V for identical U spans.
+        mergedU.sort(Comparator.comparingInt((CoplanarRect r) -> r.faceDir)
+                .thenComparingInt(r -> r.materialId)
+                .thenComparingInt(r -> r.planeKey)
+                .thenComparingInt(r -> Math.round(r.uMin * 500.0f))
+                .thenComparingInt(r -> Math.round(r.uMax * 500.0f))
+                .thenComparingDouble(r -> r.vMin));
+        ArrayList<CoplanarRect> merged = new ArrayList<>(mergedU.size());
+        for (CoplanarRect next : mergedU) {
+            if (!merged.isEmpty()) {
+                CoplanarRect prev = merged.get(merged.size() - 1);
+                if (canMergeAlongV(prev, next)) {
+                    float totalArea = prev.area + next.area;
+                    prev.leR = (prev.leR * prev.area + next.leR * next.area) / totalArea;
+                    prev.leG = (prev.leG * prev.area + next.leG * next.area) / totalArea;
+                    prev.leB = (prev.leB * prev.area + next.leB * next.area) / totalArea;
+                    prev.vMax = next.vMax;
+                    prev.area = totalArea;
+                    continue;
+                }
+            }
+            merged.add(next);
+        }
+        return merged;
+    }
+
+    private static boolean canMergeAlongU(CoplanarRect a, CoplanarRect b) {
+        return a.faceDir == b.faceDir
+                && a.materialId == b.materialId
+                && Math.abs(a.plane - b.plane) <= COPLANAR_EPS
+                && Math.abs(a.vMin - b.vMin) <= COPLANAR_EPS
+                && Math.abs(a.vMax - b.vMax) <= COPLANAR_EPS
+                && Math.abs(a.uMax - b.uMin) <= COPLANAR_EPS
+                && (b.uMax - a.uMin) <= MAX_MERGE_EXTENT + COPLANAR_EPS
+                && radianceCompatible(a, b);
+    }
+
+    private static boolean canMergeAlongV(CoplanarRect a, CoplanarRect b) {
+        return a.faceDir == b.faceDir
+                && a.materialId == b.materialId
+                && Math.abs(a.plane - b.plane) <= COPLANAR_EPS
+                && Math.abs(a.uMin - b.uMin) <= COPLANAR_EPS
+                && Math.abs(a.uMax - b.uMax) <= COPLANAR_EPS
+                && Math.abs(a.vMax - b.vMin) <= COPLANAR_EPS
+                && (b.vMax - a.vMin) <= MAX_MERGE_EXTENT + COPLANAR_EPS
+                && radianceCompatible(a, b);
+    }
+
+    private static boolean radianceCompatible(CoplanarRect a, CoplanarRect b) {
+        return channelCompatible(a.leR, b.leR)
+                && channelCompatible(a.leG, b.leG)
+                && channelCompatible(a.leB, b.leB);
+    }
+
+    private static boolean channelCompatible(float x, float y) {
+        float scale = Math.max(Math.abs(x), Math.abs(y));
+        return Math.abs(x - y) <= Math.max(RADIANCE_ABS_TOL, scale * RADIANCE_REL_TOL);
+    }
+
+    private static void emitMergedCoplanarRects(FloatArrayList out, List<CoplanarRect> raw) {
+        List<CoplanarRect> merged = mergeCoplanarRects(raw);
+        float uvHu = packHalf2(0.5f, 0.0f);
+        float uvHv = packHalf2(0.0f, 0.5f);
+        float uvC = packHalf2(0.5f, 0.5f);
+        for (CoplanarRect r : merged) {
+            float cU = 0.5f * (r.uMin + r.uMax);
+            float cV = 0.5f * (r.vMin + r.vMax);
+            float hU = 0.5f * (r.uMax - r.uMin);
+            float hV = 0.5f * (r.vMax - r.vMin);
+            float area = (r.uMax - r.uMin) * (r.vMax - r.vMin);
+            switch (r.faceDir) {
+                case 0, 1 -> append(out,
+                        r.plane, cV, cU, area,
+                        r.faceDir == 0 ? 1.0f : -1.0f, 0.0f, 0.0f, r.materialId,
+                        0.0f, 0.0f, hU, uvHu,
+                        0.0f, hV, 0.0f, uvHv,
+                        r.leR, r.leG, r.leB, uvC);
+                case 2, 3 -> append(out,
+                        cU, r.plane, cV, area,
+                        0.0f, r.faceDir == 2 ? 1.0f : -1.0f, 0.0f, r.materialId,
+                        hU, 0.0f, 0.0f, uvHu,
+                        0.0f, 0.0f, hV, uvHv,
+                        r.leR, r.leG, r.leB, uvC);
+                default -> append(out,
+                        cU, cV, r.plane, area,
+                        0.0f, 0.0f, r.faceDir == 4 ? 1.0f : -1.0f, r.materialId,
+                        hU, 0.0f, 0.0f, uvHu,
+                        0.0f, hV, 0.0f, uvHv,
+                        r.leR, r.leG, r.leB, uvC);
+            }
         }
     }
 

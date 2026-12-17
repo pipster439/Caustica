@@ -1406,7 +1406,7 @@ public final class CausticaConfig {
         public static final class Lights {
             /** Upper bound matches {@code RIS_MAX_CANDIDATES} in {@code lighting.slang}. */
             public static final IntSetting RIS_CANDIDATES =
-                    clampedInt("caustica.rt.risCandidates", "lights.ris-candidates", 8, 0, 32);
+                    clampedInt("caustica.rt.risCandidates", "lights.ris-candidates", 16, 0, 32);
             /** Temporal + spatial reservoir reuse for primary-hit emitter direct lighting. */
             public static final BooleanSetting RESTIR_ENABLED =
                     bool("caustica.rt.restir.enabled", "lights.restir.enabled", true);
@@ -1661,7 +1661,7 @@ public final class CausticaConfig {
             /** Extra EV applied only when the camera is both submerged and at night. */
             public static final FloatSetting UNDERWATER_NIGHT_EV_BIAS =
                     clampedFloat("caustica.rt.exposure.underwaterNightEvBias",
-                            "exposure.underwater-night-ev-bias", 3.0f, -4.0f, 4.0f);
+                            "exposure.underwater-night-ev-bias", 0.5f, -4.0f, 4.0f);
             /** Extra EV applied at night so dark-adapted vision remains readable without flattening caves. */
             public static final FloatSetting NIGHT_EV_BIAS =
                     clampedFloat("caustica.rt.exposure.nightEvBias",

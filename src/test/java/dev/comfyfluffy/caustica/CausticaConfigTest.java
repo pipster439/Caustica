@@ -415,7 +415,7 @@ final class CausticaConfigTest {
         CausticaConfig.IntSetting candidates = CausticaConfig.Rt.Lights.RIS_CANDIDATES;
         CausticaConfig.BooleanSetting tilePool = CausticaConfig.Rt.Lights.RESTIR_TILE_POOL;
         CausticaConfig.BooleanSetting disocclusionBoost = CausticaConfig.Rt.Lights.RESTIR_DISOCLUSION_BOOST;
-        assertEquals(8, candidates.defaultValue());
+        assertEquals(16, candidates.defaultValue());
         assertEquals(true, tilePool.defaultValue());
         assertEquals(true, disocclusionBoost.defaultValue());
         int previousCandidates = candidates.value();

@@ -23,7 +23,7 @@ public final class AmbientParticles {
     public static final int MAX_RIPPLES = 32;
     public static final int MAX_MIST_SOURCES = 24;
     public static final float RIPPLE_LIFETIME_SECONDS = 2.4f;
-    public static final float FIREFLY_LIGHT_INTENSITY_CD = 3.6f;
+    public static final float FIREFLY_LIGHT_INTENSITY_CD = 1.4f;
     public static final float FIREFLY_LIGHT_RADIUS_BLOCKS = 3.4f;
 
     private AmbientParticles() {

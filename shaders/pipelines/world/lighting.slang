@@ -77,10 +77,17 @@ public static const float RESTIR_SPATIAL_DEPTH_SCALE = 0.008;
 public static const float RESTIR_MIN_SURFACE_TOLERANCE = 0.05;
 // Reused candidates whose merge weight exceeds this fraction of the accumulated weight sum are
 // visibility-tested before merging; lighter candidates skip the extra shadow ray.
-public static const float RESTIR_VISIBILITY_REUSE_FRACTION = 0.50;
-// Final estimator luminance cap (absolute scene units) prevents a stale or mismatched light
-// sample from carrying unbounded weight across frames.
-public static const float RESTIR_MAX_ESTIMATE_LUMINANCE = HALF_MAX;
+public static const float RESTIR_VISIBILITY_REUSE_FRACTION = 0.25;
+// Exposure-adaptive firefly ceiling on a single primary ReSTIR DI reservoir estimate. Keeping the
+// cap proportional to 1 / preExposure bounds outlier variance under both daylight and dark-adapted
+// night scenes without dimming direct-hit emitters or legitimate bright rooms.
+public static const float RESTIR_MAX_EXPOSED_ESTIMATE = 16.0;
+public static const float RESTIR_MAX_ESTIMATE_LUMINANCE = 4096.0;
+
+public float restirMaxEstimateLuminance(float preExposure) {
+    return min(RESTIR_MAX_ESTIMATE_LUMINANCE,
+            RESTIR_MAX_EXPOSED_ESTIMATE / max(preExposure, 1.0e-6));
+}
 
 public struct RestirSettings {
     public bool enabled;
@@ -119,17 +126,17 @@ public RestirSettings restirSettings() {
         s.spatialRadius = 1u;
         s.spatialSamples = 2u;
         s.reuseStrength = 0.5;
-        s.maxM = 10.0;
+        s.maxM = 12.0;
     } else if (s.quality == 1u) {
         s.spatialRadius = 1u;
         s.spatialSamples = 4u;
         s.reuseStrength = 0.75;
-        s.maxM = 16.0;
+        s.maxM = 20.0;
     } else {
         s.spatialRadius = 2u;
         s.spatialSamples = 6u;
         s.reuseStrength = 1.0;
-        s.maxM = 20.0;
+        s.maxM = 24.0;
     }
     return s;
 }
@@ -341,7 +348,9 @@ public void restirMergeSamplePush(inout Reservoir r, inout float wSum, inout flo
         mTotal += effectiveM;
         return;
     }
-    float mergeWeight = phat * rec.W * effectiveM;
+    float maxEstimate = restirMaxEstimateLuminance(preExposure);
+    float clampedEstimate = min(phat * rec.W, maxEstimate);
+    float mergeWeight = clampedEstimate * effectiveM;
     if (!(mergeWeight > 0.0) || !isfinite(mergeWeight)) {
         mTotal += effectiveM;
         return;
@@ -350,7 +359,7 @@ public void restirMergeSamplePush(inout Reservoir r, inout float wSum, inout flo
     float3 sampleVis = float3(1.0, 1.0, 1.0);
     if (visibilityReuse
             && mergeWeight > wSum * RESTIR_VISIBILITY_REUSE_FRACTION
-            && phat * rec.W * preExposure >= 1.0e-4) {
+            && clampedEstimate * preExposure >= 1.0e-4) {
         sampleVis = restirSampleTransmittance(sp, hitPos, n);
         checkedVis = true;
         if (max(sampleVis.r, max(sampleVis.g, sampleVis.b)) <= 0.0) {
@@ -401,8 +410,9 @@ public float3 evalSampleContrib(float3 sp, float3 lnrm, float3 le, float area, f
     }
     float3 contrib = float3(0.0, 0.0, 0.0);
     // Soften the area-light near-field geometry denominator symmetrically with dynamic-light
-    // source radii so receivers touching emissive block seams cannot blow up 1/dist^2.
-    float soft2 = 0.02 * area;
+    // source radii so receivers touching emissive block seams cannot blow up 1/dist^2, while
+    // capping the floor so merged multi-block area lights keep accurate near-field brightness.
+    float soft2 = min(0.02 * area, 0.04);
     if (ndl > 0.0) {
         float G = ndl * cosL / max(dist2, soft2); // area-light geometry term (x area)
         float3 brdf = diffAlb * INV_PI;
@@ -849,7 +859,7 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
             && isfinite(wSum) && isfinite(mTotal) && isfinite(r.phat)) {
         r.M = mTotal;
         r.W = wSum / (mTotal * r.phat);
-        float maxW = RESTIR_MAX_ESTIMATE_LUMINANCE / max(r.phat, 1.0e-20);
+        float maxW = restirMaxEstimateLuminance(preExposure) / max(r.phat, 1.0e-20);
         r.W = min(r.W, maxW);
         r.wSum = wSum;
         float3 visVec;
@@ -895,7 +905,8 @@ public float3 shadeDynamicLights(float3 hitPos, float3 n, float3 v,
     return shadeDynamicLightsNee(hitPos, n, v, diffAlb, F0, rough, twoSided, seed);
 }
 
-// TLAS instance-mask bits (set on the Java side, ANDed against these per-ray cull masks):
-//   bit 0 (0x01) — secondary rays: shadows, GI bounces, reflections.
-//   bit 1 (0x02) — the primary camera ray.
-// Terrain / entities / block entities keep 0xFF (both bits). Particles use 0x02: primary-visible
+// TLAS instance-mask bits (set on the Java side, ANDed against per-ray cull masks in trace.slang):
+//   bit 0 (0x01) — secondary rays excluding local first-person self (held-light shadows).
+//   bit 1 (0x02) — primary camera ray.
+//   bit 2 (0x04) — local first-person player body (included in CULL_SECONDARY=0x05 for static
+//                  lights, sun/moon shadows, GI, and reflections; excluded from primary & held-light).

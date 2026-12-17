@@ -584,10 +584,16 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 ep0 = mul(entityO2w, HitTriangleVertexPosition(0));
         float3 ep1 = mul(entityO2w, HitTriangleVertexPosition(1));
         float3 ep2 = mul(entityO2w, HitTriangleVertexPosition(2));
-        float entityLod = rayConeTextureLod(rayCone, texSizePx(entityAlbedoTex[NonUniformResourceIndex(texSlot)]),
+        float2 entityTexSize = texSizePx(entityAlbedoTex[NonUniformResourceIndex(texSlot)]);
+        float entityFootprint = rayConeTextureFootprint(rayCone, entityTexSize,
                 ep0, ep1, ep2, euv[e0], euv[e1], euv[e2]);
-        float4 entityTexel = entityAlbedoTex[NonUniformResourceIndex(texSlot)].SampleLevel(euvCoord, entityLod);
+        float entityLod = clamp(log2(entityFootprint), 0.0, RAY_CONE_MAX_LOD);
+        float entityAaFootprint = entityFootprint / max(abs(dot(geometricNormal, vdir)), 0.35);
         MaterialHeader header = ConstPtr<MaterialHeader>(pc.materialTableAddr)[pr.materialId];
+        float2 entitySampleUv = sharpBlockAtlasUv(header, euvCoord, entityTexSize, entityLod,
+                entityAaFootprint);
+        float4 entityTexel = entityAlbedoTex[NonUniformResourceIndex(texSlot)].SampleLevel(
+                entitySampleUv, entityLod);
         uint material = header.model;
         float3 baseAlbedo709 = srgbToLinear(entityTexel.rgb) * srgbToLinear(pr.tint.rgb);
         float3 opticalColor709 = material == MATERIAL_DIELECTRIC

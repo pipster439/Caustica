@@ -1659,14 +1659,30 @@ public final class RtComposite {
             // Bit 1 remains unused to avoid conflicting with stale external readers.
             int flags = 0;
             float cameraWaterDepth = 0.0f;
+            double eyeX = camX;
+            double eyeY = camY;
+            double eyeZ = camZ;
+            {
+                // Recover the exact pinhole eye (including view bobbing) matching primaryCameraEye()
+                // in math.slang so the CPU submerged flag and GPU primary ray origin test the same point.
+                float ex = frameInvViewProj.m20();
+                float ey = frameInvViewProj.m21();
+                float ez = frameInvViewProj.m22();
+                float ew = frameInvViewProj.m23();
+                if (Math.abs(ew) > 1.0e-6f) {
+                    eyeX += ex / ew;
+                    eyeY += ey / ew;
+                    eyeZ += ez / ew;
+                }
+            }
             if (level != null) {
-                cameraBlockPos.set(Mth.floor(camX), Mth.floor(camY), Mth.floor(camZ));
+                cameraBlockPos.set(Mth.floor(eyeX), Mth.floor(eyeY), Mth.floor(eyeZ));
                 // Height-aware, mirroring vanilla's own Camera.getFluidInCamera(): a plain block-granular
                 // test wrongly flags the eye submerged anywhere in a water column's top block, even well
                 // above its actual surface (shallow/flowing water, or standing with your head just over a
                 // source block).
                 FluidState fs = level.getFluidState(cameraBlockPos);
-                if (fs.is(FluidTags.WATER) && camY < cameraBlockPos.getY() + fs.getHeight(level, cameraBlockPos)) {
+                if (fs.is(FluidTags.WATER) && eyeY < cameraBlockPos.getY() + fs.getHeight(level, cameraBlockPos)) {
                     flags |= 0b01;
                     // The medium starts at the eye, but in-scatter needs the distance from the actual
                     // upper water surface. Walk the contiguous water column once per frame instead of
@@ -1682,7 +1698,7 @@ public final class RtComposite {
                     FluidState surfaceFluid = level.getFluidState(waterSurfacePos);
                     float surfaceY = waterSurfacePos.getY() + (surfaceFluid.is(FluidTags.WATER)
                             ? surfaceFluid.getHeight(level, waterSurfacePos) : 1.0f);
-                    cameraWaterDepth = Math.max(0.0f, surfaceY - (float) camY);
+                    cameraWaterDepth = Math.max(0.0f, surfaceY - (float) eyeY);
                 }
             }
             if (waterWaves()) {

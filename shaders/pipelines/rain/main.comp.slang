@@ -19,9 +19,9 @@ static const int RAIN_HEIGHTMAP_HALF = 128;
 static const int RAIN_HEIGHTMAP_SNAP = 16;
 static const int RAIN_HEIGHTMAP_EMPTY = 0x7FFFFFFF;
 static const int RAIN_STREAK_INTERIOR_SAMPLES = 7;
-static const int RAIN_STATIC_LIGHT_SAMPLES_LOW = 2;
-static const int RAIN_STATIC_LIGHT_SAMPLES_MEDIUM = 4;
-static const int RAIN_STATIC_LIGHT_SAMPLES_HIGH = 6;
+static const int RAIN_STATIC_LIGHT_SAMPLES_LOW = 4;
+static const int RAIN_STATIC_LIGHT_SAMPLES_MEDIUM = 6;
+static const int RAIN_STATIC_LIGHT_SAMPLES_HIGH = 8;
 // The light grid stores emitter centres in the hierarchy's rebased space. WorldPush.lightRebase
 // moves that hierarchy into the terrain rebase used by hit positions, so every static-light lookup
 // must apply it before measuring distance. DynamicLight positions are already published in the
@@ -33,12 +33,18 @@ static const float RAIN_LIGHT_MIN_DISTANCE_SQ = 0.0625;
 static const float RAIN_LIGHT_RESPONSE = 0.0127;
 static const float RAIN_AMBIENT_RESPONSE = 0.22;
 // Snowflakes scatter local light softly near lanterns/torches without blowing out into glaring
-// bokeh discs across the night sky; sky ambient and subtle celestial glint remain dominant.
+// bokeh discs across the night sky; sky ambient and subtle celestial glint remain restrained
+// under dark-adapted night exposure.
 static const float SNOW_LIGHT_RESPONSE = 0.008;
-static const float SNOW_AMBIENT_RESPONSE = 0.62;
-static const float SNOW_CELESTIAL_RESPONSE = 0.032;
+static const float SNOW_AMBIENT_RESPONSE = 0.24;
+static const float SNOW_CELESTIAL_RESPONSE = 0.014;
 static const float RAIN_CELESTIAL_RESPONSE = 0.012;
 static const float3 SNOW_PARTICLE_TINT = float3(0.93, 0.96, 1.0);
+// Exposure-relative C1 soft-knee thresholds (in pre-exposed display-linear units) applied to total
+// precipitation lighting (sky ambient + celestial + flash + local lights).
+static const float RAIN_TOTAL_KNEE_EXPOSED = 0.22;
+static const float SNOW_TOTAL_KNEE_EXPOSED = 0.16;
+static const float SPLASH_TOTAL_KNEE_EXPOSED = 0.35;
 // Streaks overlap across bands and screen-space cells. Normalising their accumulated coverage and
 // applying this single response keeps the final composite below the local scene radiance while still
 // making the thin filaments readable.
@@ -300,8 +306,18 @@ float3 rainStaticLightAt(float3 rebasedPosition, float3 viewDir, RainState weath
         float falloffDistanceSquared = max(distanceSquared, minDistSq);
         float distFade = softParticleFalloff
                 ? exp(-sqrt(distanceSquared) * 0.14) : 1.0;
-        result += le * (area * cosLight * forward * vis * distFade / falloffDistanceSquared)
+        float3 sampleContrib = le * (area * cosLight * forward * vis * distFade / falloffDistanceSquared)
                 / proposalPdf;
+        if (softParticleFalloff) {
+            // Bound individual alias-sample outliers so one lucky draw cannot make a single
+            // streak or flake spike far brighter than neighboring precipitation.
+            float sampleLum = dot(sampleContrib, ACESCG_LUMA);
+            float sampleCap = 0.85 / max(push.preExposure * max(response, 1.0e-5), 1.0e-6);
+            if (sampleLum > sampleCap && sampleLum > 1.0e-6) {
+                sampleContrib *= sampleCap / sampleLum;
+            }
+        }
+        result += sampleContrib;
     }
     return result * response / float(sampleCount);
 }
@@ -378,26 +394,31 @@ float3 rainSkyAmbient(float3 direction, SkyState state, WorldPush push) {
     return bt709ToAcesCg(clamp(color, float3(0.0), float3(RAIN_HALF_MAX)));
 }
 
+float3 rainApplyExposureKnee(float3 radiance, float preExposure, float kneeExposed) {
+    float lum = dot(radiance, ACESCG_LUMA);
+    float knee = kneeExposed / max(preExposure, 1.0e-6);
+    if (lum > knee && lum > 1.0e-6) {
+        float excess = lum / knee - 1.0;
+        radiance *= (knee * (1.0 + excess / (1.0 + excess))) / lum;
+    }
+    return radiance;
+}
+
 float3 rainLightAt(float3 cameraRelative, float3 viewDir, RainState weather, WorldPush push,
-                   float3 sharedAmbient, float3 sharedFlashBase,
+                   float3 sharedAmbient, float3 sharedFlashBase, float3 directLight,
                    float2 seedCell, int staticSamples, float ambientResponse,
-                   float localResponse, bool softParticleFalloff) {
+                   float localResponse, bool softParticleFalloff, float totalKneeExposed) {
     float3 rebasedPosition = cameraRelative + push.camOffset;
     float3 localLight = rainStaticLightAt(rebasedPosition, viewDir, weather, push, seedCell,
             staticSamples, localResponse, softParticleFalloff)
             + rainDynamicLightAt(rebasedPosition, viewDir, weather, push, localResponse,
                     softParticleFalloff);
     if (softParticleFalloff) {
-        // Exposure-relative C1 knee keeps snow/rain near bright emitters gently warm instead of
-        // clipping into blinding HDR bloom discs at night.
-        float lum = dot(localLight, ACESCG_LUMA);
-        float knee = 0.22 / max(push.preExposure, 1.0e-6);
-        if (lum > knee && lum > 1.0e-6) {
-            float excess = lum / knee - 1.0;
-            localLight *= (knee * (1.0 + excess / (1.0 + excess))) / lum;
-        }
+        localLight = rainApplyExposureKnee(localLight, push.preExposure, totalKneeExposed);
     }
-    return sharedAmbient * ambientResponse + sharedFlashBase * localResponse + localLight;
+    float3 totalLight = sharedAmbient * ambientResponse + sharedFlashBase * localResponse
+            + localLight + directLight;
+    return rainApplyExposureKnee(totalLight, push.preExposure, totalKneeExposed);
 }
 
 // Direct sun/moon irradiance for particle glint. When the transmittance LUT is bound, reuse the
@@ -753,8 +774,9 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                     float2 splashCell = floor(
                             (surfaceRebased.xz + weather.occlusion.xz) / rainRippleCellSize(weather));
                     float3 splashLight = rainLightAt(surfaceCameraRelative, rayDir, weather, push,
-                            sharedSkyAmbient, sharedFlashBase, splashCell, staticSamples,
-                            RAIN_AMBIENT_RESPONSE, RAIN_LIGHT_RESPONSE, false);
+                            sharedSkyAmbient, sharedFlashBase, float3(0.0), splashCell,
+                            staticSamples, RAIN_AMBIENT_RESPONSE, RAIN_LIGHT_RESPONSE, false,
+                            SPLASH_TOTAL_KNEE_EXPOSED);
                     rainRadiance += splashLight * splash * RAIN_SPLASH_RESPONSE;
                 }
             }
@@ -810,9 +832,13 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             if (!rainProject(push, bandPoint, displaySize, headScreen)) {
                 continue;
             }
-            float2 tailScreen;
-            if (!rainProject(push, tailPoint, displaySize, tailScreen)) {
-                continue;
+            // Project a bounded forward tangent step rather than the full tail point so looking
+            // downward cannot place the tail behind the camera and drop or invert the streak.
+            float probeStep = min(streakLength, max(bandRayDistance * 0.25, 0.15));
+            float2 probeScreen;
+            float2 screenDelta = float2(0.0, 0.0);
+            if (rainProject(push, bandPoint + velocityDir * probeStep, displaySize, probeScreen)) {
+                screenDelta = (probeScreen - headScreen) * (streakLength / probeStep);
             }
 
             float2 cellSize = baseCellSize * (1.0 + 0.08 * float(band));
@@ -821,12 +847,14 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             // velocity and band-uniform worldScroll parallax without per-pixel perspective warp.
             float2 referenceDelta = float2(0.0, baseCellSize.y * 0.55);
             float3 referenceHead = eye + forward * bandDistance;
-            float3 referenceTail = referenceHead - velocityDir * streakLength;
+            float refProbeStep = min(streakLength, max(bandDistance * 0.25, 0.15));
             float2 referenceHeadScreen;
-            float2 referenceTailScreen;
+            float2 referenceProbeScreen;
             if (rainProject(push, referenceHead, displaySize, referenceHeadScreen)
-                    && rainProject(push, referenceTail, displaySize, referenceTailScreen)) {
-                referenceDelta = referenceHeadScreen - referenceTailScreen;
+                    && rainProject(push, referenceHead + velocityDir * refProbeStep,
+                            displaySize, referenceProbeScreen)) {
+                referenceDelta = (referenceProbeScreen - referenceHeadScreen)
+                        * (streakLength / refProbeStep);
             }
             float referenceLength = length(referenceDelta);
             if (referenceLength <= 1.0e-3) {
@@ -839,17 +867,20 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float2 fallRate = bandLineDir * bandStreakPixels
                     * (speed / max(streakLength, 0.1)) / cellSize;
 
-            float2 screenDelta = headScreen - tailScreen;
+            float alignVel = abs(dot(rayDir, velocityDir));
+            float perpFactor = sqrt(saturate(1.0 - alignVel * alignVel));
+            float minStreakPx = lerp(2.5, RAIN_STREAK_MIN_PIXELS,
+                    smoothstep(0.15, 0.55, perpFactor));
             float screenLength = length(screenDelta);
             float2 lineDir = bandLineDir;
-            float streakPixels = bandStreakPixels;
+            float streakPixels = max(bandStreakPixels, minStreakPx);
             if (screenLength > 1.0e-3) {
                 lineDir = screenDelta / max(screenLength, 1.0e-4);
-                streakPixels = clamp(screenLength, RAIN_STREAK_MIN_PIXELS, baseCellSize.y * 1.45);
+                streakPixels = clamp(screenLength, minStreakPx, baseCellSize.y * 1.45);
             }
-            // Keep half-length well inside the 3x3 cell neighborhood so streaks never clip into
-            // dashed scratches at cell borders.
-            float maxLen = 1.25 * min(cellSize.x / max(abs(lineDir.x), 1.0e-3),
+            // Keep half-length strictly inside the 3x3 cell neighborhood so diagonal streaks never
+            // clip at cell borders.
+            float maxLen = 1.15 * min(cellSize.x / max(abs(lineDir.x), 1.0e-3),
                     cellSize.y / max(abs(lineDir.y), 1.0e-3));
             streakPixels = min(streakPixels, maxLen);
 
@@ -866,6 +897,8 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float2 centerCell = floor((pixelCenter + gridOrigin) / cellSize);
 
             float bandAlpha = 0.0;
+            float dominantAlpha = 0.0;
+            float2 dominantCell = centerCell;
             [loop]
             for (int offsetY = -1; offsetY <= 1; ++offsetY) {
                 [loop]
@@ -900,8 +933,13 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                     float taperProfile = 0.35 + 0.65 * smoothstep(0.0, 0.85, alongT);
                     float coveragePixels = rainCapsuleCoverage(lineDistance, filterWidth)
                             * widthEnergy * taperProfile;
-                    bandAlpha += coveragePixels * edgeFade * bandAttenuation * intensity
+                    float streakAlpha = coveragePixels * edgeFade * bandAttenuation * intensity
                             * (0.45 + 0.55 * density) * (0.65 + 0.35 * randomXZ.y);
+                    bandAlpha += streakAlpha;
+                    if (streakAlpha > dominantAlpha) {
+                        dominantAlpha = streakAlpha;
+                        dominantCell = cell;
+                    }
                 }
             }
             if (bandAlpha > 1.0e-4) {
@@ -916,10 +954,13 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                                 * (phase * shadow * RAIN_CELESTIAL_RESPONSE);
                     }
                 }
+                // Seed static-light draws by the winning streak's own cell ID rather than the
+                // pixel's screen tile so tilted streaks stay uniformly lit across tile borders.
                 float3 bandLight = rainLightAt(bandPoint, rayDir, weather, push,
-                        sharedSkyAmbient, sharedFlashBase,
-                        centerCell + float2(float(band) * 19.0, float(band) * 7.0),
-                        staticSamples, RAIN_AMBIENT_RESPONSE, RAIN_LIGHT_RESPONSE, true) + directLight;
+                        sharedSkyAmbient, sharedFlashBase, directLight,
+                        dominantCell + float2(float(band) * 19.0, float(band) * 7.0),
+                        staticSamples, RAIN_AMBIENT_RESPONSE, RAIN_LIGHT_RESPONSE, true,
+                        RAIN_TOTAL_KNEE_EXPOSED);
                 streakRadiance += bandLight * bandAlpha;
                 streakCoverage += bandAlpha;
             }
@@ -990,6 +1031,8 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float depthFactor = saturate(bandRayDistance / snowMaxDist);
 
             float bandAlpha = 0.0;
+            float dominantAlpha = 0.0;
+            float2 dominantCell = centerCell;
             [loop]
             for (int offsetY = -1; offsetY <= 1; ++offsetY) {
                 [loop]
@@ -1034,6 +1077,10 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                             * (0.50 + 0.50 * density) * (0.50 + 0.50 * random.y);
                     if (alpha > 0.0) {
                         bandAlpha += alpha;
+                        if (alpha > dominantAlpha) {
+                            dominantAlpha = alpha;
+                            dominantCell = cell;
+                        }
                     }
                 }
             }
@@ -1047,11 +1094,11 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                     directLight = celestialIrradiance
                             * (phase * shadow * SNOW_CELESTIAL_RESPONSE);
                 }
-                float3 bandLight = (rainLightAt(bandPoint, rayDir, weather, push,
-                        sharedSkyAmbient, sharedFlashBase,
-                        centerCell + float2(float(band) * 23.0, 5.0),
-                        staticSamples, SNOW_AMBIENT_RESPONSE, SNOW_LIGHT_RESPONSE, true) + directLight)
-                        * SNOW_PARTICLE_TINT;
+                float3 bandLight = rainLightAt(bandPoint, rayDir, weather, push,
+                        sharedSkyAmbient, sharedFlashBase, directLight,
+                        dominantCell + float2(float(band) * 23.0, 5.0),
+                        staticSamples, SNOW_AMBIENT_RESPONSE, SNOW_LIGHT_RESPONSE, true,
+                        SNOW_TOTAL_KNEE_EXPOSED) * SNOW_PARTICLE_TINT;
                 snowRadiance += bandLight * bandAlpha;
                 snowCoverage += bandAlpha;
             }

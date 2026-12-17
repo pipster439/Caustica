@@ -109,8 +109,11 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
     float3 specDir = reflect(primaryDir, n);
 
     // Pass A stops radiance traversal at the first split, so reflection motion keeps one dedicated,
-    // deterministic guide probe.
-    traceGuide(CULL_SECONDARY,
+    // deterministic guide probe. Skip the local first-person body when the reflecting interface lies
+    // inside the player's own bounding volume (e.g. camera straddling the waterline).
+    uint guideMask = dot(surface.camRel, surface.camRel) < 0.65 * 0.65
+            ? CULL_SECONDARY_NO_SELF : CULL_SECONDARY;
+    traceGuide(guideMask,
             offsetSurfaceOrigin(surfacePos, surface.biasNormal, specDir, SURF_BIAS),
             RAY_TMIN, specDir, 10000.0,
             max(length(surface.camRel) * primaryConeSpread, RAY_CONE_MIN_WIDTH),
@@ -340,7 +343,7 @@ public void writeGuides(int2 pix, float3 primaryDir, float2 jndc, float2 size, f
     // would write. Reversed-Z (near=1, far=0), so DLSS gets the DepthInverted flag; sky's far hit -> ~0.
     // Clear transmission uses destination depth so the entire ordinary tuple describes one layer.
     float4 curClip = mul(worldPush.curViewProj, float4(gv_hitCamRel, 1.0));
-    float depth = curClip.w > 0.0 ? curClip.z / curClip.w : 0.0;
+    float depth = curClip.w > 0.0 ? saturate(curClip.z / curClip.w) : 0.0;
 
     // Motion vector: reproject this guide point through the previous frame's view-projection.
     // The primary ray was cast through the JITTERED ndc (jndc), so this hit's current screen position is

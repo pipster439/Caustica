@@ -501,7 +501,8 @@ public final class RtMaterialRegistry {
             emissionSource = RtMaterialDesc.EmissionSource.NONE;
         }
         float emissionStrength = emissionSource == RtMaterialDesc.EmissionSource.NONE
-                ? 0.0f : defaultEmissionLuminanceCdM2();
+                ? 0.0f
+                : defaultEmissionLuminanceCdM2() * (profile == RtMaterials.Profile.LAVA ? 0.26f : 1.0f);
         return new RtMaterialDesc(model, source, features, roughness, metalness, ior, transmission,
                 emissionSource, emissionStrength, emissionSummary);
     }

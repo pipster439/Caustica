@@ -50,7 +50,7 @@ public final class AmbientParticleSystem {
             AmbientParticles.FIREFLY_LIGHT_INTENSITY_CD,
             AmbientParticles.FIREFLY_LIGHT_RADIUS_BLOCKS,
             0.72f, 0.92f, 0.34f, false);
-    private static final float FIREFLY_EMISSION_CD_M2 = 42.0f;
+    private static final float FIREFLY_EMISSION_CD_M2 = 4.5f;
     private static final int FIREFLY_TINT = 0xFFE6F07C;
     private static final int MIST_TINT = 0xFFDCE8F2;
     private static final int DRIP_TINT = 0xFFB6D8F0;

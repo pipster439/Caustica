@@ -92,6 +92,15 @@ public float fresnelDielectric(float cosI, float etaI, float etaT) {
     return 0.5 * (rs * rs + rp * rp);
 }
 
+// Pinhole camera eye in rebased world space. Reversed-Z perspective maps the view-space origin to
+// clip (0,0,B,0), so invViewProj * (0,0,1,0) recovers the exact bobbed eye shared by all pixels
+// without offsetting onto the near plane (which would slice through water near the waterline).
+public float3 primaryCameraEye() {
+    float4 eyeH = mul(worldPush.invViewProj, float4(0.0, 0.0, 1.0, 0.0));
+    float3 eyeCamRel = abs(eyeH.w) > 1.0e-8 ? (eyeH.xyz / eyeH.w) : float3(0.0, 0.0, 0.0);
+    return eyeCamRel + worldPush.camOffset;
+}
+
 public float3 primaryRayDir(float2 ndc) {
     float4 nearH = mul(worldPush.invViewProj, float4(ndc.x, ndc.y, 1.0, 1.0));
     float4 farH = mul(worldPush.invViewProj, float4(ndc.x, ndc.y, 0.0, 1.0));
@@ -103,8 +112,7 @@ public float3 primaryRayDir(float2 ndc) {
 // Camera-ray origin in the same rebased space as the primary pass. The indirect pass reconstructs it
 // from the pixel to integrate media over the camera-to-interface prefix that Pass A consumed.
 public float3 primaryRayOrigin(float2 ndc) {
-    float4 nearH = mul(worldPush.invViewProj, float4(ndc.x, ndc.y, 1.0, 1.0));
-    return nearH.xyz / nearH.w + worldPush.camOffset;
+    return primaryCameraEye();
 }
 
 public float primaryRayConeSpread(float2 ndc, float2 size, float3 dir) {
