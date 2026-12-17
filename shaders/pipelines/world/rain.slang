@@ -399,19 +399,26 @@ public float rainPuddleMask(RainState rain, float3 hitPos, float3 geometricNorma
                     float neighborSum = 0.0;
                     float neighborCount = 0.0;
                     float tapTop;
-                    if (rainRoofHeightAt(hitPos + float3(2.0, 0.0, 0.0), rain, tapTop)) {
+                    // Ignore large vertical jumps (> 3.5 blocks) such as floating platforms or
+                    // walls so they do not register as terrain depressions and carve square
+                    // puddle moats around overhead structures.
+                    if (rainRoofHeightAt(hitPos + float3(2.0, 0.0, 0.0), rain, tapTop)
+                            && abs(tapTop - topY) <= 3.5) {
                         neighborSum += tapTop;
                         neighborCount += 1.0;
                     }
-                    if (rainRoofHeightAt(hitPos + float3(-2.0, 0.0, 0.0), rain, tapTop)) {
+                    if (rainRoofHeightAt(hitPos + float3(-2.0, 0.0, 0.0), rain, tapTop)
+                            && abs(tapTop - topY) <= 3.5) {
                         neighborSum += tapTop;
                         neighborCount += 1.0;
                     }
-                    if (rainRoofHeightAt(hitPos + float3(0.0, 0.0, 2.0), rain, tapTop)) {
+                    if (rainRoofHeightAt(hitPos + float3(0.0, 0.0, 2.0), rain, tapTop)
+                            && abs(tapTop - topY) <= 3.5) {
                         neighborSum += tapTop;
                         neighborCount += 1.0;
                     }
-                    if (rainRoofHeightAt(hitPos + float3(0.0, 0.0, -2.0), rain, tapTop)) {
+                    if (rainRoofHeightAt(hitPos + float3(0.0, 0.0, -2.0), rain, tapTop)
+                            && abs(tapTop - topY) <= 3.5) {
                         neighborSum += tapTop;
                         neighborCount += 1.0;
                     }
