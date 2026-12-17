@@ -44,6 +44,11 @@ public final class VisualTestDriver {
     private static int pendingScreenshots;
     private static float restirSpinYawPerTick;
     private static float restirSpinPitchPerTick;
+    private static String burstName;
+    private static int burstRemaining;
+    private static int burstFrame;
+    private static int burstStride = 1;
+    private static int burstTick;
 
     private VisualTestDriver() {
     }
@@ -69,6 +74,8 @@ public final class VisualTestDriver {
             waitTicks = 0;
             restirSpinYawPerTick = 0.0f;
             restirSpinPitchPerTick = 0.0f;
+            burstName = null;
+            burstRemaining = 0;
             return;
         }
         if (RtComposite.enabled() && !RtComposite.INSTANCE.hasFailed()
@@ -78,6 +85,16 @@ public final class VisualTestDriver {
         if (restirSpinYawPerTick != 0.0f || restirSpinPitchPerTick != 0.0f) {
             setPlayerRotation(client, client.player.getYRot() + restirSpinYawPerTick,
                     Math.clamp(client.player.getXRot() + restirSpinPitchPerTick, -89.0f, 89.0f));
+        }
+        if (burstName != null && burstRemaining > 0) {
+            if ((burstTick++ % Math.max(burstStride, 1)) == 0) {
+                captureBurstFrame(client, burstName, burstFrame++);
+                burstRemaining--;
+                if (burstRemaining == 0) {
+                    CausticaMod.LOGGER.info("visual test burst end {} frames={}", burstName, burstFrame);
+                    burstName = null;
+                }
+            }
         }
         if (!initialized) {
             initialized = true;
@@ -1010,15 +1027,16 @@ public final class VisualTestDriver {
             client.options.setCameraType(CameraType.FIRST_PERSON);
         });
         step(client, 100, () -> {
-            logSegmentMarker("start", "emissive-static-flicker");
             logState(client, "emissive-wall-t0");
             capture(client, "emissive-wall-t0");
         });
         step(client, 10, () -> {
             logState(client, "emissive-wall-t1");
             capture(client, "emissive-wall-t1");
+            startBurst("emissive-static-flicker", 12, 1);
         });
-        step(client, 30, () -> logSegmentMarker("end", "emissive-static-flicker"));
+        step(client, 14, () -> {
+        });
         step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(8));
         step(client, 15, () -> {
             logState(client, "emissive-wall-falsecolor");
@@ -1050,15 +1068,16 @@ public final class VisualTestDriver {
             client.options.setCameraType(CameraType.FIRST_PERSON);
         });
         step(client, 100, () -> {
-            logSegmentMarker("start", "cabin-static-firefly");
             logState(client, "cabin-held-still-t0");
             capture(client, "cabin-held-still-t0");
         });
         step(client, 10, () -> {
             logState(client, "cabin-held-still-t1");
             capture(client, "cabin-held-still-t1");
+            startBurst("cabin-static-firefly", 12, 1);
         });
-        step(client, 40, () -> logSegmentMarker("end", "cabin-static-firefly"));
+        step(client, 14, () -> {
+        });
         step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(8));
         step(client, 15, () -> {
             logState(client, "cabin-held-falsecolor");
@@ -1201,13 +1220,13 @@ public final class VisualTestDriver {
         command(client, "fillbiome 20 116 -40 72 134 84 minecraft:plains");
         command(client, "fillbiome -20 116 40 20 134 84 minecraft:plains");
 
-        // 6. 2x2 narrow skylight in a sealed stone room, mid-morning sun from the east. The camera
-        //    faces north so the east-west slant of a correct sun shaft reads horizontally on screen;
-        //    the godrays-off reference isolates godray-only noise from texture and fog fill.
+        // 6. 2x2 narrow skylight in a sealed stone room (1-block-thick ceiling so the oblique
+        //    morning sun enters at full 2-block width), viewed side-on facing north.
         command(client, "time set 2500");
-        command(client, "fill 34 119 -44 50 132 -28 stone");
+        command(client, "fill 34 119 -44 50 132 -28 air");
+        command(client, "fill 34 119 -44 50 131 -28 stone");
         command(client, "fill 35 120 -43 49 130 -29 air");
-        command(client, "fill 42 131 -37 43 132 -36 air");
+        command(client, "fill 42 131 -37 43 131 -36 air");
         command(client, "tp @s 42.5 120.0 -30.5 180 -30");
         step(client, 10, () -> {
             CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
@@ -1224,12 +1243,11 @@ public final class VisualTestDriver {
         step(client, 90, () -> {
             logState(client, "skylight-oblique-godrays");
             capture(client, "skylight-oblique-godrays");
-            logSegmentMarker("start", "skylight-godrays-pan");
-            restirSpinYawPerTick = 0.45f;
+            startBurst("skylight-godrays-pan", 16, 1);
+            restirSpinYawPerTick = 0.80f;
         });
-        step(client, 50, () -> {
+        step(client, 18, () -> {
             restirSpinYawPerTick = 0.0f;
-            logSegmentMarker("end", "skylight-godrays-pan");
             CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(false);
         });
         command(client, "tp @s 42.5 120.0 -30.5 180 -30");
@@ -1275,9 +1293,9 @@ public final class VisualTestDriver {
         });
 
         // 9. Wide rapid mouse-whip disocclusion across the bright canopy/gap scene, followed by
-        //    a short static window so video analysis can trace temporal recovery after the whip.
+        //    a short static window so frame-by-frame burst analysis traces temporal recovery.
         step(client, 2, () -> {
-            logSegmentMarker("start", "mouse-whip-recovery");
+            startBurst("mouse-whip-recovery", 18, 1);
             restirSpinYawPerTick = 35.0f;
         });
         step(client, 4, () -> {
@@ -1285,8 +1303,7 @@ public final class VisualTestDriver {
             capture(client, "mouse-whip-disocclusion");
             restirSpinYawPerTick = 0.0f;
         });
-        step(client, 36, () -> {
-            logSegmentMarker("end", "mouse-whip-recovery");
+        step(client, 16, () -> {
             CausticaConfig.Rt.Weather.FOG_DENSITY.set(CausticaConfig.Rt.Weather.FOG_DENSITY.defaultValue());
         });
 
@@ -1344,14 +1361,13 @@ public final class VisualTestDriver {
         // full-screen rain wipeout or dot-matrix pop between discrete angles.
         command(client, "tp @s 0.5 120.0 52.4 -6 -14");
         step(client, 10, () -> {
-            logSegmentMarker("start", "overhang-rain-sweep");
-            restirSpinYawPerTick = 0.20f;
-            restirSpinPitchPerTick = 0.28f;
+            startBurst("overhang-rain-sweep", 20, 1);
+            restirSpinYawPerTick = 0.35f;
+            restirSpinPitchPerTick = 0.85f;
         });
-        step(client, 60, () -> {
+        step(client, 22, () -> {
             restirSpinYawPerTick = 0.0f;
             restirSpinPitchPerTick = 0.0f;
-            logSegmentMarker("end", "overhang-rain-sweep");
         });
 
         // 11. Tight 45-degree grazing view into the overhang's inner wall corner.
@@ -1417,7 +1433,7 @@ public final class VisualTestDriver {
         command(client, "tp @s 0.5 120.0 -22.0 90 0");
         step(client, 100, () -> {
             logState(client, "sunrise-transition-dark");
-            logSegmentMarker("start", "sunrise-exposure-sweep");
+            startBurst("sunrise-exposure-sweep", 20, 2);
         });
         command(client, "tp @s 40.5 120.5 -10.5 -90 -6");
         step(client, 8, () -> {
@@ -1427,7 +1443,6 @@ public final class VisualTestDriver {
         step(client, 90, () -> {
             logState(client, "sunrise-transition-settled");
             capture(client, "sunrise-transition-settled");
-            logSegmentMarker("end", "sunrise-exposure-sweep");
         });
         step(client, 1, () -> CausticaConfig.Rt.Weather.FOG_DENSITY.set(
                 CausticaConfig.Rt.Weather.FOG_DENSITY.defaultValue()));
@@ -4507,9 +4522,21 @@ public final class VisualTestDriver {
         STEPS.add(new Step(0, action));
     }
 
-    private static void logSegmentMarker(String phase, String name) {
-        CausticaMod.LOGGER.info("visual test segment {} {} epochMs={}",
-                phase, name, System.currentTimeMillis());
+    private static void startBurst(String name, int frames, int stride) {
+        burstName = name;
+        burstRemaining = frames;
+        burstFrame = 0;
+        burstStride = Math.max(stride, 1);
+        burstTick = 0;
+        CausticaMod.LOGGER.info("visual test burst start {} frames={} stride={}", name, frames, burstStride);
+    }
+
+    private static void captureBurstFrame(Minecraft client, String name, int index) {
+        String scenario = SCENARIO.replaceAll("[^a-z0-9_-]+", "-");
+        String fileName = String.format("burst-%s-%s-f%03d.png", scenario, name, index);
+        pendingScreenshots++;
+        Screenshot.grab(client.gameDirectory, fileName, client.gameRenderer.mainRenderTarget(), 1,
+                message -> pendingScreenshots = Math.max(0, pendingScreenshots - 1));
     }
 
     private static void capture(Minecraft client, String name) {

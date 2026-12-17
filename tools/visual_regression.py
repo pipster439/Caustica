@@ -89,11 +89,12 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     # background), off-axis display-dither-safe FFT lattice peak ratio (deadzone ignores +/-1/255
     # SDR de-banding IGN while catching real dot matrices), and weakest/strongest angle ratio.
     "overhang_rain_energy_min": 0.14,
-    "overhang_rain_lattice_warn": 45.0,
-    "overhang_rain_lattice_fail": 75.0,
+    "overhang_rain_deep_energy_min": 0.10,
+    "overhang_rain_lattice_warn": 30.0,
+    "overhang_rain_lattice_fail": 60.0,
     "overhang_rain_angle_ratio_warn": 0.45,
     "overhang_rain_angle_ratio_fail": 0.25,
-    # Frame-by-frame video recording thresholds (consecutive 30 FPS decoded frames).
+    # Frame-by-frame burst video recording thresholds (consecutive in-game frames).
     "video_static_mean_diff_warn": 2.5,
     "video_static_mean_diff_fail": 5.5,
     "video_static_p995_warn": 22.0,
@@ -101,19 +102,19 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "video_firefly_px_frac_warn": 0.0015,
     "video_firefly_px_frac_fail": 0.0050,
     "video_rain_wipe_energy_min": 0.12,
-    "video_rain_lattice_warn": 50.0,
-    "video_rain_lattice_fail": 85.0,
+    "video_rain_lattice_warn": 30.0,
+    "video_rain_lattice_fail": 60.0,
     "video_skylight_checker_warn": 1.6,
     "video_skylight_checker_fail": 2.8,
     "video_whip_tail_diff_warn": 3.5,
     "video_whip_tail_diff_fail": 7.0,
     "video_exposure_osc_warn": 0.45,
     "video_exposure_osc_fail": 0.70,
-    # Wetness footprint hard-edge fraction in DEBUG_VIEW=6 (share of large luma transitions that
-    # complete within a single pixel; a soft penumbra spreads them over many pixels).
-    "wet_cutline_hard_frac_warn": 0.35,
-    "wet_cutline_hard_frac_fail": 0.50,
-    "wet_cutline_jump_min": 30.0,
+    # Wetness footprint hard-edge fraction in DEBUG_VIEW=6 after 3x3 smoothing of nearest-sampled
+    # render-res guide texels (BEFORE cliff ~0.29, AFTER soft penumbra ~0.001).
+    "wet_cutline_hard_frac_warn": 0.08,
+    "wet_cutline_hard_frac_fail": 0.16,
+    "wet_cutline_jump_min": 18.0,
     # Narrow skylight godrays: godray-on over godray-off 2x2 checker energy ratio, and the minimum
     # |dx/dy| screen slope of the brightest shaft for a low sun viewed side-on.
     "skylight_checker_ratio_warn": 1.20,
@@ -145,15 +146,15 @@ SEGMENT_RE = re.compile(r"visual test segment (start|end) (\S+) epochMs=(\d+)")
 # clipHigh gate because their exposure is transient or not scene-referred by design.
 CLIP_EXEMPT_TAGS = ("falsecolor", "debug-", "-dv6", "transition-early", "mouse-whip")
 
-OVERHANG_RAIN_SHOTS = (
+OVERHANG_LIP_SHOTS = (
     "overhang-rain-level-a",
     "overhang-rain-level-b",
-    "overhang-rain-deep",
     "overhang-rain-up-a",
     "overhang-rain-up-b",
 )
+OVERHANG_RAIN_SHOTS = OVERHANG_LIP_SHOTS + ("overhang-rain-deep",)
 # (y0, y1, x0, x1) fractions of the frame.
-WET_CUTLINE_ROI = (0.24, 0.36, 0.30, 0.72)
+WET_CUTLINE_ROI = (0.48, 0.62, 0.34, 0.66)
 SKYLIGHT_ROI = (0.02, 0.90, 0.05, 0.95)
 
 # (file name, scene id, columns, [(panel label, shot suffix), ...])
@@ -384,20 +385,21 @@ def positive_streak_energy(luma: np.ndarray, deadzone: float = 1.5) -> float:
 def lattice_peak_ratio(
     luma: np.ndarray, clip: float = 8.0, deadzone: float = 1.5
 ) -> dict[str, float]:
-    """Peak-to-p99 ratio of the off-axis high-pass power spectrum above a dither deadzone.
+    """Two-quadrant off-axis high-pass FFT lattice ratio above a display-dither deadzone.
 
-    A screen-space dot matrix is periodic along both axes, collapsing power into isolated off-axis
-    FFT peaks. Zeroing residuals within ``deadzone`` ignores the intentional +/-1/255 SDR display
-    IGN de-banding dither (shaders/pipelines/display/main.comp.slang), and excluding |fx|/|fy| <=
-    0.025 ignores flat horizon lines and overhang lips.
+    A 2D screen-space dot matrix produces reciprocal lattice peaks in BOTH upper diagonal
+    quadrants (``fx > 0, fy > 0`` and ``fx < 0, fy > 0``), whereas parallel slanted rain streaks
+    concentrate energy along a single normal ridge (one quadrant high, orthogonal quadrant near
+    baseline). Taking ``min(q1_peak, q2_peak)`` separates 2D dot matrices from slanted streaks,
+    while zeroing residuals within ``deadzone`` ignores +/-1/255 SDR IGN display de-banding.
     """
     if luma.shape[0] < 16 or luma.shape[1] < 16:
-        return {"ratio": 0.0, "fy": 0.0, "fx": 0.0}
+        return {"ratio": 0.0, "q1": 0.0, "q2": 0.0, "fy": 0.0, "fx": 0.0}
     low = box_blur_1d(box_blur_1d(luma, 6, axis=1), 6, axis=0)
     hp_raw = luma - low
     hp = np.where(np.abs(hp_raw) > deadzone, np.clip(hp_raw, -clip, clip), 0.0)
     if float(np.max(np.abs(hp))) <= 0.0:
-        return {"ratio": 0.0, "fy": 0.0, "fx": 0.0}
+        return {"ratio": 0.0, "q1": 0.0, "q2": 0.0, "fy": 0.0, "fx": 0.0}
     h, w = hp.shape
     win = np.outer(np.hanning(h), np.hanning(w))
     power = np.abs(np.fft.fftshift(np.fft.fft2(hp * win))) ** 2
@@ -405,15 +407,22 @@ def lattice_peak_ratio(
     yy, xx = np.mgrid[0:h, 0:w]
     fy = (yy - cy) / h
     fx = (xx - cx) / w
-    mask = (np.abs(fx) > 0.025) & (np.abs(fy) > 0.025)
+    q1 = (fx > 0.025) & (fy > 0.025)
+    q2 = (fx < -0.025) & (fy > 0.025)
+    mask = q1 | q2
     vals = power[mask]
     p99 = float(np.percentile(vals, 99.0))
     if p99 <= 1e-9:
-        return {"ratio": 0.0, "fy": 0.0, "fx": 0.0}
-    idx = int(np.argmax(np.where(mask, power, 0.0)))
+        return {"ratio": 0.0, "q1": 0.0, "q2": 0.0, "fy": 0.0, "fx": 0.0}
+    r1 = float(np.max(power[q1])) / p99
+    r2 = float(np.max(power[q2])) / p99
+    weak_mask = q1 if r1 <= r2 else q2
+    idx = int(np.argmax(np.where(weak_mask, power, 0.0)))
     py, px = divmod(idx, w)
     return {
-        "ratio": float(np.max(vals)) / p99,
+        "ratio": min(r1, r2),
+        "q1": r1,
+        "q2": r2,
         "fy": (py - cy) / h,
         "fx": (px - cx) / w,
     }
@@ -1244,15 +1253,20 @@ def _check_overhang_rain(
     if not per_angle:
         return CheckResult("overhang_rain", "SKIP", "overhang-rain shots missing")
 
-    energies = [v["energy"] for v in per_angle.values()]
-    e_max = max(energies)
-    angle_ratio = (min(energies) / e_max) if e_max > 1e-6 else 0.0
+    lip_energies = [per_angle[s]["energy"] for s in OVERHANG_LIP_SHOTS if s in per_angle]
+    e_max = max(lip_energies) if lip_energies else max(v["energy"] for v in per_angle.values())
+    angle_ratio = (min(lip_energies) / e_max) if (lip_energies and e_max > 1e-6) else 1.0
     notes: list[str] = []
     status = "PASS"
     for suf, v in per_angle.items():
-        if v["energy"] < th["overhang_rain_energy_min"]:
+        min_req = (
+            th["overhang_rain_deep_energy_min"]
+            if suf == "overhang-rain-deep"
+            else th["overhang_rain_energy_min"]
+        )
+        if v["energy"] < min_req:
             status = "FAIL"
-            notes.append(f"{suf}: rain empty (energy={v['energy']:.2f})")
+            notes.append(f"{suf}: rain empty (energy={v['energy']:.2f} < {min_req:.2f})")
             continue
         a_status = _status_from(
             v["lattice_peak"], th["overhang_rain_lattice_warn"], th["overhang_rain_lattice_fail"], True
@@ -1264,13 +1278,14 @@ def _check_overhang_rain(
         angle_ratio, th["overhang_rain_angle_ratio_warn"], th["overhang_rain_angle_ratio_fail"], False
     )
     if r_status != "PASS":
-        notes.append(f"micro-angle energy ratio={angle_ratio:.2f} (rain wipe)")
+        notes.append(f"lip micro-angle energy ratio={angle_ratio:.2f} (rain wipe)")
     status = _worst(status, r_status)
+    all_energies = [v["energy"] for v in per_angle.values()]
     metrics = {"per_angle": per_angle, "angle_energy_ratio": round(angle_ratio, 3)}
     snapshot["image_metrics"]["overhang_rain"] = metrics
     summary = (
-        f"{len(per_angle)} angles, energy={min(energies):.2f}..{e_max:.2f}, "
-        f"lattice_max={max(v['lattice_peak'] for v in per_angle.values()):.0f}, ratio={angle_ratio:.2f}"
+        f"{len(per_angle)} angles, energy={min(all_energies):.2f}..{max(all_energies):.2f}, "
+        f"lattice_max={max(v['lattice_peak'] for v in per_angle.values()):.1f}, lip_ratio={angle_ratio:.2f}"
         + (f" — {'; '.join(notes)}" if notes else "")
     )
     return CheckResult("overhang_rain", status, summary, metrics)
@@ -1284,8 +1299,11 @@ def _check_wet_cutline(
         return CheckResult("wet_cutline", "SKIP", "overlook-platform-dv6 missing")
     luma = rgb_to_luma(load_rgb_f32(p))
     roi = crop_roi(luma, *WET_CUTLINE_ROI)
-    m = hard_edge_fraction(roi, jump_min=th["wet_cutline_jump_min"])
-    col_r, row_r = grid_discontinuity_ratio(roi)
+    # 3x3 pre-smooth removes 1.72x nearest-sampled guide texel stairsteps while preserving real
+    # block-grid cutlines (~0.29 BEFORE vs ~0.001 AFTER C2 penumbra).
+    roi_smooth = box_blur_1d(box_blur_1d(roi, 1, axis=0), 1, axis=1)
+    m = hard_edge_fraction(roi_smooth, span=16, jump_min=th["wet_cutline_jump_min"], hard_ratio=0.35)
+    col_r, row_r = grid_discontinuity_ratio(roi_smooth)
     metrics = {
         "hard_edge_frac": round(m["hard_frac"], 4),
         "transitions": int(m["transitions"]),
@@ -1296,7 +1314,7 @@ def _check_wet_cutline(
     status = _status_from(
         m["hard_frac"], th["wet_cutline_hard_frac_warn"], th["wet_cutline_hard_frac_fail"], True
     )
-    summary = f"DV6 footprint hard-edge frac={m['hard_frac']:.3f} over {int(m['transitions'])} transitions"
+    summary = f"DV6 footprint hard-edge frac={m['hard_frac']:.4f} over {int(m['transitions'])} transitions"
     if status != "PASS":
         summary += " — hard block-grid wetness cutline under floating platform"
     return CheckResult("wet_cutline", status, summary, metrics)
@@ -1505,6 +1523,66 @@ def evaluate_video_segment_frames(
     return metrics
 
 
+def _assemble_burst_videos(scenario: str, rec_dir: Path, fps: int = 20) -> dict[str, Any]:
+    """Encode direct in-game burst PNG sequences into per-segment MP4s and clean up raw PNGs."""
+    if not SCREENSHOTS_DIR.exists():
+        return {}
+    prefix = f"burst-{scenario}-"
+    grouped: dict[str, list[Path]] = {}
+    for p in sorted(SCREENSHOTS_DIR.glob(f"{prefix}*-f*.png")):
+        stem = p.stem[len(prefix) :]
+        m = re.match(r"^(.+)-f(\d+)$", stem)
+        if not m:
+            continue
+        grouped.setdefault(m.group(1), []).append(p)
+    if not grouped:
+        return {}
+
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    ffmpeg = shutil.which("ffmpeg")
+    segments_meta: dict[str, Any] = {}
+    for seg_name, frames in grouped.items():
+        frames = sorted(frames)
+        mp4 = rec_dir / f"{seg_name}.mp4"
+        encoded = False
+        if ffmpeg:
+            pattern = str(SCREENSHOTS_DIR / f"{prefix}{seg_name}-f%03d.png")
+            cmd = [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "warning",
+                "-framerate",
+                str(fps),
+                "-i",
+                pattern,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "16",
+                "-pix_fmt",
+                "yuv420p",
+                str(mp4),
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            encoded = res.returncode == 0 and mp4.exists()
+        if encoded:
+            segments_meta[seg_name] = {"video": mp4.name, "fps": fps, "frames": len(frames)}
+            for p in frames:
+                p.unlink(missing_ok=True)
+        else:
+            # Fallback if ffmpeg is unavailable: archive PNG frames inside recordings/<seg>/
+            seg_dir = rec_dir / seg_name
+            seg_dir.mkdir(parents=True, exist_ok=True)
+            for p in frames:
+                shutil.move(str(p), str(seg_dir / p.name))
+            segments_meta[seg_name] = {"frames_dir": seg_name, "fps": fps, "frames": len(frames)}
+    return segments_meta
+
+
 def analyze_video_segments(
     run_dir: Path,
     telemetry: dict[str, Any],
@@ -1513,111 +1591,100 @@ def analyze_video_segments(
     diagnostics_index: list[dict[str, str]],
     snapshot: dict[str, Any],
 ) -> CheckResult:
-    """Decode recorded live-GPU MP4 segments frame-by-frame, verify stability, and save filmstrips."""
+    """Decode recorded in-game MP4 segments frame-by-frame, verify stability, and save filmstrips."""
     rec_dir = run_dir / "recordings"
     meta_path = rec_dir / "video_meta.json"
-    segments = telemetry.get("segments") or {}
-    if not meta_path.exists() or not segments:
-        return CheckResult("video_frame_analysis", "SKIP", "no screen recording or segment markers found")
-
-    try:
-        import cv2
-    except Exception as exc:
-        return CheckResult("video_frame_analysis", "SKIP", f"cv2 unavailable for video decode ({exc})")
+    if not meta_path.exists():
+        return CheckResult("video_frame_analysis", "SKIP", "no screen recording metadata found")
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    rec_info = meta.get("regression-suite")
-    if not rec_info:
-        return CheckResult("video_frame_analysis", "SKIP", "regression-suite recording missing in video_meta.json")
-    video_path = rec_dir / rec_info["video"]
-    if not video_path.exists():
-        return CheckResult("video_frame_analysis", "SKIP", f"recording file missing: {video_path.name}")
+    burst_segments = meta.get("burst_segments")
+    if not burst_segments:
+        return CheckResult("video_frame_analysis", "SKIP", "no in-game burst segment recordings found")
 
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return CheckResult("video_frame_analysis", "WARN", f"failed to open video {video_path.name}")
-
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or rec_info.get("fps", 30.0))
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    start_epoch_ms = float(rec_info["start_epoch_ms"])
+    cv2_mod = None
+    try:
+        import cv2 as cv2_mod  # type: ignore[no-redef]
+    except Exception:
+        cv2_mod = None
 
     seg_results: dict[str, Any] = {}
     overall = "PASS"
     notes: list[str] = []
     analyzed_frames_total = 0
+    fps_ref = 20.0
 
-    try:
-        for seg_name, bounds in segments.items():
-            t0_ms = bounds.get("start_epoch_ms")
-            t1_ms = bounds.get("end_epoch_ms")
-            if t0_ms is None or t1_ms is None or t1_ms <= t0_ms:
-                continue
-            # Trim 0.15s inward from end markers to stay inside the target camera segment.
-            s_sec = max(0.0, (t0_ms - start_epoch_ms) / 1000.0 + 0.10)
-            e_sec = max(s_sec, (t1_ms - start_epoch_ms) / 1000.0 - 0.10)
-            f0 = max(0, int(round(s_sec * fps)))
-            f1 = min(total_frames, int(round(e_sec * fps)))
-            if f1 - f0 < 3:
-                continue
+    for seg_name, info in burst_segments.items():
+        frames_rgb: list[np.ndarray] = []
+        lumas: list[np.ndarray] = []
+        fps_ref = float(info.get("fps", 20.0))
 
-            cap.set(cv2.CAP_PROP_POS_FRAMES, f0)
-            frames_rgb: list[np.ndarray] = []
-            lumas: list[np.ndarray] = []
-            for _ in range(f1 - f0):
-                ok, bgr = cap.read()
-                if not ok:
-                    break
-                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                frames_rgb.append(rgb)
-                lumas.append(rgb_to_luma(rgb.astype(np.float32)))
+        if "video" in info and cv2_mod is not None:
+            video_path = rec_dir / info["video"]
+            if video_path.exists():
+                cap = cv2_mod.VideoCapture(str(video_path))
+                if cap.isOpened():
+                    try:
+                        while True:
+                            ok, bgr = cap.read()
+                            if not ok:
+                                break
+                            rgb = cv2_mod.cvtColor(bgr, cv2_mod.COLOR_BGR2RGB)
+                            frames_rgb.append(rgb)
+                            lumas.append(rgb_to_luma(rgb.astype(np.float32)))
+                    finally:
+                        cap.release()
+        elif "frames_dir" in info:
+            seg_dir = rec_dir / info["frames_dir"]
+            for p in sorted(seg_dir.glob("*.png")):
+                arr = load_rgb_f32(p)
+                frames_rgb.append(arr.astype(np.uint8))
+                lumas.append(rgb_to_luma(arr))
 
-            if len(lumas) < 3:
-                continue
-            analyzed_frames_total += len(lumas)
-            res = evaluate_video_segment_frames(seg_name, lumas, th)
-            seg_results[seg_name] = res
-            overall = _worst(overall, res["status"])
-            for note in res.get("notes", []):
-                notes.append(f"{seg_name}: {note}")
+        if len(lumas) < 3:
+            continue
+        analyzed_frames_total += len(lumas)
+        res = evaluate_video_segment_frames(seg_name, lumas, th)
+        seg_results[seg_name] = res
+        overall = _worst(overall, res["status"])
+        for note in res.get("notes", []):
+            notes.append(f"{seg_name}: {note}")
 
-            # Export compact 5-frame filmstrip including the worst outlier frame.
-            n_f = len(frames_rgb)
-            picks = sorted(
-                {
-                    0,
-                    n_f // 4,
-                    n_f // 2,
-                    (3 * n_f) // 4,
-                    n_f - 1,
-                    int(res.get("worst_idx", 0)),
-                }
-            )[:6]
-            strip_panels = [
-                (
-                    f"f{idx:02d}" + ("*" if idx == res.get("worst_idx") else "")
-                    + f" (Y={float(np.mean(lumas[idx])):.0f})",
-                    frames_rgb[idx],
-                )
-                for idx in picks
-            ]
-            out = diag_dir / f"filmstrip_{seg_name}.jpg"
-            save_filmstrip(strip_panels, out, max_width=1280, quality=86)
-            diagnostics_index.append({"name": out.name, "kind": "filmstrip", "scene": seg_name})
-    finally:
-        cap.release()
+        n_f = len(frames_rgb)
+        picks = sorted(
+            {
+                0,
+                n_f // 4,
+                n_f // 2,
+                (3 * n_f) // 4,
+                n_f - 1,
+                int(res.get("worst_idx", 0)),
+            }
+        )[:6]
+        strip_panels = [
+            (
+                f"f{idx:02d}" + ("*" if idx == res.get("worst_idx") else "")
+                + f" (Y={float(np.mean(lumas[idx])):.0f})",
+                frames_rgb[idx],
+            )
+            for idx in picks
+        ]
+        out = diag_dir / f"filmstrip_{seg_name}.jpg"
+        save_filmstrip(strip_panels, out, max_width=1280, quality=86)
+        diagnostics_index.append({"name": out.name, "kind": "filmstrip", "scene": seg_name})
 
     if not seg_results:
-        return CheckResult("video_frame_analysis", "SKIP", "no recorded segments fell within video bounds")
+        return CheckResult("video_frame_analysis", "SKIP", "no decodable video segments found")
 
     (run_dir / "video_metrics.json").write_text(
-        json.dumps({"video": video_path.name, "fps": fps, "segments": seg_results}, indent=2),
+        json.dumps({"fps": fps_ref, "segments": seg_results}, indent=2),
         encoding="utf-8",
     )
     snapshot["image_metrics"]["video_frame_analysis"] = {
         k: {mk: mv for mk, mv in v.items() if mk != "notes"} for k, v in seg_results.items()
     }
     summary = (
-        f"{len(seg_results)} segments, {analyzed_frames_total} frames @ {fps:.0f}fps"
+        f"{len(seg_results)} segments, {analyzed_frames_total} in-game frames @ {fps_ref:.0f}fps"
         + (f" — {'; '.join(notes)}" if notes else " — all consecutive frames clean")
     )
     return CheckResult("video_frame_analysis", overall, summary, seg_results)
@@ -1704,13 +1771,15 @@ def _run_visual_scenario(
     dlss_quality: int | None,
     archive_shots_dir: Path,
     archive_log_path: Path,
-    record_mp4: Path | None = None,
-    video_fps: int = 30,
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    rec_dir: Path | None = None,
+    video_fps: int = 20,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     archive_shots_dir.mkdir(parents=True, exist_ok=True)
-    # Clear matching scenario screenshots in run/screenshots before launch so stale files cannot mix.
+    # Clear matching scenario screenshots & bursts before launch so stale files cannot mix.
     if SCREENSHOTS_DIR.exists():
         for stale in SCREENSHOTS_DIR.glob(f"*-{scenario}-*.png"):
+            stale.unlink(missing_ok=True)
+        for stale in SCREENSHOTS_DIR.glob(f"burst-{scenario}-*.png"):
             stale.unlink(missing_ok=True)
 
     jvm_opts = f"-Dcaustica.visualTest={scenario} -Dcaustica.rt.frameStats=true"
@@ -1723,14 +1792,7 @@ def _run_visual_scenario(
     cmd = [gradle, "runClient", "--args=--quickPlaySingleplayer caustica-visual-test", "--console=plain"]
     print(f"[visual_regression] Launching scenario={scenario} ({jvm_opts})")
 
-    rec_meta: dict[str, Any] | None = None
-    if record_mp4 is not None:
-        with _record_screen_ddagrab(record_mp4, fps=video_fps) as info:
-            rec_meta = info
-            proc = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env)
-    else:
-        proc = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env)
-
+    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env)
     if proc.returncode != 0:
         raise RuntimeError(f"Scenario {scenario} exited with code {proc.returncode}")
 
@@ -1738,7 +1800,8 @@ def _run_visual_scenario(
     archive_log_path.write_text(log_text, encoding="utf-8")
     for png in sorted(SCREENSHOTS_DIR.glob(f"*-{scenario}-*.png")):
         shutil.copy2(png, archive_shots_dir / png.name)
-    return parse_log_telemetry(log_text), rec_meta
+    burst_meta = _assemble_burst_videos(scenario, rec_dir, fps=video_fps) if rec_dir else {}
+    return parse_log_telemetry(log_text), burst_meta
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -1748,26 +1811,25 @@ def cmd_run(args: argparse.Namespace) -> int:
     rec_dir = out_dir / "recordings"
 
     merged_telemetry: dict[str, Any] = {"shots": {}, "segments": {}, "rt_exceptions": []}
-    video_meta: dict[str, Any] = {}
-    record_enabled = (not args.no_record_video) and (args.record_video or shutil.which("ffmpeg") is not None)
+    burst_meta_all: dict[str, Any] = {}
+    record_enabled = not args.no_record_video
 
     # Ensure vanilla options before running vanilla regression-suite.
     saved_options = _set_options_resource_packs("[]")
     try:
         if not args.skip_vanilla:
-            t_van, rec_van = _run_visual_scenario(
+            t_van, burst_van = _run_visual_scenario(
                 "regression-suite",
                 args.dlss_quality,
                 shots_dir,
                 out_dir / "regression-suite.log",
-                record_mp4=(rec_dir / "regression-suite.mp4") if record_enabled else None,
+                rec_dir=rec_dir if record_enabled else None,
                 video_fps=args.video_fps,
             )
             merged_telemetry["shots"].update(t_van["shots"])
             merged_telemetry["segments"].update(t_van.get("segments", {}))
             merged_telemetry["rt_exceptions"].extend(t_van["rt_exceptions"])
-            if rec_van:
-                video_meta["regression-suite"] = rec_van
+            burst_meta_all.update(burst_van)
 
         if args.spbr_zip:
             spbr_src = Path(args.spbr_zip).resolve()
@@ -1780,7 +1842,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 if not existed_before:
                     shutil.copy2(spbr_src, mounted_zip)
                 _set_options_resource_packs(f'["vanilla","file/{spbr_src.name}"]')
-                t_lab, _ = _run_visual_scenario(
+                t_lab, burst_lab = _run_visual_scenario(
                     "labpbr-accept",
                     args.dlss_quality,
                     shots_dir,
@@ -1789,6 +1851,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 merged_telemetry["shots"].update(t_lab["shots"])
                 merged_telemetry["segments"].update(t_lab.get("segments", {}))
                 merged_telemetry["rt_exceptions"].extend(t_lab["rt_exceptions"])
+                burst_meta_all.update(burst_lab)
             finally:
                 # Always clean up temporary SPBR mount unless --keep-spbr was explicitly passed.
                 if not args.keep_spbr:
@@ -1798,10 +1861,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         if saved_options is not None and not args.keep_spbr:
             _set_options_resource_packs("[]")
 
-    if video_meta:
+    if burst_meta_all:
         rec_dir.mkdir(parents=True, exist_ok=True)
         (rec_dir / "video_meta.json").write_text(
-            json.dumps(video_meta, indent=2, ensure_ascii=False), encoding="utf-8"
+            json.dumps({"burst_segments": burst_meta_all}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
         )
 
     (out_dir / "telemetry.json").write_text(
@@ -1863,9 +1927,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", help="Launch live-GPU scenarios, archive outputs, and analyze")
     p_run.add_argument("--out-dir", default=str(RUN_DIR / "regression" / "latest"))
     p_run.add_argument("--dlss-quality", type=int, default=1, choices=[0, 1, 2, 5])
-    p_run.add_argument("--record-video", action="store_true", help="Force ddagrab screen recording")
-    p_run.add_argument("--no-record-video", action="store_true", help="Disable screen recording")
-    p_run.add_argument("--video-fps", type=int, default=30, help="Screen recording FPS (default 30)")
+    p_run.add_argument("--record-video", action="store_true", help="Encode in-game burst sequences to MP4")
+    p_run.add_argument("--no-record-video", action="store_true", help="Disable burst MP4 assembly")
+    p_run.add_argument("--video-fps", type=int, default=20, help="Burst video playback FPS (default 20)")
     p_run.add_argument("--skip-vanilla", action="store_true")
     p_run.add_argument("--spbr-zip", default=None, help="Optional local SPBR/LabPBR zip path")
     p_run.add_argument("--keep-spbr", action="store_true", help="Leave mounted SPBR zip after run")

@@ -152,9 +152,9 @@ class VisualRegressionTests(unittest.TestCase):
                             band[y : y + 2, x : x + 2] += 10.0
                 img[60:210] = band[..., None]
                 _save_arr(shots / f"{30 + i:02d}-regression-suite-{suf}.png", img)
-            # DV6 overlook: razor-sharp dry diamond footprint.
+            # DV6 overlook: razor-sharp dry diamond footprint inside WET_CUTLINE_ROI.
             dv6 = np.full((h, w, 3), 140.0)
-            dv6[int(h * 0.26) : int(h * 0.34), int(w * 0.40) : int(w * 0.62)] = 50.0
+            dv6[int(h * 0.50) : int(h * 0.60), int(w * 0.42) : int(w * 0.58)] = 50.0
             _save_arr(shots / "40-regression-suite-overlook-platform-dv6.png", dv6)
             # Skylight: perfectly vertical column, godray-on adds 2x2 checker noise.
             off = np.full((h, w, 3), 25.0)
