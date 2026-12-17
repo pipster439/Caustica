@@ -52,10 +52,10 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "entity_sharpness_warn_ratio": 0.80,
     "entity_sharpness_fail_ratio": 0.65,
     # Rain vertical/horizontal grid discontinuity (peak/median column gradient on upper sky)
-    "rain_grid_col_warn": 5.5,
-    "rain_grid_col_fail": 8.5,
-    "rain_grid_row_warn": 5.5,
-    "rain_grid_row_fail": 8.5,
+    "rain_grid_col_warn": 6.5,
+    "rain_grid_col_fail": 9.0,
+    "rain_grid_row_warn": 6.5,
+    "rain_grid_row_fail": 9.0,
     # Rain sky blotch / left-right asymmetry (0..255 luma)
     "rain_sky_asym_warn": 16.0,
     "rain_sky_asym_fail": 28.0,

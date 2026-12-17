@@ -1,209 +1,352 @@
 {
-  "generated_at": "2026-12-17T09:44:37.676637+00:00",
+  "generated_at": "2026-12-17T16:51:26.927471+00:00",
   "image_metrics": {
-    "entity_sharpness": 47.11,
+    "entity_sharpness": 39.05,
     "rain_grid": {
-      "sky_col_grad_ratio": 3.43,
-      "sky_row_grad_ratio": 1.27,
+      "sky_col_grad_ratio": 5.85,
+      "sky_row_grad_ratio": 1.26,
       "sky_lr_asymmetry": 1.99,
-      "sky_left_mean": 35.71,
-      "sky_right_mean": 37.7,
-      "angled_col_grad_ratio": 3.49,
-      "angled_row_grad_ratio": 2.53
+      "sky_left_mean": 39.4,
+      "sky_right_mean": 41.39,
+      "angled_col_grad_ratio": 1.72,
+      "angled_row_grad_ratio": 1.25
     },
     "temporal_flicker": {
       "emissive-wall": {
-        "mean_abs_diff": 0.815,
+        "mean_abs_diff": 0.671,
         "p95_diff": 2.14,
-        "p995_diff": 10.31,
-        "max_diff": 90.695
+        "p995_diff": 9.715,
+        "max_diff": 85.898
       },
       "cabin-held-still": {
-        "mean_abs_diff": 0.643,
-        "p95_diff": 1.14,
-        "p995_diff": 2.068,
-        "max_diff": 173.108
+        "mean_abs_diff": 0.275,
+        "p95_diff": 0.928,
+        "p995_diff": 1.14,
+        "max_diff": 12.264
       },
       "rain-night-level": {
-        "mean_abs_diff": 0.519,
-        "p95_diff": 1.928,
-        "p995_diff": 6.14,
-        "max_diff": 66.072
+        "mean_abs_diff": 0.739,
+        "p95_diff": 2.353,
+        "p995_diff": 9.403,
+        "max_diff": 124.778
       }
     },
     "exposure_and_clipping": {
-      "cabin_black_p01": 29.87,
-      "underwater_night_p01": 9.75,
+      "cabin_black_p01": 30.01,
+      "underwater_night_p01": 8.96,
       "lava_white_frac": 0.0002,
       "emissive_white_frac": 0.0,
       "max_clip_high_pct": 0.0,
       "max_clip_high_shot": ""
     },
     "night_water": {
-      "water_mean_luma": 34.36,
-      "shore_mean_luma": 51.47,
-      "water_to_shore_ratio": 0.67
+      "water_mean_luma": 32.14,
+      "shore_mean_luma": 51.25,
+      "water_to_shore_ratio": 0.63
     },
     "labpbr_guides": {
-      "normal_guide_sharpness": 138.86,
+      "normal_guide_sharpness": 138.93,
       "metal_specular_guide_mean": 143.72
+    },
+    "overhang_rain": {
+      "per_angle": {
+        "overhang-rain-level-a": {
+          "energy": 0.513,
+          "anisotropy": 1.08,
+          "checker": 0.264,
+          "lattice_peak": 1.291,
+          "lattice_fy": 0.071,
+          "lattice_fx": -0.329,
+          "band_rows": 475.0
+        },
+        "overhang-rain-level-b": {
+          "energy": 0.795,
+          "anisotropy": 1.374,
+          "checker": 0.318,
+          "lattice_peak": 2.61,
+          "lattice_fy": 0.072,
+          "lattice_fx": -0.329,
+          "band_rows": 635.0
+        },
+        "overhang-rain-up-a": {
+          "energy": 0.461,
+          "anisotropy": 1.04,
+          "checker": 0.248,
+          "lattice_peak": 1.074,
+          "lattice_fy": 0.072,
+          "lattice_fx": -0.329,
+          "band_rows": 466.0
+        },
+        "overhang-rain-up-b": {
+          "energy": 0.488,
+          "anisotropy": 1.025,
+          "checker": 0.248,
+          "lattice_peak": 0.997,
+          "lattice_fy": 0.072,
+          "lattice_fx": -0.329,
+          "band_rows": 495.0
+        },
+        "overhang-rain-deep": {
+          "energy": 0.385,
+          "anisotropy": 0.927,
+          "checker": 0.251,
+          "lattice_peak": 2.61,
+          "lattice_fy": 0.073,
+          "lattice_fx": -0.329,
+          "band_rows": 341.0
+        }
+      },
+      "angle_energy_ratio": 0.58
+    },
+    "wet_cutline": {
+      "hard_edge_frac": 0.0486,
+      "transitions": 658,
+      "col_grad_ratio": 5.07,
+      "row_grad_ratio": 2.43
+    },
+    "skylight_godrays": {
+      "checker_on": 0.278,
+      "checker_off": 0.272,
+      "checker_ratio": 1.024,
+      "slope": 0.761,
+      "coverage": 1.0,
+      "peak_excess": 237.932
+    },
+    "video_frame_analysis": {
+      "cabin-static-firefly": {
+        "frames": 12,
+        "mean_diff_avg": 0.015,
+        "mean_diff_max": 0.029,
+        "p995_diff_max": 1.0,
+        "luma_mean_min": 68.55,
+        "luma_mean_max": 68.57,
+        "firefly_px_frac_max": 0.0,
+        "status": "PASS",
+        "worst_idx": 4
+      },
+      "emissive-static-flicker": {
+        "frames": 12,
+        "mean_diff_avg": 0.193,
+        "mean_diff_max": 0.232,
+        "p995_diff_max": 5.0,
+        "luma_mean_min": 69.6,
+        "luma_mean_max": 70.0,
+        "firefly_px_frac_max": 2.8e-05,
+        "status": "PASS",
+        "worst_idx": 6
+      },
+      "mouse-whip-recovery": {
+        "frames": 18,
+        "mean_diff_avg": 11.663,
+        "mean_diff_max": 51.291,
+        "p995_diff_max": 157.27,
+        "luma_mean_min": 115.54,
+        "luma_mean_max": 153.27,
+        "whip_peak_diff": 51.29,
+        "whip_peak_frame": 0,
+        "recovery_tail_median_diff": 0.43,
+        "recovery_tail_max_diff": 0.56,
+        "status": "PASS",
+        "worst_idx": 1
+      },
+      "overhang-rain-sweep": {
+        "frames": 20,
+        "mean_diff_avg": 7.391,
+        "mean_diff_max": 7.577,
+        "p995_diff_max": 135.12,
+        "luma_mean_min": 85.94,
+        "luma_mean_max": 100.72,
+        "streak_energy_min": 0.371,
+        "streak_energy_max": 0.515,
+        "wipe_frames": 0,
+        "lattice_peak_max": 0.3,
+        "status": "PASS",
+        "worst_idx": 14
+      },
+      "skylight-godrays-pan": {
+        "frames": 16,
+        "mean_diff_avg": 10.204,
+        "mean_diff_max": 10.856,
+        "p995_diff_max": 75.92,
+        "luma_mean_min": 44.32,
+        "luma_mean_max": 53.06,
+        "checker_median": 0.288,
+        "checker_max": 0.306,
+        "status": "PASS",
+        "worst_idx": 15
+      },
+      "sunrise-exposure-sweep": {
+        "frames": 20,
+        "mean_diff_avg": 20.532,
+        "mean_diff_max": 247.67,
+        "p995_diff_max": 255.0,
+        "luma_mean_min": 0.14,
+        "luma_mean_max": 247.84,
+        "teleport_frame": 2,
+        "luma_start": 0.14,
+        "luma_peak": 247.84,
+        "luma_settled": 109.8,
+        "oscillation_ratio": 0.0,
+        "status": "PASS",
+        "worst_idx": 3
+      }
     }
   },
   "telemetry": {
     "shots": {
       "01-regression-suite-emissive-wall-t0.png": {
         "gpu": {
-          "avg_frames": 71,
+          "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 11.81,
+          "total_ms": 12.62,
           "passes_ms": {
-            "total": 11.81,
-            "tlas": 0.33,
-            "primary": 0.35,
-            "fogHalf": 0.71,
+            "total": 12.62,
+            "tlas": 0.26,
+            "primary": 0.43,
+            "fogHalf": 0.96,
             "risPool": 0.04,
-            "restirGi": 0.39,
-            "camMedia": 0.22,
-            "indirect": 8.23,
-            "dlssRr": 1.33,
+            "restirGi": 0.5,
+            "camMedia": 0.24,
+            "indirect": 8.61,
+            "dlssRr": 1.36,
             "exposure": 0.04,
             "hand": 0.05,
-            "bloom": 0.04,
+            "bloom": 0.05,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 71,
-          "gen_frames": 213,
-          "real_fps": 70.6,
-          "present_fps": 282.5,
-          "interp_ok": 213,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.4,
+          "present_fps": 265.5,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 4.52,
-          "ev_target": -4.66,
-          "ev_applied": -4.7,
-          "pre_exposure": 0.04,
-          "clip_low_pct": 0.0,
+          "ev_scene": 5.32,
+          "ev_target": -5.19,
+          "ev_applied": -5.2,
+          "pre_exposure": 0.03,
+          "clip_low_pct": 0.01,
           "clip_high_pct": 0.0
         }
       },
       "02-regression-suite-emissive-wall-t1.png": {
         "gpu": {
-          "avg_frames": 70,
+          "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 11.84,
+          "total_ms": 12.62,
           "passes_ms": {
-            "total": 11.84,
-            "tlas": 0.33,
-            "primary": 0.34,
-            "fogHalf": 0.71,
-            "risPool": 0.05,
-            "restirGi": 0.37,
-            "camMedia": 0.22,
-            "indirect": 8.26,
-            "dlssRr": 1.34,
+            "total": 12.62,
+            "tlas": 0.26,
+            "primary": 0.43,
+            "fogHalf": 0.96,
+            "risPool": 0.04,
+            "restirGi": 0.5,
+            "camMedia": 0.24,
+            "indirect": 8.61,
+            "dlssRr": 1.36,
             "exposure": 0.04,
             "hand": 0.05,
-            "bloom": 0.04,
+            "bloom": 0.05,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 71,
-          "gen_frames": 213,
-          "real_fps": 70.6,
-          "present_fps": 282.5,
-          "interp_ok": 213,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.4,
+          "present_fps": 265.5,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 4.52,
-          "ev_target": -4.66,
-          "ev_applied": -4.7,
-          "pre_exposure": 0.04,
-          "clip_low_pct": 0.0,
+          "ev_scene": 5.33,
+          "ev_target": -5.19,
+          "ev_applied": -5.19,
+          "pre_exposure": 0.03,
+          "clip_low_pct": 0.01,
           "clip_high_pct": 0.0
         }
       },
       "03-regression-suite-emissive-wall-falsecolor.png": {
         "gpu": {
-          "avg_frames": 71,
+          "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 11.84,
+          "total_ms": 12.69,
           "passes_ms": {
-            "total": 11.84,
-            "tlas": 0.33,
-            "primary": 0.34,
-            "fogHalf": 0.7,
+            "total": 12.69,
+            "tlas": 0.27,
+            "primary": 0.44,
+            "fogHalf": 1.0,
             "risPool": 0.04,
-            "restirGi": 0.38,
-            "camMedia": 0.22,
-            "indirect": 8.27,
-            "dlssRr": 1.35,
+            "restirGi": 0.51,
+            "camMedia": 0.25,
+            "indirect": 8.63,
+            "dlssRr": 1.34,
             "exposure": 0.04,
-            "hand": 0.03,
+            "hand": 0.04,
             "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 70,
-          "gen_frames": 210,
-          "real_fps": 69.5,
-          "present_fps": 277.8,
-          "interp_ok": 210,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.5,
+          "present_fps": 265.8,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 4.55,
-          "ev_target": -4.67,
-          "ev_applied": -4.69,
-          "pre_exposure": 0.04,
-          "clip_low_pct": 0.0,
+          "ev_scene": 5.32,
+          "ev_target": -5.19,
+          "ev_applied": -5.19,
+          "pre_exposure": 0.03,
+          "clip_low_pct": 0.01,
           "clip_high_pct": 0.0
         }
       },
       "04-regression-suite-emissive-wall-norr.png": {
         "gpu": {
-          "avg_frames": 32,
+          "avg_frames": 30,
           "render_res": "1920x1080",
           "display_res": "1920x1080",
-          "total_ms": 29.72,
+          "total_ms": 30.91,
           "passes_ms": {
-            "total": 29.72,
-            "tlas": 0.35,
-            "primary": 0.89,
-            "fogHalf": 2.15,
-            "risPool": 0.06,
-            "restirGi": 0.97,
-            "camMedia": 0.64,
-            "indirect": 24.37,
+            "total": 30.91,
+            "tlas": 0.29,
+            "primary": 1.25,
+            "fogHalf": 2.9,
+            "risPool": 0.22,
+            "restirGi": 0.99,
+            "camMedia": 0.66,
+            "indirect": 24.27,
             "dlssRr": 0.04,
-            "exposure": 0.06,
+            "exposure": 0.07,
             "hand": 0.05,
             "bloom": 0.04,
             "display": 0.08
           }
         },
         "fg": {
-          "real_frames": 32,
-          "gen_frames": 96,
-          "real_fps": 31.2,
-          "present_fps": 124.8,
-          "interp_ok": 96,
+          "real_frames": 30,
+          "gen_frames": 90,
+          "real_fps": 30.0,
+          "present_fps": 119.9,
+          "interp_ok": 90,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 4.55,
-          "ev_target": -4.67,
-          "ev_applied": -4.68,
-          "pre_exposure": 0.04,
-          "clip_low_pct": 0.51,
+          "ev_scene": 5.27,
+          "ev_target": -5.16,
+          "ev_applied": -5.17,
+          "pre_exposure": 0.03,
+          "clip_low_pct": 2.39,
           "clip_high_pct": 0.0
         }
       },
@@ -212,17 +355,17 @@
           "avg_frames": 69,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.14,
+          "total_ms": 12.27,
           "passes_ms": {
-            "total": 12.14,
-            "tlas": 0.34,
-            "primary": 0.36,
-            "fogHalf": 0.71,
-            "risPool": 0.04,
-            "restirGi": 0.38,
-            "camMedia": 0.22,
-            "indirect": 8.48,
-            "dlssRr": 1.36,
+            "total": 12.27,
+            "tlas": 0.3,
+            "primary": 0.35,
+            "fogHalf": 0.89,
+            "risPool": 0.05,
+            "restirGi": 0.41,
+            "camMedia": 0.24,
+            "indirect": 8.45,
+            "dlssRr": 1.35,
             "exposure": 0.04,
             "hand": 0.05,
             "bloom": 0.05,
@@ -232,54 +375,54 @@
         "fg": {
           "real_frames": 69,
           "gen_frames": 207,
-          "real_fps": 68.6,
-          "present_fps": 274.5,
+          "real_fps": 68.2,
+          "present_fps": 272.7,
           "interp_ok": 207,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 3.29,
-          "ev_target": -3.83,
-          "ev_applied": -3.93,
-          "pre_exposure": 0.07,
+          "ev_scene": 3.75,
+          "ev_target": -4.14,
+          "ev_applied": -4.24,
+          "pre_exposure": 0.05,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
       "06-regression-suite-cabin-held-still-t0.png": {
         "gpu": {
-          "avg_frames": 66,
+          "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.93,
+          "total_ms": 12.69,
           "passes_ms": {
-            "total": 12.93,
-            "tlas": 0.36,
+            "total": 12.69,
+            "tlas": 0.23,
             "primary": 0.33,
-            "fogHalf": 0.53,
-            "risPool": 0.02,
+            "fogHalf": 0.57,
+            "risPool": 0.03,
             "restirGi": 0.33,
-            "camMedia": 0.23,
-            "indirect": 9.55,
-            "dlssRr": 1.36,
+            "camMedia": 0.24,
+            "indirect": 9.4,
+            "dlssRr": 1.34,
             "exposure": 0.04,
-            "hand": 0.05,
-            "bloom": 0.05,
+            "hand": 0.06,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 66,
-          "gen_frames": 198,
-          "real_fps": 65.1,
-          "present_fps": 260.3,
-          "interp_ok": 198,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.2,
+          "present_fps": 264.9,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 3.58,
-          "ev_target": -4.53,
-          "ev_applied": -4.54,
+          "ev_scene": 3.65,
+          "ev_target": -4.57,
+          "ev_applied": -4.57,
           "pre_exposure": 0.04,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -287,38 +430,38 @@
       },
       "07-regression-suite-cabin-held-still-t1.png": {
         "gpu": {
-          "avg_frames": 66,
+          "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.93,
+          "total_ms": 12.69,
           "passes_ms": {
-            "total": 12.93,
-            "tlas": 0.36,
+            "total": 12.69,
+            "tlas": 0.23,
             "primary": 0.33,
-            "fogHalf": 0.53,
-            "risPool": 0.02,
+            "fogHalf": 0.57,
+            "risPool": 0.03,
             "restirGi": 0.33,
-            "camMedia": 0.23,
-            "indirect": 9.55,
-            "dlssRr": 1.36,
+            "camMedia": 0.24,
+            "indirect": 9.4,
+            "dlssRr": 1.34,
             "exposure": 0.04,
-            "hand": 0.05,
-            "bloom": 0.05,
+            "hand": 0.06,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 66,
-          "gen_frames": 198,
-          "real_fps": 65.1,
-          "present_fps": 260.3,
-          "interp_ok": 198,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.4,
+          "present_fps": 265.5,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 3.58,
-          "ev_target": -4.53,
-          "ev_applied": -4.54,
+          "ev_scene": 3.65,
+          "ev_target": -4.57,
+          "ev_applied": -4.57,
           "pre_exposure": 0.04,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -332,32 +475,32 @@
           "total_ms": 12.74,
           "passes_ms": {
             "total": 12.74,
-            "tlas": 0.32,
+            "tlas": 0.24,
             "primary": 0.33,
-            "fogHalf": 0.52,
-            "risPool": 0.02,
-            "restirGi": 0.33,
-            "camMedia": 0.22,
-            "indirect": 9.42,
+            "fogHalf": 0.57,
+            "risPool": 0.03,
+            "restirGi": 0.32,
+            "camMedia": 0.24,
+            "indirect": 9.44,
             "dlssRr": 1.35,
             "exposure": 0.04,
-            "hand": 0.04,
-            "bloom": 0.05,
+            "hand": 0.03,
+            "bloom": 0.04,
             "display": 0.05
           }
         },
         "fg": {
-          "real_frames": 66,
-          "gen_frames": 198,
-          "real_fps": 66.0,
-          "present_fps": 263.9,
-          "interp_ok": 198,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.2,
+          "present_fps": 264.8,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 3.65,
-          "ev_target": -4.57,
-          "ev_applied": -4.56,
+          "ev_scene": 3.7,
+          "ev_target": -4.61,
+          "ev_applied": -4.6,
           "pre_exposure": 0.04,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -368,35 +511,36 @@
           "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.73,
+          "total_ms": 12.65,
           "passes_ms": {
-            "total": 12.73,
-            "tlas": 0.32,
-            "primary": 0.35,
-            "fogHalf": 0.51,
-            "risPool": 0.02,
+            "total": 12.65,
+            "tlas": 0.26,
+            "primary": 0.32,
+            "fogHalf": 0.56,
+            "risPool": 0.03,
             "restirGi": 0.33,
-            "camMedia": 0.22,
-            "indirect": 9.45,
+            "camMedia": 0.24,
+            "indirect": 9.37,
             "dlssRr": 1.34,
             "exposure": 0.04,
-            "bloom": 0.05,
+            "hand": 0.02,
+            "bloom": 0.04,
             "display": 0.05,
-            "copy": 0.03
+            "copy": 0.02
           }
         },
         "fg": {
           "real_frames": 67,
           "gen_frames": 201,
-          "real_fps": 66.4,
-          "present_fps": 265.5,
+          "real_fps": 66.6,
+          "present_fps": 266.2,
           "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 3.69,
-          "ev_target": -4.6,
-          "ev_applied": -4.59,
+          "ev_scene": 3.7,
+          "ev_target": -4.61,
+          "ev_applied": -4.61,
           "pre_exposure": 0.04,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -410,32 +554,32 @@
           "total_ms": 12.71,
           "passes_ms": {
             "total": 12.71,
-            "tlas": 0.36,
+            "tlas": 0.28,
             "primary": 0.33,
-            "fogHalf": 0.49,
-            "risPool": 0.02,
-            "restirGi": 0.36,
-            "camMedia": 0.22,
-            "indirect": 9.39,
-            "dlssRr": 1.33,
+            "fogHalf": 0.54,
+            "risPool": 0.03,
+            "restirGi": 0.32,
+            "camMedia": 0.24,
+            "indirect": 9.4,
+            "dlssRr": 1.34,
             "exposure": 0.04,
             "hand": 0.05,
-            "bloom": 0.05,
-            "display": 0.05
+            "bloom": 0.04,
+            "display": 0.06
           }
         },
         "fg": {
           "real_frames": 67,
           "gen_frames": 201,
-          "real_fps": 66.1,
-          "present_fps": 264.2,
+          "real_fps": 66.3,
+          "present_fps": 265.4,
           "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 6.97,
-          "ev_target": -6.79,
-          "ev_applied": -6.79,
+          "ev_scene": 6.76,
+          "ev_target": -6.65,
+          "ev_applied": -6.66,
           "pre_exposure": 0.01,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -443,40 +587,40 @@
       },
       "11-regression-suite-cabin-placed-lantern-shadow.png": {
         "gpu": {
-          "avg_frames": 66,
+          "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.89,
+          "total_ms": 12.6,
           "passes_ms": {
-            "total": 12.89,
-            "tlas": 0.33,
-            "primary": 0.37,
-            "fogHalf": 0.66,
+            "total": 12.6,
+            "tlas": 0.24,
+            "primary": 0.33,
+            "fogHalf": 0.59,
             "risPool": 0.03,
-            "restirGi": 0.33,
-            "camMedia": 0.21,
-            "indirect": 9.4,
-            "dlssRr": 1.34,
+            "restirGi": 0.31,
+            "camMedia": 0.24,
+            "indirect": 9.31,
+            "dlssRr": 1.33,
             "exposure": 0.04,
             "hand": 0.05,
-            "bloom": 0.05,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 66,
-          "gen_frames": 198,
-          "real_fps": 65.6,
-          "present_fps": 262.2,
-          "interp_ok": 198,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.6,
+          "present_fps": 266.6,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": -2.51,
-          "ev_target": 0.03,
-          "ev_applied": -0.91,
-          "pre_exposure": 0.53,
-          "clip_low_pct": 0.01,
+          "ev_scene": -2.42,
+          "ev_target": -0.06,
+          "ev_applied": -0.85,
+          "pre_exposure": 0.55,
+          "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
@@ -485,38 +629,38 @@
           "avg_frames": 66,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.85,
+          "total_ms": 12.8,
           "passes_ms": {
-            "total": 12.85,
-            "tlas": 0.34,
+            "total": 12.8,
+            "tlas": 0.26,
             "primary": 0.54,
-            "fogHalf": 1.09,
-            "risPool": 0.08,
-            "restirGi": 0.45,
-            "camMedia": 0.23,
-            "indirect": 7.02,
+            "fogHalf": 1.35,
+            "risPool": 0.09,
+            "restirGi": 0.49,
+            "camMedia": 0.25,
+            "indirect": 6.58,
             "dlssRr": 1.35,
-            "rain": 1.5,
-            "exposure": 0.08,
+            "rain": 1.62,
+            "exposure": 0.09,
             "hand": 0.05,
-            "bloom": 0.05,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
           "real_frames": 67,
           "gen_frames": 201,
-          "real_fps": 66.1,
-          "present_fps": 264.6,
+          "real_fps": 66.0,
+          "present_fps": 264.1,
           "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 4.68,
-          "ev_target": -4.76,
-          "ev_applied": -4.8,
+          "ev_scene": 4.66,
+          "ev_target": -4.75,
+          "ev_applied": -4.81,
           "pre_exposure": 0.04,
-          "clip_low_pct": 1.67,
+          "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
@@ -525,76 +669,76 @@
           "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.72,
+          "total_ms": 12.75,
           "passes_ms": {
-            "total": 12.72,
-            "tlas": 0.32,
+            "total": 12.75,
+            "tlas": 0.27,
             "primary": 0.53,
-            "fogHalf": 1.08,
+            "fogHalf": 1.34,
             "risPool": 0.09,
-            "restirGi": 0.43,
-            "camMedia": 0.22,
-            "indirect": 7.04,
-            "dlssRr": 1.36,
-            "rain": 1.4,
+            "restirGi": 0.49,
+            "camMedia": 0.24,
+            "indirect": 6.58,
+            "dlssRr": 1.34,
+            "rain": 1.61,
             "exposure": 0.07,
             "hand": 0.05,
-            "bloom": 0.05,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 67,
-          "gen_frames": 201,
-          "real_fps": 66.1,
-          "present_fps": 264.6,
-          "interp_ok": 201,
+          "real_frames": 66,
+          "gen_frames": 198,
+          "real_fps": 66.0,
+          "present_fps": 264.0,
+          "interp_ok": 198,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 4.68,
-          "ev_target": -4.76,
-          "ev_applied": -4.8,
+          "ev_scene": 4.66,
+          "ev_target": -4.75,
+          "ev_applied": -4.81,
           "pre_exposure": 0.04,
-          "clip_low_pct": 1.67,
+          "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
       "14-regression-suite-rain-night-angled.png": {
         "gpu": {
-          "avg_frames": 76,
+          "avg_frames": 72,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 10.98,
+          "total_ms": 11.54,
           "passes_ms": {
-            "total": 10.98,
-            "tlas": 0.33,
-            "primary": 0.53,
-            "fogHalf": 1.45,
+            "total": 11.54,
+            "tlas": 0.24,
+            "primary": 0.52,
+            "fogHalf": 1.83,
             "risPool": 0.09,
-            "restirGi": 0.36,
-            "camMedia": 0.21,
-            "indirect": 4.88,
-            "dlssRr": 1.35,
-            "rain": 1.5,
-            "exposure": 0.07,
+            "restirGi": 0.41,
+            "camMedia": 0.25,
+            "indirect": 4.75,
+            "dlssRr": 1.34,
+            "rain": 1.85,
+            "exposure": 0.08,
             "hand": 0.05,
-            "bloom": 0.05,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 75,
-          "gen_frames": 225,
-          "real_fps": 74.9,
-          "present_fps": 299.8,
-          "interp_ok": 225,
+          "real_frames": 73,
+          "gen_frames": 219,
+          "real_fps": 72.0,
+          "present_fps": 288.1,
+          "interp_ok": 219,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 4.51,
-          "ev_target": -4.65,
-          "ev_applied": -4.68,
+          "ev_scene": 4.46,
+          "ev_target": -4.61,
+          "ev_applied": -4.65,
           "pre_exposure": 0.04,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -602,103 +746,64 @@
       },
       "15-regression-suite-rain-night-sky.png": {
         "gpu": {
-          "avg_frames": 87,
+          "avg_frames": 76,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 9.28,
+          "total_ms": 10.82,
           "passes_ms": {
-            "total": 9.28,
-            "tlas": 0.32,
-            "primary": 0.51,
-            "fogHalf": 1.63,
+            "total": 10.82,
+            "tlas": 0.29,
+            "primary": 0.53,
+            "fogHalf": 1.88,
             "risPool": 0.1,
-            "restirGi": 0.25,
-            "camMedia": 0.52,
-            "indirect": 2.72,
-            "dlssRr": 1.33,
-            "rain": 1.64,
-            "exposure": 0.07,
-            "hand": 0.06,
+            "restirGi": 0.29,
+            "camMedia": 0.75,
+            "indirect": 3.41,
+            "dlssRr": 1.36,
+            "rain": 1.95,
+            "exposure": 0.08,
+            "hand": 0.05,
             "bloom": 0.05,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 86,
-          "gen_frames": 258,
-          "real_fps": 85.9,
-          "present_fps": 343.7,
-          "interp_ok": 258,
+          "real_frames": 76,
+          "gen_frames": 228,
+          "real_fps": 75.2,
+          "present_fps": 300.8,
+          "interp_ok": 228,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": -1.56,
-          "ev_target": -0.3,
-          "ev_applied": -1.21,
-          "pre_exposure": 0.43,
+          "ev_scene": -1.9,
+          "ev_target": -0.05,
+          "ev_applied": -1.02,
+          "pre_exposure": 0.49,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
       "16-regression-suite-floating-stone-ledge-rain.png": {
         "gpu": {
-          "avg_frames": 70,
+          "avg_frames": 71,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.13,
+          "total_ms": 11.93,
           "passes_ms": {
-            "total": 12.13,
-            "tlas": 0.32,
-            "primary": 0.51,
-            "fogHalf": 1.3,
+            "total": 11.93,
+            "tlas": 0.25,
+            "primary": 0.5,
+            "fogHalf": 1.57,
             "risPool": 0.09,
-            "restirGi": 0.42,
-            "camMedia": 0.22,
-            "indirect": 6.27,
-            "dlssRr": 1.34,
-            "rain": 1.41,
-            "exposure": 0.07,
-            "hand": 0.05,
-            "bloom": 0.05,
-            "display": 0.06
-          }
-        },
-        "fg": {
-          "real_frames": 70,
-          "gen_frames": 210,
-          "real_fps": 69.1,
-          "present_fps": 276.4,
-          "interp_ok": 210,
-          "fallback_duplicates": 0
-        },
-        "exposure": {
-          "ev_scene": 10.91,
-          "ev_target": -9.97,
-          "ev_applied": -10.01,
-          "pre_exposure": 0.0,
-          "clip_low_pct": 0.0,
-          "clip_high_pct": 0.0
-        }
-      },
-      "17-regression-suite-night-water-shore.png": {
-        "gpu": {
-          "avg_frames": 70,
-          "render_res": "1114x626",
-          "display_res": "1920x1080",
-          "total_ms": 11.99,
-          "passes_ms": {
-            "total": 11.99,
-            "tlas": 0.39,
-            "primary": 0.53,
-            "fogHalf": 1.09,
-            "risPool": 0.08,
-            "restirGi": 0.28,
-            "camMedia": 1.3,
-            "indirect": 6.75,
-            "dlssRr": 1.34,
-            "exposure": 0.04,
-            "hand": 0.05,
-            "bloom": 0.05,
+            "restirGi": 0.45,
+            "camMedia": 0.26,
+            "indirect": 5.46,
+            "dlssRr": 1.36,
+            "rain": 1.72,
+            "exposure": 0.08,
+            "hand": 0.06,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
@@ -706,31 +811,337 @@
           "real_frames": 70,
           "gen_frames": 210,
           "real_fps": 69.9,
-          "present_fps": 279.8,
+          "present_fps": 279.5,
           "interp_ok": 210,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": -0.39,
-          "ev_target": -1.18,
-          "ev_applied": -1.84,
-          "pre_exposure": 0.28,
+          "ev_scene": 10.85,
+          "ev_target": -9.91,
+          "ev_applied": -9.92,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "17-regression-suite-night-water-shore.png": {
+        "gpu": {
+          "avg_frames": 69,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.19,
+          "passes_ms": {
+            "total": 12.19,
+            "tlas": 0.35,
+            "primary": 0.49,
+            "fogHalf": 1.27,
+            "risPool": 0.08,
+            "restirGi": 0.33,
+            "camMedia": 1.33,
+            "indirect": 6.76,
+            "dlssRr": 1.37,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.05
+          }
+        },
+        "fg": {
+          "real_frames": 69,
+          "gen_frames": 207,
+          "real_fps": 68.7,
+          "present_fps": 274.6,
+          "interp_ok": 207,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": -0.63,
+          "ev_target": -1.0,
+          "ev_applied": -1.74,
+          "pre_exposure": 0.3,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
       "18-regression-suite-night-water-underwater.png": {
         "gpu": {
+          "avg_frames": 75,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 10.95,
+          "passes_ms": {
+            "total": 10.95,
+            "tlas": 0.35,
+            "primary": 0.54,
+            "restirGi": 0.18,
+            "indirect": 8.29,
+            "dlssRr": 1.36,
+            "exposure": 0.05,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 75,
+          "gen_frames": 225,
+          "real_fps": 74.8,
+          "present_fps": 299.2,
+          "interp_ok": 225,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": -1.82,
+          "ev_target": -0.61,
+          "ev_applied": -0.74,
+          "pre_exposure": 0.6,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "19-regression-suite-night-water-underwater-falsecolor.png": {
+        "gpu": {
           "avg_frames": 76,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 10.7,
+          "total_ms": 10.88,
           "passes_ms": {
-            "total": 10.7,
-            "tlas": 0.38,
-            "primary": 0.55,
-            "restirGi": 0.18,
-            "indirect": 7.98,
+            "total": 10.88,
+            "tlas": 0.33,
+            "primary": 0.52,
+            "restirGi": 0.17,
+            "indirect": 8.32,
+            "dlssRr": 1.32,
+            "exposure": 0.04,
+            "hand": 0.04,
+            "bloom": 0.04,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 76,
+          "gen_frames": 228,
+          "real_fps": 75.3,
+          "present_fps": 301.1,
+          "interp_ok": 228,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": -1.79,
+          "ev_target": -0.63,
+          "ev_applied": -0.69,
+          "pre_exposure": 0.62,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "20-regression-suite-night-water-halfline.png": {
+        "gpu": {
+          "avg_frames": 71,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 11.75,
+          "passes_ms": {
+            "total": 11.75,
+            "tlas": 0.36,
+            "primary": 0.65,
+            "fogHalf": 1.35,
+            "risPool": 0.11,
+            "restirGi": 0.24,
+            "camMedia": 0.28,
+            "indirect": 7.2,
+            "dlssRr": 1.36,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.05
+          }
+        },
+        "fg": {
+          "real_frames": 72,
+          "gen_frames": 216,
+          "real_fps": 71.1,
+          "present_fps": 284.3,
+          "interp_ok": 216,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": -0.57,
+          "ev_target": -1.05,
+          "ev_applied": -1.06,
+          "pre_exposure": 0.48,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "21-regression-suite-day-underwater-caustics.png": {
+        "gpu": {
+          "avg_frames": 74,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 11.25,
+          "passes_ms": {
+            "total": 11.25,
+            "tlas": 0.36,
+            "primary": 0.56,
+            "restirGi": 0.17,
+            "indirect": 8.57,
+            "dlssRr": 1.36,
+            "exposure": 0.05,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 74,
+          "gen_frames": 222,
+          "real_fps": 73.3,
+          "present_fps": 293.1,
+          "interp_ok": 222,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 10.91,
+          "ev_target": -10.97,
+          "ev_applied": -11.06,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "22-regression-suite-zombie-player-closeup.png": {
+        "gpu": {
+          "avg_frames": 78,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 10.53,
+          "passes_ms": {
+            "total": 10.53,
+            "tlas": 0.26,
+            "primary": 0.43,
+            "fogHalf": 1.4,
+            "risPool": 0.09,
+            "restirGi": 0.45,
+            "camMedia": 0.25,
+            "indirect": 6.07,
+            "dlssRr": 1.37,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 78,
+          "gen_frames": 234,
+          "real_fps": 77.6,
+          "present_fps": 310.5,
+          "interp_ok": 234,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 15.01,
+          "ev_target": -13.48,
+          "ev_applied": -13.57,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "23-regression-suite-skylight-oblique-godrays.png": {
+        "gpu": {
+          "avg_frames": 72,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 11.54,
+          "passes_ms": {
+            "total": 11.54,
+            "tlas": 0.3,
+            "primary": 0.33,
+            "fogHalf": 0.47,
+            "risPool": 0.03,
+            "restirGi": 0.37,
+            "camMedia": 0.25,
+            "indirect": 8.2,
+            "dlssRr": 1.38,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.07
+          }
+        },
+        "fg": {
+          "real_frames": 72,
+          "gen_frames": 216,
+          "real_fps": 71.8,
+          "present_fps": 287.1,
+          "interp_ok": 216,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 3.1,
+          "ev_target": -4.21,
+          "ev_applied": -5.21,
+          "pre_exposure": 0.03,
+          "clip_low_pct": 0.14,
+          "clip_high_pct": 0.0
+        }
+      },
+      "24-regression-suite-skylight-godrays-off.png": {
+        "gpu": {
+          "avg_frames": 73,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 11.42,
+          "passes_ms": {
+            "total": 11.42,
+            "tlas": 0.3,
+            "primary": 0.33,
+            "fogHalf": 0.41,
+            "risPool": 0.03,
+            "restirGi": 0.36,
+            "camMedia": 0.24,
+            "indirect": 8.17,
+            "dlssRr": 1.35,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 73,
+          "gen_frames": 219,
+          "real_fps": 72.3,
+          "present_fps": 289.3,
+          "interp_ok": 219,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 2.5,
+          "ev_target": -3.8,
+          "ev_applied": -4.23,
+          "pre_exposure": 0.05,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "25-regression-suite-lantern-close-halo.png": {
+        "gpu": {
+          "avg_frames": 65,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 13.06,
+          "passes_ms": {
+            "total": 13.06,
+            "tlas": 0.26,
+            "primary": 0.34,
+            "fogHalf": 0.79,
+            "risPool": 0.04,
+            "restirGi": 0.37,
+            "camMedia": 0.25,
+            "indirect": 9.42,
             "dlssRr": 1.37,
             "exposure": 0.04,
             "hand": 0.05,
@@ -739,150 +1150,670 @@
           }
         },
         "fg": {
-          "real_frames": 77,
-          "gen_frames": 231,
-          "real_fps": 76.2,
-          "present_fps": 304.7,
-          "interp_ok": 231,
+          "real_frames": 65,
+          "gen_frames": 195,
+          "real_fps": 64.4,
+          "present_fps": 257.6,
+          "interp_ok": 195,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": -1.97,
-          "ev_target": -0.5,
-          "ev_applied": -0.71,
-          "pre_exposure": 0.61,
+          "ev_scene": 2.28,
+          "ev_target": -3.66,
+          "ev_applied": -3.73,
+          "pre_exposure": 0.08,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
-      "19-regression-suite-night-water-underwater-falsecolor.png": {
+      "26-regression-suite-lantern-close-halo-cones-off.png": {
         "gpu": {
-          "avg_frames": 77,
+          "avg_frames": 68,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 10.72,
+          "total_ms": 12.52,
           "passes_ms": {
-            "total": 10.72,
-            "tlas": 0.38,
-            "primary": 0.56,
-            "restirGi": 0.17,
-            "indirect": 8.03,
-            "dlssRr": 1.35,
+            "total": 12.52,
+            "tlas": 0.26,
+            "primary": 0.33,
+            "fogHalf": 0.31,
+            "risPool": 0.02,
+            "restirGi": 0.36,
+            "camMedia": 0.24,
+            "indirect": 9.41,
+            "dlssRr": 1.36,
             "exposure": 0.04,
             "hand": 0.05,
-            "bloom": 0.05,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 77,
-          "gen_frames": 231,
-          "real_fps": 76.5,
-          "present_fps": 305.9,
-          "interp_ok": 231,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 67.0,
+          "present_fps": 267.8,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": -2.0,
-          "ev_target": -0.49,
-          "ev_applied": -0.62,
-          "pre_exposure": 0.65,
+          "ev_scene": 2.21,
+          "ev_target": -3.61,
+          "ev_applied": -3.66,
+          "pre_exposure": 0.08,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
-      "20-regression-suite-night-water-halfline.png": {
+      "27-regression-suite-outdoor-gap-godrays.png": {
         "gpu": {
-          "avg_frames": 76,
+          "avg_frames": 72,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 10.99,
+          "total_ms": 11.57,
           "passes_ms": {
-            "total": 10.99,
-            "tlas": 0.4,
-            "primary": 0.67,
-            "fogHalf": 1.23,
-            "risPool": 0.09,
-            "restirGi": 0.23,
-            "camMedia": 0.21,
-            "indirect": 6.58,
-            "dlssRr": 1.35,
+            "total": 11.57,
+            "tlas": 0.32,
+            "primary": 0.38,
+            "fogHalf": 0.85,
+            "risPool": 0.04,
+            "restirGi": 0.61,
+            "camMedia": 0.26,
+            "indirect": 7.53,
+            "dlssRr": 1.37,
             "exposure": 0.04,
             "hand": 0.05,
-            "bloom": 0.05,
+            "bloom": 0.04,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 76,
-          "gen_frames": 228,
-          "real_fps": 75.1,
-          "present_fps": 300.5,
-          "interp_ok": 228,
+          "real_frames": 72,
+          "gen_frames": 216,
+          "real_fps": 71.3,
+          "present_fps": 285.3,
+          "interp_ok": 216,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 0.07,
-          "ev_target": -1.53,
-          "ev_applied": -1.5,
-          "pre_exposure": 0.35,
-          "clip_low_pct": 0.0,
-          "clip_high_pct": 0.0
-        }
-      },
-      "21-regression-suite-day-underwater-caustics.png": {
-        "gpu": {
-          "avg_frames": 76,
-          "render_res": "1114x626",
-          "display_res": "1920x1080",
-          "total_ms": 10.91,
-          "passes_ms": {
-            "total": 10.91,
-            "tlas": 0.41,
-            "primary": 0.56,
-            "restirGi": 0.17,
-            "indirect": 8.18,
-            "dlssRr": 1.35,
-            "exposure": 0.04,
-            "hand": 0.05,
-            "bloom": 0.05,
-            "display": 0.06
-          }
-        },
-        "fg": {
-          "real_frames": 76,
-          "gen_frames": 228,
-          "real_fps": 75.5,
-          "present_fps": 302.0,
-          "interp_ok": 228,
-          "fallback_duplicates": 0
-        },
-        "exposure": {
-          "ev_scene": 11.5,
-          "ev_target": -11.47,
-          "ev_applied": -11.6,
+          "ev_scene": 12.08,
+          "ev_target": -10.97,
+          "ev_applied": -10.99,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       },
-      "22-regression-suite-zombie-player-closeup.png": {
+      "28-regression-suite-mouse-whip-disocclusion.png": {
+        "gpu": {
+          "avg_frames": 72,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 11.57,
+          "passes_ms": {
+            "total": 11.57,
+            "tlas": 0.32,
+            "primary": 0.38,
+            "fogHalf": 0.85,
+            "risPool": 0.04,
+            "restirGi": 0.61,
+            "camMedia": 0.26,
+            "indirect": 7.53,
+            "dlssRr": 1.37,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 72,
+          "gen_frames": 216,
+          "real_fps": 71.6,
+          "present_fps": 286.3,
+          "interp_ok": 216,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 12.08,
+          "ev_target": -10.97,
+          "ev_applied": -10.99,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "29-regression-suite-overhang-rain-level-a.png": {
+        "gpu": {
+          "avg_frames": 70,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 11.97,
+          "passes_ms": {
+            "total": 11.97,
+            "tlas": 0.24,
+            "primary": 0.52,
+            "fogHalf": 0.64,
+            "risPool": 0.04,
+            "restirGi": 0.48,
+            "camMedia": 0.25,
+            "indirect": 7.22,
+            "dlssRr": 1.36,
+            "rain": 1.0,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 70,
+          "gen_frames": 210,
+          "real_fps": 69.8,
+          "present_fps": 279.3,
+          "interp_ok": 210,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 9.18,
+          "ev_target": -8.48,
+          "ev_applied": -9.54,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "30-regression-suite-overhang-rain-level-b.png": {
+        "gpu": {
+          "avg_frames": 70,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.01,
+          "passes_ms": {
+            "total": 12.01,
+            "tlas": 0.23,
+            "primary": 0.5,
+            "fogHalf": 0.67,
+            "risPool": 0.07,
+            "restirGi": 0.49,
+            "camMedia": 0.24,
+            "indirect": 6.33,
+            "dlssRr": 1.37,
+            "rain": 1.83,
+            "exposure": 0.09,
+            "hand": 0.06,
+            "bloom": 0.05,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 70,
+          "gen_frames": 210,
+          "real_fps": 69.4,
+          "present_fps": 277.5,
+          "interp_ok": 210,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 9.45,
+          "ev_target": -8.72,
+          "ev_applied": -8.86,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "31-regression-suite-overhang-rain-deep.png": {
+        "gpu": {
+          "avg_frames": 68,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.45,
+          "passes_ms": {
+            "total": 12.45,
+            "tlas": 0.24,
+            "primary": 0.48,
+            "fogHalf": 0.43,
+            "risPool": 0.02,
+            "restirGi": 0.5,
+            "camMedia": 0.25,
+            "indirect": 8.28,
+            "dlssRr": 1.35,
+            "rain": 0.68,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 68,
+          "gen_frames": 204,
+          "real_fps": 67.3,
+          "present_fps": 269.4,
+          "interp_ok": 204,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 8.02,
+          "ev_target": -7.49,
+          "ev_applied": -8.07,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "32-regression-suite-overhang-rain-up-a.png": {
+        "gpu": {
+          "avg_frames": 70,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.02,
+          "passes_ms": {
+            "total": 12.02,
+            "tlas": 0.24,
+            "primary": 0.48,
+            "fogHalf": 0.57,
+            "risPool": 0.03,
+            "restirGi": 0.5,
+            "camMedia": 0.25,
+            "indirect": 7.42,
+            "dlssRr": 1.37,
+            "rain": 0.93,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 70,
+          "gen_frames": 210,
+          "real_fps": 69.5,
+          "present_fps": 277.9,
+          "interp_ok": 210,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 9.28,
+          "ev_target": -8.57,
+          "ev_applied": -8.59,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "33-regression-suite-overhang-rain-up-b.png": {
+        "gpu": {
+          "avg_frames": 71,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 11.7,
+          "passes_ms": {
+            "total": 11.7,
+            "tlas": 0.22,
+            "primary": 0.48,
+            "fogHalf": 0.62,
+            "risPool": 0.03,
+            "restirGi": 0.46,
+            "camMedia": 0.25,
+            "indirect": 7.01,
+            "dlssRr": 1.36,
+            "rain": 1.06,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 72,
+          "gen_frames": 216,
+          "real_fps": 71.1,
+          "present_fps": 284.4,
+          "interp_ok": 216,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 9.55,
+          "ev_target": -8.81,
+          "ev_applied": -8.8,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "34-regression-suite-corner-grazing-45.png": {
+        "gpu": {
+          "avg_frames": 70,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.03,
+          "passes_ms": {
+            "total": 12.03,
+            "tlas": 0.31,
+            "primary": 0.47,
+            "fogHalf": 0.39,
+            "risPool": 0.02,
+            "restirGi": 0.47,
+            "camMedia": 0.25,
+            "indirect": 8.13,
+            "dlssRr": 1.36,
+            "rain": 0.39,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.06,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 70,
+          "gen_frames": 210,
+          "real_fps": 69.3,
+          "present_fps": 277.3,
+          "interp_ok": 210,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 3.99,
+          "ev_target": -4.8,
+          "ev_applied": -6.51,
+          "pre_exposure": 0.01,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "35-regression-suite-overlook-platform-lit.png": {
+        "gpu": {
+          "avg_frames": 69,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.25,
+          "passes_ms": {
+            "total": 12.25,
+            "tlas": 0.23,
+            "primary": 0.49,
+            "fogHalf": 0.59,
+            "risPool": 0.05,
+            "restirGi": 0.52,
+            "camMedia": 0.25,
+            "indirect": 6.55,
+            "dlssRr": 1.36,
+            "rain": 1.94,
+            "exposure": 0.08,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 69,
+          "gen_frames": 207,
+          "real_fps": 68.5,
+          "present_fps": 274.2,
+          "interp_ok": 207,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 10.97,
+          "ev_target": -10.02,
+          "ev_applied": -10.03,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "36-regression-suite-overlook-platform-dv6.png": {
+        "gpu": {
+          "avg_frames": 69,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.29,
+          "passes_ms": {
+            "total": 12.29,
+            "tlas": 0.24,
+            "primary": 0.5,
+            "fogHalf": 0.58,
+            "risPool": 0.06,
+            "restirGi": 0.53,
+            "camMedia": 0.26,
+            "indirect": 6.58,
+            "dlssRr": 1.35,
+            "rain": 1.94,
+            "exposure": 0.08,
+            "hand": 0.03,
+            "bloom": 0.05,
+            "display": 0.06,
+            "copy": 0.02
+          }
+        },
+        "fg": {
+          "real_frames": 69,
+          "gen_frames": 207,
+          "real_fps": 68.1,
+          "present_fps": 272.4,
+          "interp_ok": 207,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 10.97,
+          "ev_target": -10.02,
+          "ev_applied": -10.03,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "37-regression-suite-rain-heightmap-edge.png": {
+        "gpu": {
+          "avg_frames": 73,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 11.46,
+          "passes_ms": {
+            "total": 11.46,
+            "tlas": 0.24,
+            "primary": 0.52,
+            "fogHalf": 0.73,
+            "risPool": 0.07,
+            "restirGi": 0.55,
+            "camMedia": 0.26,
+            "indirect": 5.34,
+            "dlssRr": 1.35,
+            "rain": 2.12,
+            "exposure": 0.09,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 73,
+          "gen_frames": 219,
+          "real_fps": 72.1,
+          "present_fps": 288.3,
+          "interp_ok": 219,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 12.14,
+          "ev_target": -11.03,
+          "ev_applied": -11.03,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "38-regression-suite-halfline-lookdown.png": {
+        "gpu": {
+          "avg_frames": 66,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.82,
+          "passes_ms": {
+            "total": 12.82,
+            "tlas": 0.39,
+            "primary": 0.67,
+            "fogHalf": 0.55,
+            "risPool": 0.03,
+            "restirGi": 0.07,
+            "camMedia": 0.14,
+            "indirect": 9.37,
+            "dlssRr": 1.37,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.05
+          }
+        },
+        "fg": {
+          "real_frames": 66,
+          "gen_frames": 198,
+          "real_fps": 65.7,
+          "present_fps": 263.0,
+          "interp_ok": 198,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 12.18,
+          "ev_target": -11.06,
+          "ev_applied": -11.25,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "39-regression-suite-halfline-lookup.png": {
+        "gpu": {
+          "avg_frames": 78,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 10.51,
+          "passes_ms": {
+            "total": 10.51,
+            "tlas": 0.27,
+            "primary": 0.46,
+            "restirGi": 0.11,
+            "indirect": 8.07,
+            "dlssRr": 1.36,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.07
+          }
+        },
+        "fg": {
+          "real_frames": 78,
+          "gen_frames": 234,
+          "real_fps": 77.8,
+          "present_fps": 311.2,
+          "interp_ok": 234,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 12.07,
+          "ev_target": -11.96,
+          "ev_applied": -11.96,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "40-regression-suite-sunrise-transition-early.png": {
+        "gpu": {
+          "avg_frames": 67,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 12.71,
+          "passes_ms": {
+            "total": 12.71,
+            "tlas": 0.23,
+            "primary": 0.33,
+            "fogHalf": 0.51,
+            "risPool": 0.03,
+            "restirGi": 0.42,
+            "camMedia": 0.24,
+            "indirect": 9.37,
+            "dlssRr": 1.35,
+            "exposure": 0.04,
+            "hand": 0.05,
+            "bloom": 0.05,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.4,
+          "present_fps": 265.5,
+          "interp_ok": 201,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 11.38,
+          "ev_target": -10.38,
+          "ev_applied": -5.62,
+          "pre_exposure": 0.02,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "41-regression-suite-sunrise-transition-settled.png": {
+        "gpu": {
+          "avg_frames": 81,
+          "render_res": "1114x626",
+          "display_res": "1920x1080",
+          "total_ms": 10.01,
+          "passes_ms": {
+            "total": 10.01,
+            "tlas": 0.31,
+            "primary": 0.4,
+            "fogHalf": 1.03,
+            "risPool": 0.1,
+            "restirGi": 0.54,
+            "camMedia": 0.27,
+            "indirect": 5.79,
+            "dlssRr": 1.35,
+            "exposure": 0.03,
+            "hand": 0.05,
+            "bloom": 0.04,
+            "display": 0.06
+          }
+        },
+        "fg": {
+          "real_frames": 81,
+          "gen_frames": 243,
+          "real_fps": 80.7,
+          "present_fps": 322.9,
+          "interp_ok": 243,
+          "fallback_duplicates": 0
+        },
+        "exposure": {
+          "ev_scene": 11.17,
+          "ev_target": -10.19,
+          "ev_applied": -10.21,
+          "pre_exposure": 0.0,
+          "clip_low_pct": 0.0,
+          "clip_high_pct": 0.0
+        }
+      },
+      "01-labpbr-accept-oblique-dry.png": {
         "gpu": {
           "avg_frames": 79,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 10.35,
+          "total_ms": 10.33,
           "passes_ms": {
-            "total": 10.35,
-            "tlas": 0.33,
-            "primary": 0.42,
-            "fogHalf": 1.33,
+            "total": 10.33,
+            "tlas": 0.23,
+            "primary": 0.45,
+            "fogHalf": 0.76,
             "risPool": 0.1,
-            "restirGi": 0.41,
-            "camMedia": 0.24,
-            "indirect": 5.95,
-            "dlssRr": 1.35,
-            "exposure": 0.04,
+            "restirGi": 0.47,
+            "camMedia": 0.26,
+            "indirect": 6.48,
+            "dlssRr": 1.36,
+            "exposure": 0.03,
             "hand": 0.05,
             "bloom": 0.05,
             "display": 0.06
@@ -891,54 +1822,15 @@
         "fg": {
           "real_frames": 79,
           "gen_frames": 237,
-          "real_fps": 78.9,
-          "present_fps": 315.7,
+          "real_fps": 78.6,
+          "present_fps": 314.6,
           "interp_ok": 237,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 15.21,
-          "ev_target": -13.68,
-          "ev_applied": -13.69,
-          "pre_exposure": 0.0,
-          "clip_low_pct": 0.0,
-          "clip_high_pct": 0.0
-        }
-      },
-      "01-labpbr-accept-oblique-dry.png": {
-        "gpu": {
-          "avg_frames": 80,
-          "render_res": "1114x626",
-          "display_res": "1920x1080",
-          "total_ms": 10.2,
-          "passes_ms": {
-            "total": 10.2,
-            "tlas": 0.33,
-            "primary": 0.45,
-            "fogHalf": 0.93,
-            "risPool": 0.07,
-            "restirGi": 0.42,
-            "camMedia": 0.23,
-            "indirect": 6.2,
-            "dlssRr": 1.36,
-            "exposure": 0.04,
-            "hand": 0.05,
-            "bloom": 0.05,
-            "display": 0.06
-          }
-        },
-        "fg": {
-          "real_frames": 80,
-          "gen_frames": 240,
-          "real_fps": 79.6,
-          "present_fps": 318.5,
-          "interp_ok": 240,
-          "fallback_duplicates": 0
-        },
-        "exposure": {
-          "ev_scene": 15.23,
-          "ev_target": -13.71,
-          "ev_applied": -13.79,
+          "ev_scene": 14.59,
+          "ev_target": -13.12,
+          "ev_applied": -13.13,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -946,38 +1838,38 @@
       },
       "02-labpbr-accept-closeup-stone-wood-dry.png": {
         "gpu": {
-          "avg_frames": 74,
+          "avg_frames": 73,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 11.34,
+          "total_ms": 11.5,
           "passes_ms": {
-            "total": 11.34,
-            "tlas": 0.3,
-            "primary": 0.36,
-            "fogHalf": 0.39,
+            "total": 11.5,
+            "tlas": 0.26,
+            "primary": 0.38,
+            "fogHalf": 0.46,
             "risPool": 0.03,
-            "restirGi": 0.4,
-            "camMedia": 0.2,
-            "indirect": 8.1,
-            "dlssRr": 1.35,
-            "exposure": 0.04,
-            "hand": 0.05,
+            "restirGi": 0.41,
+            "camMedia": 0.23,
+            "indirect": 8.15,
+            "dlssRr": 1.36,
+            "exposure": 0.03,
+            "hand": 0.04,
             "bloom": 0.05,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 74,
-          "gen_frames": 222,
-          "real_fps": 73.1,
-          "present_fps": 292.2,
-          "interp_ok": 222,
+          "real_frames": 73,
+          "gen_frames": 219,
+          "real_fps": 72.3,
+          "present_fps": 289.2,
+          "interp_ok": 219,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 14.74,
-          "ev_target": -13.25,
-          "ev_applied": -13.44,
+          "ev_scene": 15.12,
+          "ev_target": -13.59,
+          "ev_applied": -13.48,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -988,17 +1880,17 @@
           "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.64,
+          "total_ms": 12.75,
           "passes_ms": {
-            "total": 12.64,
-            "tlas": 0.35,
-            "primary": 0.48,
-            "fogHalf": 0.44,
-            "risPool": 0.03,
-            "restirGi": 0.24,
-            "camMedia": 0.36,
-            "indirect": 9.18,
-            "dlssRr": 1.34,
+            "total": 12.75,
+            "tlas": 0.22,
+            "primary": 0.49,
+            "fogHalf": 0.53,
+            "risPool": 0.05,
+            "restirGi": 0.25,
+            "camMedia": 0.4,
+            "indirect": 9.24,
+            "dlssRr": 1.35,
             "exposure": 0.04,
             "hand": 0.05,
             "bloom": 0.05,
@@ -1008,15 +1900,15 @@
         "fg": {
           "real_frames": 67,
           "gen_frames": 201,
-          "real_fps": 66.6,
-          "present_fps": 266.4,
+          "real_fps": 66.3,
+          "present_fps": 265.0,
           "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 14.41,
-          "ev_target": -12.97,
-          "ev_applied": -12.99,
+          "ev_scene": 14.89,
+          "ev_target": -13.38,
+          "ev_applied": -13.35,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -1027,17 +1919,17 @@
           "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.6,
+          "total_ms": 12.73,
           "passes_ms": {
-            "total": 12.6,
-            "tlas": 0.34,
-            "primary": 0.48,
-            "fogHalf": 0.44,
-            "risPool": 0.04,
-            "restirGi": 0.24,
-            "camMedia": 0.36,
-            "indirect": 9.16,
-            "dlssRr": 1.34,
+            "total": 12.73,
+            "tlas": 0.23,
+            "primary": 0.49,
+            "fogHalf": 0.53,
+            "risPool": 0.06,
+            "restirGi": 0.25,
+            "camMedia": 0.4,
+            "indirect": 9.19,
+            "dlssRr": 1.37,
             "exposure": 0.04,
             "hand": 0.02,
             "bloom": 0.05,
@@ -1048,15 +1940,15 @@
         "fg": {
           "real_frames": 67,
           "gen_frames": 201,
-          "real_fps": 66.7,
-          "present_fps": 267.0,
+          "real_fps": 66.2,
+          "present_fps": 264.7,
           "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 14.42,
-          "ev_target": -12.98,
-          "ev_applied": -12.98,
+          "ev_scene": 15.02,
+          "ev_target": -13.49,
+          "ev_applied": -13.45,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -1064,19 +1956,19 @@
       },
       "05-labpbr-accept-debug-roughness-dry.png": {
         "gpu": {
-          "avg_frames": 68,
+          "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.55,
+          "total_ms": 12.67,
           "passes_ms": {
-            "total": 12.55,
-            "tlas": 0.32,
-            "primary": 0.47,
-            "fogHalf": 0.43,
-            "risPool": 0.04,
-            "restirGi": 0.24,
-            "camMedia": 0.35,
-            "indirect": 9.18,
+            "total": 12.67,
+            "tlas": 0.23,
+            "primary": 0.49,
+            "fogHalf": 0.52,
+            "risPool": 0.05,
+            "restirGi": 0.25,
+            "camMedia": 0.42,
+            "indirect": 9.19,
             "dlssRr": 1.34,
             "exposure": 0.03,
             "bloom": 0.04,
@@ -1085,17 +1977,17 @@
           }
         },
         "fg": {
-          "real_frames": 68,
-          "gen_frames": 204,
-          "real_fps": 67.1,
-          "present_fps": 268.5,
-          "interp_ok": 204,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.8,
+          "present_fps": 267.0,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 14.43,
-          "ev_target": -12.99,
-          "ev_applied": -12.99,
+          "ev_scene": 15.09,
+          "ev_target": -13.56,
+          "ev_applied": -13.54,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -1103,38 +1995,38 @@
       },
       "06-labpbr-accept-debug-specular-dry.png": {
         "gpu": {
-          "avg_frames": 68,
+          "avg_frames": 67,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.55,
+          "total_ms": 12.71,
           "passes_ms": {
-            "total": 12.55,
-            "tlas": 0.32,
-            "primary": 0.48,
-            "fogHalf": 0.42,
-            "risPool": 0.04,
-            "restirGi": 0.23,
-            "camMedia": 0.36,
-            "indirect": 9.16,
-            "dlssRr": 1.34,
-            "exposure": 0.03,
-            "bloom": 0.05,
+            "total": 12.71,
+            "tlas": 0.23,
+            "primary": 0.49,
+            "fogHalf": 0.52,
+            "risPool": 0.07,
+            "restirGi": 0.24,
+            "camMedia": 0.41,
+            "indirect": 9.21,
+            "dlssRr": 1.36,
+            "exposure": 0.04,
+            "bloom": 0.04,
             "display": 0.06,
             "copy": 0.03
           }
         },
         "fg": {
-          "real_frames": 68,
-          "gen_frames": 204,
-          "real_fps": 67.3,
-          "present_fps": 269.2,
-          "interp_ok": 204,
+          "real_frames": 67,
+          "gen_frames": 201,
+          "real_fps": 66.5,
+          "present_fps": 266.0,
+          "interp_ok": 201,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 14.44,
-          "ev_target": -12.99,
-          "ev_applied": -12.99,
+          "ev_scene": 15.09,
+          "ev_target": -13.56,
+          "ev_applied": -13.56,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -1142,21 +2034,21 @@
       },
       "07-labpbr-accept-oblique-rain-wet.png": {
         "gpu": {
-          "avg_frames": 70,
+          "avg_frames": 69,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 12.14,
+          "total_ms": 12.34,
           "passes_ms": {
-            "total": 12.14,
-            "tlas": 0.33,
-            "primary": 0.53,
-            "fogHalf": 0.89,
-            "risPool": 0.06,
-            "restirGi": 0.49,
-            "camMedia": 0.23,
-            "indirect": 6.58,
-            "dlssRr": 1.34,
-            "rain": 1.42,
+            "total": 12.34,
+            "tlas": 0.23,
+            "primary": 0.55,
+            "fogHalf": 0.71,
+            "risPool": 0.08,
+            "restirGi": 0.55,
+            "camMedia": 0.26,
+            "indirect": 6.91,
+            "dlssRr": 1.35,
+            "rain": 1.44,
             "exposure": 0.08,
             "hand": 0.05,
             "bloom": 0.05,
@@ -1164,17 +2056,17 @@
           }
         },
         "fg": {
-          "real_frames": 70,
-          "gen_frames": 210,
-          "real_fps": 69.2,
-          "present_fps": 277.0,
-          "interp_ok": 210,
+          "real_frames": 69,
+          "gen_frames": 207,
+          "real_fps": 68.0,
+          "present_fps": 272.0,
+          "interp_ok": 207,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 10.52,
-          "ev_target": -9.63,
-          "ev_applied": -10.07,
+          "ev_scene": 10.36,
+          "ev_target": -9.49,
+          "ev_applied": -9.87,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -1182,39 +2074,39 @@
       },
       "08-labpbr-accept-debug-roughness-wet.png": {
         "gpu": {
-          "avg_frames": 71,
+          "avg_frames": 69,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 11.88,
+          "total_ms": 12.22,
           "passes_ms": {
-            "total": 11.88,
-            "tlas": 0.33,
-            "primary": 0.5,
-            "fogHalf": 0.86,
-            "risPool": 0.06,
-            "restirGi": 0.49,
-            "camMedia": 0.24,
-            "indirect": 6.58,
-            "dlssRr": 1.34,
-            "rain": 1.22,
-            "exposure": 0.07,
+            "total": 12.22,
+            "tlas": 0.23,
+            "primary": 0.56,
+            "fogHalf": 0.68,
+            "risPool": 0.09,
+            "restirGi": 0.54,
+            "camMedia": 0.25,
+            "indirect": 6.83,
+            "dlssRr": 1.36,
+            "rain": 1.43,
+            "exposure": 0.08,
             "hand": 0.04,
-            "bloom": 0.04,
+            "bloom": 0.05,
             "display": 0.06
           }
         },
         "fg": {
-          "real_frames": 71,
-          "gen_frames": 213,
-          "real_fps": 70.5,
-          "present_fps": 281.9,
-          "interp_ok": 213,
+          "real_frames": 69,
+          "gen_frames": 207,
+          "real_fps": 68.4,
+          "present_fps": 273.5,
+          "interp_ok": 207,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 10.52,
-          "ev_target": -9.63,
-          "ev_applied": -9.89,
+          "ev_scene": 10.38,
+          "ev_target": -9.51,
+          "ev_applied": -9.72,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -1222,39 +2114,39 @@
       },
       "09-labpbr-accept-debug-specular-wet.png": {
         "gpu": {
-          "avg_frames": 71,
+          "avg_frames": 69,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 11.88,
+          "total_ms": 12.21,
           "passes_ms": {
-            "total": 11.88,
-            "tlas": 0.31,
-            "primary": 0.53,
-            "fogHalf": 0.85,
-            "risPool": 0.06,
-            "restirGi": 0.48,
-            "camMedia": 0.24,
-            "indirect": 6.62,
-            "dlssRr": 1.34,
-            "rain": 1.23,
+            "total": 12.21,
+            "tlas": 0.24,
+            "primary": 0.52,
+            "fogHalf": 0.69,
+            "risPool": 0.08,
+            "restirGi": 0.54,
+            "camMedia": 0.26,
+            "indirect": 6.86,
+            "dlssRr": 1.35,
+            "rain": 1.43,
             "exposure": 0.07,
-            "bloom": 0.04,
-            "display": 0.06,
+            "bloom": 0.05,
+            "display": 0.07,
             "copy": 0.03
           }
         },
         "fg": {
-          "real_frames": 71,
-          "gen_frames": 213,
-          "real_fps": 70.5,
-          "present_fps": 282.0,
-          "interp_ok": 213,
+          "real_frames": 69,
+          "gen_frames": 207,
+          "real_fps": 68.9,
+          "present_fps": 275.6,
+          "interp_ok": 207,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 10.55,
-          "ev_target": -9.66,
-          "ev_applied": -9.8,
+          "ev_scene": 10.4,
+          "ev_target": -9.53,
+          "ev_applied": -9.64,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
@@ -1262,21 +2154,21 @@
       },
       "10-labpbr-accept-closeup-stone-wood-wet.png": {
         "gpu": {
-          "avg_frames": 65,
+          "avg_frames": 64,
           "render_res": "1114x626",
           "display_res": "1920x1080",
-          "total_ms": 13.07,
+          "total_ms": 13.44,
           "passes_ms": {
-            "total": 13.07,
-            "tlas": 0.32,
-            "primary": 0.46,
-            "fogHalf": 0.39,
+            "total": 13.44,
+            "tlas": 0.22,
+            "primary": 0.53,
+            "fogHalf": 0.43,
             "risPool": 0.03,
-            "restirGi": 0.49,
-            "camMedia": 0.2,
-            "indirect": 8.77,
-            "dlssRr": 1.34,
-            "rain": 0.82,
+            "restirGi": 0.56,
+            "camMedia": 0.23,
+            "indirect": 8.76,
+            "dlssRr": 1.33,
+            "rain": 1.09,
             "exposure": 0.06,
             "hand": 0.05,
             "bloom": 0.05,
@@ -1284,23 +2176,24 @@
           }
         },
         "fg": {
-          "real_frames": 65,
-          "gen_frames": 195,
-          "real_fps": 64.8,
-          "present_fps": 259.3,
-          "interp_ok": 195,
+          "real_frames": 64,
+          "gen_frames": 192,
+          "real_fps": 63.2,
+          "present_fps": 253.0,
+          "interp_ok": 192,
           "fallback_duplicates": 0
         },
         "exposure": {
-          "ev_scene": 9.37,
-          "ev_target": -8.65,
-          "ev_applied": -8.77,
+          "ev_scene": 9.45,
+          "ev_target": -8.72,
+          "ev_applied": -8.84,
           "pre_exposure": 0.0,
           "clip_low_pct": 0.0,
           "clip_high_pct": 0.0
         }
       }
     },
+    "segments": {},
     "rt_exceptions": []
   }
 }
