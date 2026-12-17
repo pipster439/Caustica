@@ -652,7 +652,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
         float3 p = hitPos + n * SURF_BIAS;
         float3 v = -rd; // view direction (toward the camera / incoming ray)
 
-        bool localRisOn = risOn && !farLod;
+        bool localRisOn = risOn && (!farLod || (bounce == 0 && hitDepth == 0));
         bool gateEmitter = localRisOn && emitterInList;
         if (!skipDirectLighting && emission > 0.0 && (!gateEmitter || showCelestial)) {
             L += throughput * albedo * emission;
@@ -818,7 +818,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
         // estimate once. Invalid non-owner records fall back to the main-path bounce-1 direct lighting
         // below instead of darkening silhouettes or freshly reset frames.
         bool giCoveredDiffuse = false;
-        if (restirGiActive() && bounce == 0 && hitDepth == 0 && !farLod && maxBounces >= 1
+        if (restirGiActive() && bounce == 0 && hitDepth == 0 && maxBounces >= 1
                 && luminance(diffAlb) > 1.0e-4 && !exactSpecular) {
             bool giCovered = false;
             float3 giRadiance = float3(0.0);

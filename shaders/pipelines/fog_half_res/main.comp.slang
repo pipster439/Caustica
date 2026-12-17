@@ -92,7 +92,11 @@ FogShadowVisibility fogShadowVisibility(float3 origin, float3 dir, float tmax, b
         ConstPtr<float2> uvs = ConstPtr<float2>(sec.uvAddr);
         float2 uv = bary.x * uvs[3u * tri + 0u] + bary.y * uvs[3u * tri + 1u]
                 + bary.z * uvs[3u * tri + 2u];
-        if (blockAlbedoAtlas.SampleLevel(uv, 0.0).a < FOG_ALPHA_CUTOFF) {
+        uint atlasW, atlasH;
+        blockAlbedoAtlas.GetDimensions(atlasW, atlasH);
+        float2 atlasSize = float2(atlasW, atlasH);
+        float2 texelCenterUv = (floor(uv * atlasSize) + 0.5) / atlasSize;
+        if (blockAlbedoAtlas.SampleLevel(texelCenterUv, 0.0).a < FOG_ALPHA_CUTOFF) {
             continue;
         }
         result.transmittance = float3(0.0);
@@ -217,20 +221,32 @@ void main(uint3 groupId : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 
     float3 fogRadianceAces = float3(0.0);
     float fogTransmittance = 1.0;
+    bool cloudsOn = weatherCloudsEnabled(worldPush);
+    float cloudEntry = cloudsOn
+            ? weatherNearestCloudEntryDistance(camOrigin, camDir, tScene, worldPush)
+            : tScene;
     if (weatherAnyFogEnabled(worldPush)) {
-        float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
-        WeatherFogSample fog = fogHalfResMarch(camOrigin, camDir, 0.0, fogLimit,
+        // Integrate foreground fog up to the cloud base (without clamping to weatherFog.w) so the
+        // closed-form analytic tail seamlessly bridges fogMaxDistance up to grazing low cloud bases.
+        WeatherFogSample fog = fogHalfResMarch(camOrigin, camDir, 0.0, cloudEntry,
                 allowShafts, effectiveFogQuality);
-        float3 shafts = fogHalfResShafts(camOrigin, camDir, 0.0, tScene,
+        float3 shafts = fogHalfResShafts(camOrigin, camDir, 0.0, cloudEntry,
                 allowShafts, effectiveGodQuality);
         fogRadianceAces = bt709ToAcesCg(fog.color + shafts);
         fogTransmittance = fog.transmittance;
     }
     WeatherMediaAces merged;
-    if (weatherCloudsEnabled(worldPush)) {
+    if (cloudsOn) {
         WeatherMediaSample clouds = weatherCompositeSegmentCloudOnlyAt(camOrigin, camDir, tScene,
                 worldPush, fogPathSky, fogPathCelestialLight, rayConeSpread, skyViewLut,
                 pc.dynamicLightAddr, cloudTransmittanceMap, pc.worldPushAddr, halfPix);
+        if (cloudEntry < tScene - 1.0e-3 && clouds.transmittance > 0.01) {
+            WeatherFogSample backFog = weatherAnalyticFogSegment(camOrigin, camDir, cloudEntry,
+                    tScene, worldPush, fogPathSky, fogPathCelestialLight, skyViewLut,
+                    cloudTransmittanceMap);
+            clouds.color += clouds.transmittance * backFog.color;
+            clouds.transmittance *= backFog.transmittance;
+        }
         merged = weatherMergeFogCloudsAces(fogRadianceAces, fogTransmittance, clouds,
                 camOrigin, worldPush);
     } else {

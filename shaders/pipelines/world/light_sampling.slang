@@ -158,9 +158,12 @@ public float proposalPdf(LightSampleEnv env, Light light, float3 le, LightGridCe
     float localPdf = 0.0;
     if (localProbability > 0.0 && power > 0.0) {
         int3 delta = lightSectionCoord(light) - cellCoord;
-        if (all(abs(delta) <= int3(2, 2, 2))) {
+        int3 absDelta = abs(delta);
+        int chebyshev = max(absDelta.x, max(absDelta.y, absDelta.z));
+        if (chebyshev <= 3) {
+            float shellTaper = chebyshev >= 3 ? 0.30 : (chebyshev == 2 ? 0.70 : 1.0);
             float3 deltaF = float3(delta);
-            localPdf = power * cell.invWeightSum / max(1.0, dot(deltaF, deltaF));
+            localPdf = power * shellTaper * cell.invWeightSum / max(1.0, dot(deltaF, deltaF));
         }
     }
     return localProbability * localPdf + (1.0 - localProbability) * globalPdf;

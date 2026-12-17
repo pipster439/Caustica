@@ -1203,7 +1203,7 @@ public final class CausticaConfig {
                     bool("caustica.rt.weather.caveDust.enabled", "fog.cave-dust.enabled", true);
             public static final FloatSetting CAVE_DUST_DENSITY =
                     clampedFloat("caustica.rt.weather.caveDust.density", "fog.cave-dust.density",
-                            0.012f, 0.0f, 0.1f);
+                            0.0035f, 0.0f, 0.1f);
             public static final BooleanSetting GODRAYS_ENABLED =
                     bool("caustica.rt.weather.godRays.enabled", "fog.god-rays.enabled", true);
             /** 0 = Low (2 shadow samples), 1 = Medium (4), 2 = High (8). */

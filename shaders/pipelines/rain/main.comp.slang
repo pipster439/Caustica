@@ -12,6 +12,7 @@ static const uint RAIN_FLAG_SKY_LUT = 1u << 31u;
 static const uint RAIN_FLAG_TRANSMITTANCE_LUT = 1u << 30u;
 static const uint RAIN_WORLD_FLAG_CLOUDS = 1u << 8u;
 static const uint DYNAMIC_LIGHT_ACTIVE = 1u;
+static const uint DYNAMIC_LIGHT_SOURCE_HELD = 1u << 3u;
 static const float RAIN_HALF_MAX = 65504.0;
 static const int RAIN_HEIGHTMAP_SIZE = 256;
 static const int RAIN_HEIGHTMAP_HALF = 128;
@@ -31,12 +32,11 @@ static const float RAIN_LIGHT_MIN_DISTANCE_SQ = 0.0625;
 // a white emitter. Ambient is a radiance term and uses the albedo without the pi denominator.
 static const float RAIN_LIGHT_RESPONSE = 0.0127;
 static const float RAIN_AMBIENT_RESPONSE = 0.22;
-// Snowflakes are near-white diffuse scatterers (albedo ~0.9), so their ambient and local-light
-// response is much higher than a thin water filament's. Direct sun/moon illumination is forward
-// biased so both rain and snow brighten into a glint when looking toward the celestial body.
-static const float SNOW_LIGHT_RESPONSE = 0.24;
-static const float SNOW_AMBIENT_RESPONSE = 0.72;
-static const float SNOW_CELESTIAL_RESPONSE = 0.035;
+// Snowflakes scatter local light softly near lanterns/torches without blowing out into glaring
+// bokeh discs across the night sky; sky ambient and subtle celestial glint remain dominant.
+static const float SNOW_LIGHT_RESPONSE = 0.008;
+static const float SNOW_AMBIENT_RESPONSE = 0.62;
+static const float SNOW_CELESTIAL_RESPONSE = 0.032;
 static const float RAIN_CELESTIAL_RESPONSE = 0.012;
 static const float3 SNOW_PARTICLE_TINT = float3(0.93, 0.96, 1.0);
 // Streaks overlap across bands and screen-space cells. Normalising their accumulated coverage and
@@ -44,10 +44,10 @@ static const float3 SNOW_PARTICLE_TINT = float3(0.93, 0.96, 1.0);
 // making the thin filaments readable.
 static const float RAIN_STREAK_RESPONSE = 0.90;
 static const float RAIN_SPLASH_RESPONSE = 0.11;
-static const float SNOW_PARTICLE_RESPONSE = 0.86;
+static const float SNOW_PARTICLE_RESPONSE = 0.84;
 // A streak below a few pixels reads as noise instead of motion-blurred rain. The physical
 // projection is preserved above this floor; only near-parallel view/velocity pairs are widened.
-static const float RAIN_STREAK_MIN_PIXELS = 16.0;
+static const float RAIN_STREAK_MIN_PIXELS = 14.0;
 
 float rainHash22Component(float2 p, float salt) {
     return rainHash21(p + float2(salt, salt * 1.61803398875));
@@ -114,8 +114,86 @@ int rainShadowSteps(int quality) {
     return quality <= 0 ? 3 : (quality == 1 ? 5 : 7);
 }
 
-float3 rainStaticLightAt(float3 rebasedPosition, float3 viewDir, WorldPush push,
-                         float2 seedCell, int samples, float response) {
+bool rainHeightmapTop(float3 rebasedPosition, WorldPush push, out float topY) {
+    if (pc.heightmapAddr == 0) {
+        topY = 0.0;
+        return false;
+    }
+    float2 center = floor(push.camOffset.xz / float(RAIN_HEIGHTMAP_SNAP))
+            * float(RAIN_HEIGHTMAP_SNAP);
+    int2 cell = int2(floor(rebasedPosition.xz)) - int2(center) + int2(RAIN_HEIGHTMAP_HALF);
+    if (cell.x < 0 || cell.y < 0 || cell.x >= RAIN_HEIGHTMAP_SIZE || cell.y >= RAIN_HEIGHTMAP_SIZE) {
+        topY = 0.0;
+        return false;
+    }
+    int top = ConstPtr<int>(pc.heightmapAddr)[
+            uint(cell.y) * uint(RAIN_HEIGHTMAP_SIZE) + uint(cell.x)];
+    if (top == RAIN_HEIGHTMAP_EMPTY) {
+        topY = 0.0;
+        return false;
+    }
+    topY = float(top);
+    return true;
+}
+
+float rainColumnOpenCellWeight(int2 cell, float worldY) {
+    if (cell.x < 0 || cell.y < 0 || cell.x >= RAIN_HEIGHTMAP_SIZE || cell.y >= RAIN_HEIGHTMAP_SIZE) {
+        return 1.0;
+    }
+    int top = ConstPtr<int>(pc.heightmapAddr)[
+            uint(cell.y) * uint(RAIN_HEIGHTMAP_SIZE) + uint(cell.x)];
+    if (top == RAIN_HEIGHTMAP_EMPTY) {
+        return 1.0;
+    }
+    return smoothstep(-0.35, 0.65, worldY - float(top));
+}
+
+// Continuous bilinear + vertical roof openness in [0, 1] so precipitation fades smoothly across
+// eaves and roof edges instead of snapping off at hard 1-block grid boundaries.
+float rainColumnOpenWeight(float3 rebasedPosition, RainState weather, WorldPush push) {
+    if (pc.heightmapAddr == 0) {
+        return 1.0;
+    }
+    float2 center = floor(push.camOffset.xz / float(RAIN_HEIGHTMAP_SNAP))
+            * float(RAIN_HEIGHTMAP_SNAP);
+    float2 gridPos = rebasedPosition.xz - center + float(RAIN_HEIGHTMAP_HALF) - 0.5;
+    int2 baseCell = int2(floor(gridPos));
+    float2 f = saturate(gridPos - float2(baseCell));
+    float worldY = rebasedPosition.y + weather.occlusion.y;
+    float w00 = rainColumnOpenCellWeight(baseCell + int2(0, 0), worldY);
+    float w10 = rainColumnOpenCellWeight(baseCell + int2(1, 0), worldY);
+    float w01 = rainColumnOpenCellWeight(baseCell + int2(0, 1), worldY);
+    float w11 = rainColumnOpenCellWeight(baseCell + int2(1, 1), worldY);
+    return lerp(lerp(w00, w10, f.x), lerp(w01, w11, f.x), f.y);
+}
+
+float rainColumnOpenFastWeight(float3 rebasedPosition, RainState weather, WorldPush push) {
+    if (pc.heightmapAddr == 0) {
+        return 1.0;
+    }
+    float2 center = floor(push.camOffset.xz / float(RAIN_HEIGHTMAP_SNAP))
+            * float(RAIN_HEIGHTMAP_SNAP);
+    int2 cell = int2(floor(rebasedPosition.xz)) - int2(center) + int2(RAIN_HEIGHTMAP_HALF);
+    return rainColumnOpenCellWeight(cell, rebasedPosition.y + weather.occlusion.y);
+}
+
+// Cheap single-cell heightmap checks at the light and midpoint so lights sealed indoors behind
+// roofs/walls do not flood outdoor snow/rain across the night sky.
+float rainLocalLightVisibility(float3 lightRebasedPos, float3 particleRebasedPos,
+                               RainState weather, WorldPush push) {
+    if (pc.heightmapAddr == 0) {
+        return 1.0;
+    }
+    float lightOpen = rainColumnOpenFastWeight(lightRebasedPos + float3(0.0, 0.35, 0.0), weather, push);
+    if (lightOpen <= 1.0e-4) {
+        return 0.0;
+    }
+    float3 midPos = lerp(lightRebasedPos, particleRebasedPos, 0.45);
+    return min(lightOpen, rainColumnOpenFastWeight(midPos, weather, push));
+}
+
+float3 rainStaticLightAt(float3 rebasedPosition, float3 viewDir, RainState weather, WorldPush push,
+                         float2 seedCell, int samples, float response, bool softParticleFalloff) {
     float3 result = float3(0.0);
     if (pc.lightBufAddr == 0 || pc.lightGridCellAddr == 0 || pc.lightGridSpanAddr == 0
             || pc.lightLocalAliasAddr == 0
@@ -144,7 +222,6 @@ float3 rainStaticLightAt(float3 rebasedPosition, float3 viewDir, WorldPush push,
     // seed keeps every pixel on a streak or flake illuminated consistently while cutting hash work.
     ConstPtr<LightGridSpan> spans = ConstPtr<LightGridSpan>(pc.lightGridSpanAddr);
     ConstPtr<LightAlias> localAliases = ConstPtr<LightAlias>(pc.lightLocalAliasAddr);
-    float3 sectionCoord = float3(coord);
     int sampleCount = max(samples, 1);
     float baseSpan = rainRandom(seedCell, 3.0);
     float baseAliasSpan = rainRandom(seedCell, 5.0);
@@ -186,7 +263,8 @@ float3 rainStaticLightAt(float3 rebasedPosition, float3 viewDir, WorldPush push,
         if ((light.section & 0x40000000u) != 0u) {
             lightNormal = -lightNormal;
         }
-        float3 toLight = light.pos + push.lightRebase.xyz - rebasedPosition;
+        float3 lightPos = light.pos + push.lightRebase.xyz;
+        float3 toLight = lightPos - rebasedPosition;
         float distanceSquared = dot(toLight, toLight);
         if (distanceSquared <= 1.0e-6) {
             continue;
@@ -196,22 +274,40 @@ float3 rainStaticLightAt(float3 rebasedPosition, float3 viewDir, WorldPush push,
         if (cosLight <= 0.0) {
             continue;
         }
-        float3 delta = float3(rainLightSectionCoord(light)) - sectionCoord;
+        int3 deltaI = rainLightSectionCoord(light) - coord;
+        int3 absDelta = abs(deltaI);
+        int chebyshev = max(absDelta.x, max(absDelta.y, absDelta.z));
+        if (chebyshev > 3) {
+            continue;
+        }
+        float shellTaper = chebyshev >= 3 ? 0.30 : (chebyshev == 2 ? 0.70 : 1.0);
+        float3 delta = float3(deltaI);
         float sectionDistanceSquared = max(1.0, dot(delta, delta));
-        float proposalPdf = area * luminanceValue * cell.invWeightSum
+        float proposalPdf = area * luminanceValue * shellTaper * cell.invWeightSum
                 / sectionDistanceSquared;
         if (proposalPdf <= 1.0e-20) {
             continue;
         }
-        float forward = 0.25 + 0.75 * saturate(dot(-wi, viewDir));
-        float falloffDistanceSquared = max(distanceSquared, RAIN_LIGHT_MIN_DISTANCE_SQ);
-        result += le * (area * cosLight * forward / falloffDistanceSquared)
+        float vis = softParticleFalloff
+                ? rainLocalLightVisibility(lightPos, rebasedPosition, weather, push) : 1.0;
+        if (vis <= 1.0e-4) {
+            continue;
+        }
+        float forward = softParticleFalloff
+                ? (0.45 + 0.35 * saturate(dot(-wi, viewDir)))
+                : (0.25 + 0.75 * saturate(dot(-wi, viewDir)));
+        float minDistSq = softParticleFalloff ? 1.5 : RAIN_LIGHT_MIN_DISTANCE_SQ;
+        float falloffDistanceSquared = max(distanceSquared, minDistSq);
+        float distFade = softParticleFalloff
+                ? exp(-sqrt(distanceSquared) * 0.14) : 1.0;
+        result += le * (area * cosLight * forward * vis * distFade / falloffDistanceSquared)
                 / proposalPdf;
     }
     return result * response / float(sampleCount);
 }
 
-float3 rainDynamicLightAt(float3 rebasedPosition, float3 viewDir, WorldPush push, float response) {
+float3 rainDynamicLightAt(float3 rebasedPosition, float3 viewDir, RainState weather, WorldPush push,
+                          float response, bool softParticleFalloff) {
     float3 result = float3(0.0);
     uint count = min(push.dynamicLightState.x, push.dynamicLightState.y);
     if (pc.dynamicLightAddr == 0 || count == 0u) {
@@ -233,11 +329,29 @@ float3 rainDynamicLightAt(float3 rebasedPosition, float3 viewDir, WorldPush push
         if (distance >= light.radius) {
             continue;
         }
-        float window = 1.0 - smoothstep(0.80, 1.0, distance / light.radius);
+        float ratio = saturate(distance / light.radius);
+        float r2 = ratio * ratio;
+        float wHalf = saturate(1.0 - r2 * r2);
+        float window = wHalf * wHalf;
         float3 wi = toLight / distance;
-        float falloffDistanceSquared = max(distanceSquared, RAIN_LIGHT_MIN_DISTANCE_SQ);
-        float forward = 0.25 + 0.75 * saturate(dot(-wi, viewDir));
-        result += light.intensity * (window * forward / falloffDistanceSquared) * response;
+        bool isHeld = (light.flags & DYNAMIC_LIGHT_SOURCE_HELD) != 0u;
+        float vis = softParticleFalloff
+                ? rainLocalLightVisibility(light.pos, rebasedPosition, weather, push) : 1.0;
+        if (vis <= 1.0e-4) {
+            continue;
+        }
+        float minDistSq = softParticleFalloff ? (isHeld ? 2.5 : 1.25) : RAIN_LIGHT_MIN_DISTANCE_SQ;
+        float falloffDistanceSquared = max(distanceSquared, minDistSq);
+        float forward = (softParticleFalloff || isHeld)
+                ? (0.45 + 0.25 * saturate(dot(-wi, viewDir)))
+                : (0.25 + 0.75 * saturate(dot(-wi, viewDir)));
+        // Attenuate distant held-light glare on snow/rain so offhand glowstone does not light up
+        // flakes across the entire night sky into bright bokeh orbs.
+        float distanceAtten = softParticleFalloff
+                ? exp(-distance * (isHeld ? 0.48 : 0.18)) * (isHeld ? 0.16 : 1.0)
+                : 1.0;
+        result += light.intensity * (window * forward * vis * distanceAtten / falloffDistanceSquared)
+                * response;
     }
     return result;
 }
@@ -264,15 +378,26 @@ float3 rainSkyAmbient(float3 direction, SkyState state, WorldPush push) {
     return bt709ToAcesCg(clamp(color, float3(0.0), float3(RAIN_HALF_MAX)));
 }
 
-float3 rainLightAt(float3 cameraRelative, float3 viewDir, WorldPush push,
+float3 rainLightAt(float3 cameraRelative, float3 viewDir, RainState weather, WorldPush push,
                    float3 sharedAmbient, float3 sharedFlashBase,
                    float2 seedCell, int staticSamples, float ambientResponse,
-                   float localResponse) {
+                   float localResponse, bool softParticleFalloff) {
     float3 rebasedPosition = cameraRelative + push.camOffset;
-    return sharedAmbient * ambientResponse + sharedFlashBase * localResponse
-            + rainStaticLightAt(rebasedPosition, viewDir, push, seedCell,
-                    staticSamples, localResponse)
-            + rainDynamicLightAt(rebasedPosition, viewDir, push, localResponse);
+    float3 localLight = rainStaticLightAt(rebasedPosition, viewDir, weather, push, seedCell,
+            staticSamples, localResponse, softParticleFalloff)
+            + rainDynamicLightAt(rebasedPosition, viewDir, weather, push, localResponse,
+                    softParticleFalloff);
+    if (softParticleFalloff) {
+        // Exposure-relative C1 knee keeps snow/rain near bright emitters gently warm instead of
+        // clipping into blinding HDR bloom discs at night.
+        float lum = dot(localLight, ACESCG_LUMA);
+        float knee = 0.22 / max(push.preExposure, 1.0e-6);
+        if (lum > knee && lum > 1.0e-6) {
+            float excess = lum / knee - 1.0;
+            localLight *= (knee * (1.0 + excess / (1.0 + excess))) / lum;
+        }
+    }
+    return sharedAmbient * ambientResponse + sharedFlashBase * localResponse + localLight;
 }
 
 // Direct sun/moon irradiance for particle glint. When the transmittance LUT is bound, reuse the
@@ -328,49 +453,22 @@ bool rainProject(WorldPush push, float3 cameraRelative, float2 displaySize,
     return true;
 }
 
-float rainCapsuleDistance(float2 point, float2 a, float2 b) {
+float rainCapsuleDistance(float2 point, float2 a, float2 b, out float alongT) {
     float2 pa = point - a;
     float2 ba = b - a;
     float denominator = max(dot(ba, ba), 1.0e-6);
-    float t = saturate(dot(pa, ba) / denominator);
-    return length(pa - ba * t);
+    alongT = saturate(dot(pa, ba) / denominator);
+    return length(pa - ba * alongT);
 }
 
 float rainCapsuleCoverage(float distance, float radius) {
-    float aa = max(0.65, radius * 0.35);
+    float aa = max(0.75, radius * 0.40);
     return 1.0 - smoothstep(radius - aa, radius + aa, distance);
 }
 
-bool rainHeightmapTop(float3 rebasedPosition, WorldPush push, out float topY) {
-    if (pc.heightmapAddr == 0) {
-        topY = 0.0;
-        return false;
-    }
-    float2 center = floor(push.camOffset.xz / float(RAIN_HEIGHTMAP_SNAP))
-            * float(RAIN_HEIGHTMAP_SNAP);
-    int2 cell = int2(floor(rebasedPosition.xz)) - int2(center) + int2(RAIN_HEIGHTMAP_HALF);
-    if (cell.x < 0 || cell.y < 0 || cell.x >= RAIN_HEIGHTMAP_SIZE || cell.y >= RAIN_HEIGHTMAP_SIZE) {
-        topY = 0.0;
-        return false;
-    }
-    int top = ConstPtr<int>(pc.heightmapAddr)[
-            uint(cell.y) * uint(RAIN_HEIGHTMAP_SIZE) + uint(cell.x)];
-    if (top == RAIN_HEIGHTMAP_EMPTY) {
-        topY = 0.0;
-        return false;
-    }
-    topY = float(top);
-    return true;
-}
-
-// A falling streak is occluded while it is below the first open Y of its column. The small
-// tolerance keeps a drop exactly at the top surface from disappearing before it reaches the roof.
+// A falling streak is occluded while it is below the first open Y of its column.
 bool rainColumnOpen(float3 rebasedPosition, RainState weather, WorldPush push) {
-    float topY;
-    if (!rainHeightmapTop(rebasedPosition, push, topY)) {
-        return true;
-    }
-    return rebasedPosition.y + weather.occlusion.y >= topY - 0.02;
+    return rainColumnOpenWeight(rebasedPosition, weather, push) > 0.01;
 }
 
 // Cheap heightmap sun/moon visibility for particle glints. Marches a few samples along the light
@@ -408,24 +506,26 @@ float rainCelestialVisibility(float3 rebasedPosition, float3 lightDir, RainState
     return visibility;
 }
 
-// Heightmap occlusion is a per-column step function, so checking only the streak endpoints can
-// miss a roof lip crossed in the middle. Interior sample count scales with streak length so steps
-// stay at most one block apart without over-sampling short streaks.
-bool rainStreakColumnOpen(float3 head, float3 tail, float streakLength, RainState weather,
-                          WorldPush push) {
-    if (!rainColumnOpen(head, weather, push) || !rainColumnOpen(tail, weather, push)) {
-        return false;
+// Continuous roof openness along a falling streak so streaks passing near a roof lip fade
+// smoothly instead of disappearing abruptly.
+float rainStreakColumnOpenWeight(float3 head, float3 tail, float streakLength, RainState weather,
+                                 WorldPush push) {
+    float openness = min(rainColumnOpenWeight(head, weather, push),
+            rainColumnOpenWeight(tail, weather, push));
+    if (openness <= 1.0e-4) {
+        return 0.0;
     }
     int interiorSamples = clamp(int(ceil(streakLength)) - 1, 0, RAIN_STREAK_INTERIOR_SAMPLES);
     [loop]
     for (int sample = 1; sample <= interiorSamples; ++sample) {
         float t = float(sample) / float(interiorSamples + 1);
         float3 point = head + (tail - head) * t;
-        if (!rainColumnOpen(point, weather, push)) {
-            return false;
+        openness = min(openness, rainColumnOpenFastWeight(point, weather, push));
+        if (openness <= 1.0e-4) {
+            return 0.0;
         }
     }
-    return true;
+    return openness;
 }
 
 // Splash rings sit on the hit surface. The height map is an integer column top, while slabs, snow
@@ -652,9 +752,9 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                 if (splash > 0.005) {
                     float2 splashCell = floor(
                             (surfaceRebased.xz + weather.occlusion.xz) / rainRippleCellSize(weather));
-                    float3 splashLight = rainLightAt(surfaceCameraRelative, rayDir, push,
+                    float3 splashLight = rainLightAt(surfaceCameraRelative, rayDir, weather, push,
                             sharedSkyAmbient, sharedFlashBase, splashCell, staticSamples,
-                            RAIN_AMBIENT_RESPONSE, RAIN_LIGHT_RESPONSE);
+                            RAIN_AMBIENT_RESPONSE, RAIN_LIGHT_RESPONSE, false);
                     rainRadiance += splashLight * splash * RAIN_SPLASH_RESPONSE;
                 }
             }
@@ -675,15 +775,19 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
         float cellPixels = lerp(96.0, 38.0, saturate(coverage * 0.75));
         cellPixels *= quality <= 0 ? 1.22 : (quality == 1 ? 1.0 : 0.84);
         cellPixels *= streakQuality <= 0 ? 1.16 : (streakQuality == 1 ? 1.0 : 0.86);
-        float2 baseCellSize = float2(cellPixels, cellPixels * 1.30);
+        float2 baseCellSize = float2(cellPixels, cellPixels * 1.35);
         float3 streakRadiance = float3(0.0);
         float streakCoverage = 0.0;
 
         [loop]
         for (int band = 0; band < streakBands; ++band) {
-            float bandT = (float(band) + 0.5) / float(streakBands);
-            float bandDistance = max(streakDistance * lerp(0.16, 0.92, bandT), 1.5);
-            if (bandDistance > sceneDepth - 0.20) {
+            // Near-dense, far-sparse quadratic distribution starting at 1.6 blocks removes the
+            // 0..8 block foreground vacuum; soft depth and roof-openness fades replace hard cuts.
+            float bandT = float(band) / float(max(streakBands - 1, 1));
+            float bandDistance = lerp(1.6, max(streakDistance * 0.88, 2.0), bandT * bandT);
+            float depthSoftness = max(0.85, bandDistance * 0.30);
+            float depthFade = smoothstep(0.0, depthSoftness, sceneDepth - bandDistance);
+            if (depthFade <= 1.0e-4) {
                 continue;
             }
             float denominator = max(dot(rayDir, forward), 0.18);
@@ -697,8 +801,9 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             }
             float3 bandPoint = eye + rayDir * bandRayDistance;
             float3 tailPoint = bandPoint - velocityDir * streakLength;
-            if (!rainStreakColumnOpen(bandPoint + push.camOffset, tailPoint + push.camOffset,
-                    streakLength, weather, push)) {
+            float shelterWeight = rainStreakColumnOpenWeight(bandPoint + push.camOffset,
+                    tailPoint + push.camOffset, streakLength, weather, push);
+            if (shelterWeight <= 1.0e-4) {
                 continue;
             }
             float2 headScreen;
@@ -710,7 +815,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                 continue;
             }
 
-            float2 cellSize = baseCellSize * (1.0 + 0.09 * float(band));
+            float2 cellSize = baseCellSize * (1.0 + 0.08 * float(band));
 
             // Per-band reference projection at screen centre gives a stable screen-space fall
             // velocity and band-uniform worldScroll parallax without per-pixel perspective warp.
@@ -730,7 +835,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             }
             float2 bandLineDir = referenceDelta / max(referenceLength, 1.0e-4);
             float bandStreakPixels = clamp(referenceLength, RAIN_STREAK_MIN_PIXELS,
-                    baseCellSize.y * 2.4);
+                    baseCellSize.y * 1.45);
             float2 fallRate = bandLineDir * bandStreakPixels
                     * (speed / max(streakLength, 0.1)) / cellSize;
 
@@ -740,15 +845,17 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float streakPixels = bandStreakPixels;
             if (screenLength > 1.0e-3) {
                 lineDir = screenDelta / max(screenLength, 1.0e-4);
-                streakPixels = clamp(screenLength, RAIN_STREAK_MIN_PIXELS, baseCellSize.y * 2.4);
+                streakPixels = clamp(screenLength, RAIN_STREAK_MIN_PIXELS, baseCellSize.y * 1.45);
             }
-            float maxLen = 2.0 * min(cellSize.x / max(abs(lineDir.x), 1.0e-3),
+            // Keep half-length well inside the 3x3 cell neighborhood so streaks never clip into
+            // dashed scratches at cell borders.
+            float maxLen = 1.25 * min(cellSize.x / max(abs(lineDir.x), 1.0e-3),
                     cellSize.y / max(abs(lineDir.y), 1.0e-3));
             streakPixels = min(streakPixels, maxLen);
 
             float bandAttenuation = exp(-bandRayDistance / maxDistance * 1.25)
-                    * lerp(1.0, 0.58, float(band) * 0.5) * distanceFade;
-            float bandWidth = lerp(1.55, 0.65, saturate(bandRayDistance / maxDistance));
+                    * lerp(0.95, 0.55, bandT) * distanceFade * depthFade * shelterWeight;
+            float bandWidth = lerp(1.35, 0.58, saturate(bandRayDistance / max(streakDistance, 1.0)));
             float2 worldScroll = (referenceHead.xz + push.camOffset.xz + weather.occlusion.xz) * 42.0;
             // Decorrelate the depth bands' lattices so they do not beat against one another as
             // regular grids at distance.
@@ -758,22 +865,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float2 gridOrigin = worldScroll + bandGridOffset;
             float2 centerCell = floor((pixelCenter + gridOrigin) / cellSize);
 
-            float3 directLight = float3(0.0);
-            if (max(celestialIrradiance.r, max(celestialIrradiance.g, celestialIrradiance.b)) > 0.0) {
-                float cosTheta = saturate(dot(rayDir, celestialLight.dir));
-                float phase = pow(cosTheta, 24.0) + 0.35 * pow(cosTheta, 4.0);
-                if (phase > 1.0e-4) {
-                    float shadow = rainCelestialVisibility(bandPoint + push.camOffset,
-                            celestialLight.dir, weather, push, quality);
-                    directLight = celestialIrradiance
-                            * (phase * shadow * RAIN_CELESTIAL_RESPONSE);
-                }
-            }
-            float3 bandLight = rainLightAt(bandPoint, rayDir, push,
-                    sharedSkyAmbient, sharedFlashBase,
-                    centerCell + float2(float(band) * 19.0, float(band) * 7.0),
-                    staticSamples, RAIN_AMBIENT_RESPONSE, RAIN_LIGHT_RESPONSE) + directLight;
-
+            float bandAlpha = 0.0;
             [loop]
             for (int offsetY = -1; offsetY <= 1; ++offsetY) {
                 [loop]
@@ -792,20 +884,44 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                     float2 phase = frac(fallPhaseJitter + (randomXZ - 0.5) * 0.45
                             + time * fallRate * fallRateJitter);
                     float2 center = (cell + phase) * cellSize - gridOrigin;
-                    float edgeFade = smoothstep(0.0, 0.07, phase.y)
-                            * (1.0 - smoothstep(0.93, 1.0, phase.y));
-                    edgeFade *= smoothstep(0.0, 0.07, phase.x)
-                            * (1.0 - smoothstep(0.93, 1.0, phase.x));
+                    float edgeFade = smoothstep(0.0, 0.16, phase.y)
+                            * (1.0 - smoothstep(0.84, 1.0, phase.y));
+                    edgeFade *= smoothstep(0.0, 0.16, phase.x)
+                            * (1.0 - smoothstep(0.84, 1.0, phase.x));
                     float2 a = center - lineDir * (streakPixels * 0.5);
                     float2 b = center + lineDir * (streakPixels * 0.5);
-                    float lineDistance = rainCapsuleDistance(pixelCenter, a, b);
-                    float coveragePixels = rainCapsuleCoverage(lineDistance,
-                            max(bandWidth * (0.75 + 0.50 * randomXZ.x), 0.45));
-                    float alpha = coveragePixels * edgeFade * bandAttenuation * intensity
+                    float alongT;
+                    float lineDistance = rainCapsuleDistance(pixelCenter, a, b, alongT);
+                    // Energy-conserving AA floor prevents sub-pixel vertical aliasing scratches
+                    // while keeping distant filaments delicate and soft.
+                    float rawWidth = bandWidth * (0.80 + 0.40 * randomXZ.x);
+                    float filterWidth = max(rawWidth, 0.95);
+                    float widthEnergy = rawWidth / filterWidth;
+                    float taperProfile = 0.35 + 0.65 * smoothstep(0.0, 0.85, alongT);
+                    float coveragePixels = rainCapsuleCoverage(lineDistance, filterWidth)
+                            * widthEnergy * taperProfile;
+                    bandAlpha += coveragePixels * edgeFade * bandAttenuation * intensity
                             * (0.45 + 0.55 * density) * (0.65 + 0.35 * randomXZ.y);
-                    streakRadiance += bandLight * alpha;
-                    streakCoverage += alpha;
                 }
+            }
+            if (bandAlpha > 1.0e-4) {
+                float3 directLight = float3(0.0);
+                if (max(celestialIrradiance.r, max(celestialIrradiance.g, celestialIrradiance.b)) > 0.0) {
+                    float cosTheta = saturate(dot(rayDir, celestialLight.dir));
+                    float phase = pow(cosTheta, 24.0) + 0.35 * pow(cosTheta, 4.0);
+                    if (phase > 1.0e-4) {
+                        float shadow = rainCelestialVisibility(bandPoint + push.camOffset,
+                                celestialLight.dir, weather, push, quality);
+                        directLight = celestialIrradiance
+                                * (phase * shadow * RAIN_CELESTIAL_RESPONSE);
+                    }
+                }
+                float3 bandLight = rainLightAt(bandPoint, rayDir, weather, push,
+                        sharedSkyAmbient, sharedFlashBase,
+                        centerCell + float2(float(band) * 19.0, float(band) * 7.0),
+                        staticSamples, RAIN_AMBIENT_RESPONSE, RAIN_LIGHT_RESPONSE, true) + directLight;
+                streakRadiance += bandLight * bandAlpha;
+                streakCoverage += bandAlpha;
             }
         }
 
@@ -823,24 +939,27 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                 -max(weather.wind.z * 0.30, 1.6), weather.wind.y * 0.55);
         float snowSpeed = max(length(snowVelocity), 0.1);
         int snowBands = quality <= 0 ? 2 : (quality == 1 ? 3 : 4);
-        float cellPixels = lerp(88.0, 36.0, saturate(coverage * 0.75));
-        cellPixels *= quality <= 0 ? 1.40 : (quality == 1 ? 1.0 : 0.82);
+        float snowMaxDist = min(maxDistance, 38.0);
+        float cellPixels = lerp(114.0, 62.0, saturate(coverage * 0.75));
+        cellPixels *= quality <= 0 ? 1.35 : (quality == 1 ? 1.0 : 0.86);
         float2 baseSnowCellSize = float2(cellPixels, cellPixels * 1.15);
         float3 snowRadiance = float3(0.0);
         float snowCoverage = 0.0;
 
         [loop]
         for (int band = 0; band < snowBands; ++band) {
-            float bandT = (float(band) + 0.35) / float(snowBands);
-            float bandDistance = maxDistance * lerp(0.06, 0.86, bandT * bandT);
-            bandDistance = max(bandDistance, 1.5);
-            if (bandDistance > sceneDepth - 0.25) {
+            float bandT = float(band) / float(max(snowBands - 1, 1));
+            float bandDistance = lerp(1.4, max(snowMaxDist * 0.85, 2.0), bandT * bandT);
+            float depthSoftness = max(0.75, bandDistance * 0.30);
+            float depthFade = smoothstep(0.0, depthSoftness, sceneDepth - bandDistance);
+            if (depthFade <= 1.0e-4) {
                 continue;
             }
             float denominator = max(dot(rayDir, forward), 0.18);
             float bandRayDistance = bandDistance / denominator;
             float3 bandPoint = eye + rayDir * bandRayDistance;
-            if (!rainColumnOpen(bandPoint + push.camOffset, weather, push)) {
+            float shelterWeight = rainColumnOpenWeight(bandPoint + push.camOffset, weather, push);
+            if (shelterWeight <= 1.0e-4) {
                 continue;
             }
             float2 headScreen;
@@ -855,28 +974,22 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             velocityPixelsPerSecond = clamp(velocityPixelsPerSecond,
                     float2(-2000.0, -2000.0), float2(2000.0, 2000.0));
             float3 referenceSnowHead = eye + forward * bandDistance;
-            float2 cellSize = baseSnowCellSize;
-            float bandAttenuation = exp(-bandRayDistance / maxDistance * 1.05)
-                    * lerp(1.0, 0.55, float(band) / float(max(snowBands - 1, 1)));
-            float2 worldScroll = (referenceSnowHead.xz + push.camOffset.xz + weather.occlusion.xz) * 32.0;
-            float2 centerCell = floor((pixelCenter + worldScroll) / cellSize);
-            float depthFactor = saturate(bandRayDistance / maxDistance);
-
-            float3 directLight = float3(0.0);
-            if (max(celestialIrradiance.r, max(celestialIrradiance.g, celestialIrradiance.b)) > 0.0) {
-                float cosTheta = saturate(dot(rayDir, celestialLight.dir));
-                float phase = 0.22 + 0.55 * pow(cosTheta, 6.0) + 0.45 * pow(cosTheta, 32.0);
-                float shadow = rainCelestialVisibility(bandPoint + push.camOffset,
-                        celestialLight.dir, weather, push, quality);
-                directLight = celestialIrradiance
-                        * (phase * shadow * SNOW_CELESTIAL_RESPONSE);
+            float2 cellSize = baseSnowCellSize * (1.0 + 0.08 * float(band));
+            float distanceFade = 1.0 - smoothstep(snowMaxDist * 0.65, snowMaxDist, bandRayDistance);
+            float bandAttenuation = exp(-bandRayDistance / snowMaxDist * 1.15)
+                    * lerp(0.95, 0.45, bandT) * distanceFade * depthFade * shelterWeight;
+            if (bandAttenuation <= 1.0e-4) {
+                continue;
             }
-            float3 bandLight = (rainLightAt(bandPoint, rayDir, push,
-                    sharedSkyAmbient, sharedFlashBase,
-                    centerCell + float2(float(band) * 23.0, 5.0),
-                    staticSamples, SNOW_AMBIENT_RESPONSE, SNOW_LIGHT_RESPONSE) + directLight)
-                    * SNOW_PARTICLE_TINT;
+            float2 worldScroll = (referenceSnowHead.xz + push.camOffset.xz + weather.occlusion.xz) * 32.0;
+            float2 snowBandSeed = float2(float(band) * 11.3 + 2.7, float(band) * 5.9 + 9.1);
+            float2 snowGridOffset = float2(rainHash21(snowBandSeed),
+                    rainHash21(snowBandSeed + float2(4.1, 6.3))) * cellSize;
+            float2 snowGridOrigin = worldScroll + snowGridOffset;
+            float2 centerCell = floor((pixelCenter + snowGridOrigin) / cellSize);
+            float depthFactor = saturate(bandRayDistance / snowMaxDist);
 
+            float bandAlpha = 0.0;
             [loop]
             for (int offsetY = -1; offsetY <= 1; ++offsetY) {
                 [loop]
@@ -887,46 +1000,60 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                             rainHash22Component(cell, float(band) * 29.0 + 13.0));
                     float2 phase = frac(random + time * velocityPixelsPerSecond
                             * (0.72 + 0.56 * random.y) / cellSize);
-                    float2 center = (cell + phase) * cellSize - worldScroll;
-                    float edgeFade = smoothstep(0.0, 0.08, phase.y)
-                            * (1.0 - smoothstep(0.92, 1.0, phase.y));
-                    edgeFade *= smoothstep(0.0, 0.08, phase.x)
-                            * (1.0 - smoothstep(0.92, 1.0, phase.x));
+                    float2 center = (cell + phase) * cellSize - snowGridOrigin;
+                    float edgeFade = smoothstep(0.0, 0.10, phase.y)
+                            * (1.0 - smoothstep(0.90, 1.0, phase.y));
+                    edgeFade *= smoothstep(0.0, 0.10, phase.x)
+                            * (1.0 - smoothstep(0.90, 1.0, phase.x));
                     // Slow turbulent drift: per-flake sinusoidal sway plus vertical wobble.
                     float swayPhase = time * (0.55 + 0.75 * random.x) + random.y * 6.2831853;
-                    float swayPixels = lerp(1.5, 6.5, random.y) * lerp(1.1, 0.45, depthFactor);
+                    float swayPixels = lerp(1.5, 5.5, random.y) * lerp(1.0, 0.40, depthFactor);
                     float2 sway = float2(
                             sin(swayPhase) * 0.75 + sin(swayPhase * 2.13 + 1.7) * 0.25,
                             cos(swayPhase * 0.83 + 0.6) * 0.55) * swayPixels;
                     center += sway;
-                    float rawRadius = lerp(1.3, 4.4, random.x * random.x)
-                            * lerp(1.15, 0.50, depthFactor);
-                    if (band == 0) {
-                        rawRadius *= 1.55; // near out-of-focus bokeh flakes
-                    }
-                    float radius = max(rawRadius, 1.5);
+                    float nearBokeh = lerp(1.25, 1.0, smoothstep(1.5, 4.0, bandRayDistance));
+                    float rawRadius = lerp(1.0, 2.5, random.x * random.x)
+                            * lerp(1.05, 0.42, depthFactor) * nearBokeh;
+                    float radius = max(rawRadius, 1.05);
                     float energy = (rawRadius * rawRadius) / (radius * radius);
                     float2 delta = pixelCenter - center;
                     float normalized = length(delta) / radius;
                     if (normalized >= 1.0) {
                         continue;
                     }
-                    float softness = lerp(0.30, 0.78, saturate(1.0 - depthFactor));
+                    float softness = lerp(0.35, 0.75, saturate(1.0 - depthFactor));
                     float disc = 1.0 - smoothstep(softness, 1.0, normalized);
                     float core = exp(-normalized * normalized * 2.5);
                     float shape = disc * (0.45 + 0.55 * core);
                     if (quality >= 2) {
-                        shape *= 1.0 + 0.45 * core * core * (0.35 + 0.65 * random.y)
-                                * saturate(1.0 - depthFactor * 1.2);
+                        shape *= 1.0 + 0.30 * core * core * (0.35 + 0.65 * random.y)
+                                * saturate(1.0 - depthFactor * 1.4);
                     }
                     float alpha = shape * energy * edgeFade * bandAttenuation * coverage
                             * (0.50 + 0.50 * density) * (0.50 + 0.50 * random.y);
-                    if (alpha <= 0.0) {
-                        continue;
+                    if (alpha > 0.0) {
+                        bandAlpha += alpha;
                     }
-                    snowRadiance += bandLight * alpha;
-                    snowCoverage += alpha;
                 }
+            }
+            if (bandAlpha > 1.0e-4) {
+                float3 directLight = float3(0.0);
+                if (max(celestialIrradiance.r, max(celestialIrradiance.g, celestialIrradiance.b)) > 0.0) {
+                    float cosTheta = saturate(dot(rayDir, celestialLight.dir));
+                    float phase = 0.22 + 0.55 * pow(cosTheta, 6.0) + 0.45 * pow(cosTheta, 32.0);
+                    float shadow = rainCelestialVisibility(bandPoint + push.camOffset,
+                            celestialLight.dir, weather, push, quality);
+                    directLight = celestialIrradiance
+                            * (phase * shadow * SNOW_CELESTIAL_RESPONSE);
+                }
+                float3 bandLight = (rainLightAt(bandPoint, rayDir, weather, push,
+                        sharedSkyAmbient, sharedFlashBase,
+                        centerCell + float2(float(band) * 23.0, 5.0),
+                        staticSamples, SNOW_AMBIENT_RESPONSE, SNOW_LIGHT_RESPONSE, true) + directLight)
+                        * SNOW_PARTICLE_TINT;
+                snowRadiance += bandLight * bandAlpha;
+                snowCoverage += bandAlpha;
             }
         }
 

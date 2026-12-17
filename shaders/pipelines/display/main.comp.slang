@@ -19,15 +19,6 @@ float3 shaperEncode(float3 linearColor) {
     return clamp((stops - LUT_SHAPER_LO_STOPS) / (LUT_SHAPER_HI_STOPS - LUT_SHAPER_LO_STOPS), 0.0, 1.0);
 }
 
-// Edge-aligned LUT: texel 0's centre is uvw=0.0 and texel (lutSize-1)'s centre is uvw=1.0, but a
-// sampler's normalized [0,1] domain spans texel *centres* at 0.5/N .. 1-0.5/N by default. Remap into
-// that convention; RtToneLut's CLAMP_TO_EDGE then holds the boundary texel for any exposed value
-// outside the shaper's +/-12 EV range instead of wrapping. toneLut/hdrToneLut share pc.lutSize;
-// the independently sized lookLut passes pc.lookLutSize.
-float3 lutTexCoord(float3 uvw, float size) {
-    return uvw * ((size - 1.0) / size) + float3(0.5 / size);
-}
-
 float3 shaperDecode(float3 shaped) {
     return exp2(lerp(
             float3(LUT_SHAPER_LO_STOPS),
@@ -35,12 +26,54 @@ float3 shaperDecode(float3 shaped) {
             clamp(shaped, 0.0, 1.0)));
 }
 
+// Fast 8-tap hardware-trilinear tricubic B-spline 3D LUT fetch. Eliminates the C1 slope
+// discontinuities of trilinear interpolation across the 0.375 EV knots of a 65^3 shaper LUT
+// (preventing concentric Mach bands around point lights) while keeping non-negative, monotonic,
+// unit-sum weights without overshoot.
+float3 sampleLutTricubic(Sampler3D lut, float3 uvw, float size) {
+    float3 coord = clamp(uvw, float3(0.0), float3(1.0)) * (size - 1.0);
+    float3 idx = floor(coord);
+    float3 f = coord - idx;
+    float3 oneMinusF = 1.0 - f;
+    float3 f2 = f * f;
+    float3 om2 = oneMinusF * oneMinusF;
+
+    float3 w0 = (1.0 / 6.0) * om2 * oneMinusF;
+    float3 w1 = (2.0 / 3.0) - 0.5 * f2 * (2.0 - f);
+    float3 w2 = (2.0 / 3.0) - 0.5 * om2 * (2.0 - oneMinusF);
+    float3 w3 = (1.0 / 6.0) * f2 * f;
+
+    float3 g0 = w0 + w1;
+    float3 g1 = w2 + w3;
+    float invSize = 1.0 / size;
+    float3 tc0 = (idx - 0.5 + w1 / g0) * invSize;
+    float3 tc1 = (idx + 1.5 + w3 / g1) * invSize;
+
+    float3 c000 = lut.SampleLevel(float3(tc0.x, tc0.y, tc0.z), 0.0).rgb;
+    float3 c100 = lut.SampleLevel(float3(tc1.x, tc0.y, tc0.z), 0.0).rgb;
+    float3 c010 = lut.SampleLevel(float3(tc0.x, tc1.y, tc0.z), 0.0).rgb;
+    float3 c110 = lut.SampleLevel(float3(tc1.x, tc1.y, tc0.z), 0.0).rgb;
+    float3 c001 = lut.SampleLevel(float3(tc0.x, tc0.y, tc1.z), 0.0).rgb;
+    float3 c101 = lut.SampleLevel(float3(tc1.x, tc0.y, tc1.z), 0.0).rgb;
+    float3 c011 = lut.SampleLevel(float3(tc0.x, tc1.y, tc1.z), 0.0).rgb;
+    float3 c111 = lut.SampleLevel(float3(tc1.x, tc1.y, tc1.z), 0.0).rgb;
+
+    float3 c00 = c000 * g0.x + c100 * g1.x;
+    float3 c10 = c010 * g0.x + c110 * g1.x;
+    float3 c01 = c001 * g0.x + c101 * g1.x;
+    float3 c11 = c011 * g0.x + c111 * g1.x;
+    float3 c0 = c00 * g0.y + c10 * g1.y;
+    float3 c1 = c01 * g0.y + c11 * g1.y;
+    return c0 * g0.z + c1 * g1.z;
+}
+
 float3 applyLook(float3 exposedAcesCg) {
     if (pc.lookEnabled == 0) {
         return exposedAcesCg;
     }
     float3 uvw = shaperEncode(exposedAcesCg);
-    float3 shaped = lookLut.SampleLevel(lutTexCoord(uvw, pc.lookLutSize), 0.0).rgb;
+    float3 tc = uvw * ((pc.lookLutSize - 1.0) / pc.lookLutSize) + float3(0.5 / pc.lookLutSize);
+    float3 shaped = lookLut.SampleLevel(tc, 0.0).rgb;
     return shaperDecode(shaped);
 }
 
@@ -131,14 +164,14 @@ float3 displayGammaHdr(float3 pqColor) {
 // explicit level-0 SampleLevel is exact, not an approximation.
 float3 tonemap(float3 lookedAcesCg) {
     float3 uvw = shaperEncode(lookedAcesCg);
-    return displayGammaSdr(toneLut.SampleLevel(lutTexCoord(uvw, pc.lutSize), 0.0).rgb);
+    return displayGammaSdr(sampleLutTricubic(toneLut, uvw, pc.lutSize));
 }
 
 // Same shaper as tonemap() but sampling the HDR LUT, whose range is already PQ-encoded BT.2020 -- no
 // separate encode or UI-brightness mapping needed.
 float3 tonemapHdr(float3 lookedAcesCg) {
     float3 uvw = shaperEncode(lookedAcesCg);
-    return displayGammaHdr(hdrToneLut.SampleLevel(lutTexCoord(uvw, pc.lutSize), 0.0).rgb);
+    return displayGammaHdr(sampleLutTricubic(hdrToneLut, uvw, pc.lutSize));
 }
 
 [shader("compute")]
@@ -162,10 +195,14 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     float dither1 = frac(52.9829189 * frac(dot(ditherPos, float2(0.06711056, 0.00583715))));
     float dither2 = frac(52.9829189 * frac(dot(ditherPos + float2(5.588238, 5.588238),
             float2(0.06711056, 0.00583715))));
-    float3 sdr = saturate(tonemap(lookedAcesCg) + (dither1 + dither2 - 1.0) / 255.0);
+    float ditherTpdf = dither1 + dither2 - 1.0;
+    float3 sdr = saturate(tonemap(lookedAcesCg) + ditherTpdf / 255.0);
     outputImage[pix] = float4(sdr, 1.0);
 
     if (pc.hdrEnabled != 0) {
-        hdrImage[pix] = float4(tonemapHdr(lookedAcesCg), 1.0);
+        // Static spatial TPDF dither at 10-bit PQ precision (1/1023) suppresses dark/midtone
+        // quantization banding on smooth gradients without injecting temporal shimmer.
+        float3 hdr = saturate(tonemapHdr(lookedAcesCg) + ditherTpdf / 1023.0);
+        hdrImage[pix] = float4(hdr, 1.0);
     }
 }

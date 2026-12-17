@@ -166,7 +166,7 @@ public PathSegment tracePrimary(PathSegment seg,
                             float3(payload.motionPrev), guideRoughness,
                             rrSpecularAlbedo(rainSurface.f0, guideRoughness,
                                     dot(rainSurface.normal, v)));
-                    if (material == MATERIAL_OPAQUE && !payloadFarLod()
+                    if (material == MATERIAL_OPAQUE
                             && luminance(diffAlb) > 1.0e-4 && !exactSpecular) {
                         gv_primaryGiEligible = true;
                     }

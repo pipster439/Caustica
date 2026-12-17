@@ -33,8 +33,9 @@ final class RtLightHierarchyTest {
         assertEquals(0f, data.packedLights()[0], 0f);
         assertEquals(48f, data.packedLights()[2 * stride], 0f);
         // Grid-relative section coordinates live in the record's final lane.
-        assertPackedCoord(data.packedLights()[stride - 1], 2, 2, 2);
-        assertPackedCoord(data.packedLights()[2 * stride + stride - 1], 5, 4, 3);
+        int r = RtLightGrid.NEIGHBOR_RADIUS;
+        assertPackedCoord(data.packedLights()[stride - 1], r, r, r);
+        assertPackedCoord(data.packedLights()[2 * stride + stride - 1], r + 3, r + 2, r + 1);
         assertEquals(1f / 6f, data.invGlobalPowerSum(), 1.0e-6f);
         assertEquals(3L * stride * Float.BYTES, data.lightBytes());
         assertEquals(3L * 8L, data.globalAliases().bytes());

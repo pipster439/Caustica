@@ -62,12 +62,15 @@ float edgeTexelsPerWorld(float3 p0, float3 p1, float2 uv0, float2 uv1, float2 te
     return length((uv1 - uv0) * textureSizePx) / worldLen;
 }
 
-float rayConeTextureLod(uint rayCone, float2 textureSizePx, float3 p0, float3 p1, float3 p2, float2 uv0, float2 uv1, float2 uv2) {
+float rayConeTextureFootprint(uint rayCone, float2 textureSizePx, float3 p0, float3 p1, float3 p2, float2 uv0, float2 uv1, float2 uv2) {
     float texelsPerWorld = max(edgeTexelsPerWorld(p0, p1, uv0, uv1, textureSizePx),
             max(edgeTexelsPerWorld(p1, p2, uv1, uv2, textureSizePx),
                 edgeTexelsPerWorld(p2, p0, uv2, uv0, textureSizePx)));
-    float footprint = max(rayConeHitWidth(rayCone) * texelsPerWorld, RAY_CONE_MIN_TEXEL_FOOTPRINT);
-    return clamp(log2(footprint), 0.0, RAY_CONE_MAX_LOD);
+    return max(rayConeHitWidth(rayCone) * texelsPerWorld, RAY_CONE_MIN_TEXEL_FOOTPRINT);
+}
+
+float rayConeTextureLod(uint rayCone, float2 textureSizePx, float3 p0, float3 p1, float3 p2, float2 uv0, float2 uv1, float2 uv2) {
+    return clamp(log2(rayConeTextureFootprint(rayCone, textureSizePx, p0, p1, p2, uv0, uv1, uv2)), 0.0, RAY_CONE_MAX_LOD);
 }
 
 float rayConeUnitUvLod(uint rayCone, float2 textureSizePx) {
@@ -461,6 +464,37 @@ float3 applyBreaking(float3 albedo709, uint rayCone, float3 rayOrigin, float3 ra
     return albedo709;
 }
 
+// Anti-aliased pixel-art atlas UV with sprite-interior clamping. Under magnification (lod == 0),
+// compresses the bilinear transition into the ray-cone footprint width so close-up pixel art stays
+// crisp while mid-range walls avoid nearest-neighbor moire rings and transition continuously into
+// trilinear mipmapping at footprint == 1. Clamping inside the active mip's half-texel margin
+// prevents adjacent atlas sprites from bleeding across bilinear taps.
+float2 sharpBlockAtlasUv(MaterialHeader header, float2 uv, float2 atlasSizePx, float lod, float aaFootprint) {
+    float2 outUv = uv;
+    if (lod <= 0.0) {
+        float w = clamp(aaFootprint, 1.0e-4, 1.0);
+        float2 tc = uv * atlasSizePx;
+        float2 shifted = tc - 0.5;
+        float2 base = floor(shifted);
+        float2 f = shifted - base;
+        float2 fAa = clamp((f - 0.5) / w + 0.5, float2(0.0), float2(1.0));
+        outUv = (base + fAa + 0.5) / max(atlasSizePx, float2(1.0));
+    }
+    if (!(header.albedoUv.z > 0.0) || !(header.albedoUv.w > 0.0)) {
+        return outUv;
+    }
+    float2 spriteMin = header.albedoUv.xy;
+    float2 spriteSize = float2(1.0 / header.albedoUv.z, 1.0 / header.albedoUv.w);
+    float2 spriteMax = spriteMin + spriteSize;
+    if (any(uv < spriteMin - 1.0e-5) || any(uv > spriteMax + 1.0e-5)) {
+        return outUv;
+    }
+    float mipScale = exp2(min(ceil(max(lod, 0.0)), 4.0));
+    float2 halfTexel = min(float2(0.5 * mipScale) / max(atlasSizePx, float2(1.0)),
+            spriteSize * 0.49);
+    return clamp(outUv, spriteMin + halfTexel, spriteMax - halfTexel);
+}
+
 [shader("closesthit")]
 void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) {
     float2 attribs = attr.barycentrics;
@@ -699,7 +733,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     float2 uv2 = uvs[3u * pid + 2u];
     float3 bary = float3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
     float2 uv = bary.x * uv0 + bary.y * uv1 + bary.z * uv2;
-    float blockLod = rayConeTextureLod(rayCone, texSizePx(blockAlbedoAtlas), tp0, tp1, tp2, uv0, uv1, uv2);
+    float2 atlasSizePx = texSizePx(blockAlbedoAtlas);
+    float blockFootprint = rayConeTextureFootprint(rayCone, atlasSizePx, tp0, tp1, tp2, uv0, uv1, uv2);
+    float blockLod = clamp(log2(blockFootprint), 0.0, RAY_CONE_MAX_LOD);
 
     // The unflipped face normal drives the normal-map TBN; the viewer-oriented geometric normal
     // supplies the base shading hemisphere, rain response, and block-breaking decal projection.
@@ -708,6 +744,8 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         n = -n;
     }
     float3 geometricNormal = n;
+    float blockAaFootprint = blockFootprint / max(abs(dot(geometricNormal, vdir)), 0.35);
+    float2 blockSampleUv = sharpBlockAtlasUv(materialHeader, uv, atlasSizePx, blockLod, blockAaFootprint);
 
     // normal.w packs the 0..1 block-light level plus a +2 offset flag for non-SOLID (cutout /
     // translucent) render layers, set at extraction so the hit can opt SOLID terrain out of SSS below.
@@ -719,7 +757,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     // (material 3). albedo carries the transmission tint = texel rgb mixed toward white by (1 − opacity),
     // so a more opaque texel tints transmitted light more strongly.
     if (materialHeader.model == MATERIAL_DIELECTRIC) {
-        float4 gtex = blockAlbedoAtlas.SampleLevel(uv, blockLod);
+        float4 gtex = blockAlbedoAtlas.SampleLevel(blockSampleUv, blockLod);
         float3 gtex709 = srgbToLinear(gtex.rgb);
         float3 tint709 = srgbToLinear(tint);
         float3 opticalColor709 = lerp(float3(1.0), gtex709 * tint709, gtex.a);
@@ -751,7 +789,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     // shades the surface as a clear dielectric and only needs the tint to derive the per-channel
     // Beer–Lambert absorption. Opaque terrain uses textured albedo.
     float3 tint709 = srgbToLinear(tint);
-    float3 albedo709 = srgbToLinear(blockAlbedoAtlas.SampleLevel(uv, blockLod).rgb) * tint709;
+    float3 albedo709 = srgbToLinear(blockAlbedoAtlas.SampleLevel(blockSampleUv, blockLod).rgb) * tint709;
     packAlbedo(payload, bt709ToAcesCg(
             materialHeader.model == MATERIAL_WATER ? tint709 : albedo709));
     payload.hitT = RayTCurrent();

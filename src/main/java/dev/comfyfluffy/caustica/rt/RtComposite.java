@@ -440,6 +440,8 @@ public final class RtComposite {
     private boolean skyAngleHistoryValid;
     private boolean weatherAnimationHistoryValid;
     private boolean waterWaveTimeValid;
+    private float smoothedNightSkyOpen = 1.0f;
+    private boolean nightSkyOpenValid;
     private long atlasSampler;
     private long materialPageSampler;
     private boolean failed;
@@ -1746,8 +1748,24 @@ public final class RtComposite {
                 sceneFlags |= RtExposure.SCENE_FLAG_SUBMERGED;
             }
             if (night) {
-                sceneEvBias += CausticaConfig.Rt.Exposure.NIGHT_EV_BIAS.value();
+                // Attenuate night EV lift inside enclosed rooms and caves where sky light cannot
+                // reach, preventing sealed interiors from getting washed-out grey blacks at night.
+                float targetSkyOpen = 1.0f;
+                if (level != null) {
+                    int skyLight = level.getBrightness(LightLayer.SKY, cameraBlockPos);
+                    float t = Math.clamp((skyLight - 2.0f) / 10.0f, 0.0f, 1.0f);
+                    targetSkyOpen = t * t * (3.0f - 2.0f * t);
+                }
+                if (!nightSkyOpenValid) {
+                    smoothedNightSkyOpen = targetSkyOpen;
+                    nightSkyOpenValid = true;
+                } else {
+                    smoothedNightSkyOpen += (targetSkyOpen - smoothedNightSkyOpen) * 0.08f;
+                }
+                sceneEvBias += CausticaConfig.Rt.Exposure.NIGHT_EV_BIAS.value() * smoothedNightSkyOpen;
                 sceneFlags |= RtExposure.SCENE_FLAG_NIGHT;
+            } else {
+                nightSkyOpenValid = false;
             }
             if (submerged && night) {
                 sceneEvBias += CausticaConfig.Rt.Exposure.UNDERWATER_NIGHT_EV_BIAS.value();
@@ -2703,7 +2721,7 @@ public final class RtComposite {
         if (atlasSampler == 0L) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkSamplerCreateInfo sci = VkSamplerCreateInfo.calloc(stack).sType$Default()
-                        .magFilter(VK10.VK_FILTER_NEAREST).minFilter(VK10.VK_FILTER_NEAREST)
+                        .magFilter(VK10.VK_FILTER_LINEAR).minFilter(VK10.VK_FILTER_LINEAR)
                         .mipmapMode(VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR)
                         .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)
                         .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT)

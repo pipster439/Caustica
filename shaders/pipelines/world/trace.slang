@@ -278,7 +278,11 @@ public VisibilityResult visibility(float3 origin, float3 dir, float tmax, uint c
         ConstPtr<float2> uvs = ConstPtr<float2>(sec.uvAddr);
         float2 uv = bary.x * uvs[3u * tri + 0u] + bary.y * uvs[3u * tri + 1u]
                 + bary.z * uvs[3u * tri + 2u];
-        if (blockAlbedoAtlas.SampleLevel(uv, 0.0).a < SHADOW_ALPHA_CUTOFF) {
+        uint atlasW, atlasH;
+        blockAlbedoAtlas.GetDimensions(atlasW, atlasH);
+        float2 atlasSize = float2(atlasW, atlasH);
+        float2 texelCenterUv = (floor(uv * atlasSize) + 0.5) / atlasSize;
+        if (blockAlbedoAtlas.SampleLevel(texelCenterUv, 0.0).a < SHADOW_ALPHA_CUTOFF) {
             continue;
         }
         result.transmittance = float3(0.0, 0.0, 0.0);

@@ -74,10 +74,13 @@ public float dynamicLightProposalPdf(uint index, uint capacity, float invWeightS
     return max(weight * invWeightSum, 0.0);
 }
 
-// A C1 window makes the light reach exactly zero at its published radius without changing the
-// inverse-square field over the interior.
+// C2-continuous quartic range window: preserves inverse-square falloff in the interior while
+// tapering with zero slope and curvature at radius so finite support never forms a hard ring.
 public float dynamicLightWindow(float distance, float radius) {
-    return 1.0 - smoothstep(0.80, 1.0, distance / radius);
+    float ratio = saturate(distance / max(radius, 1.0e-6));
+    float r2 = ratio * ratio;
+    float w = saturate(1.0 - r2 * r2);
+    return w * w;
 }
 
 struct DynamicLightCandidate {
@@ -144,8 +147,7 @@ DynamicLightCandidate evaluateDynamicLight(DynamicLight light, float3 hitPos, fl
     c.sourceRadius = sourceRadius;
     c.shadowDelta = light.pos - c.origin;
     c.shadowDistance = length(c.shadowDelta);
-    c.shadowCullMask = (light.flags & DYNAMIC_LIGHT_SOURCE_HELD) != 0u
-            ? CULL_SECONDARY_NO_SELF : CULL_SECONDARY;
+    c.shadowCullMask = CULL_SECONDARY;
     // No shadow ray is traced when either the hit or the biased origin lies inside the exclusion
     // sphere, matching the unshadowed interior response.
     c.castShadow = distance > sourceRadius && c.shadowDistance > sourceRadius;

@@ -10,22 +10,22 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 final class RtLightGridTest {
     @Test
-    void materializesTheFullFiveCubedNeighborhoodWithoutUnlitResidencyInput() {
+    void materializesTheFullSevenCubedNeighborhoodWithoutUnlitResidencyInput() {
         List<RtLightGrid.SectionLights> sections = List.of(
                 new RtLightGrid.SectionLights(7, 2, 0, 0, 0, 3.0));
 
         RtLightGrid.Data data = RtLightGrid.build(sections, 0, 0, 0, () -> false);
 
-        assertEquals(125, data.populatedCells());
-        assertEquals(-32, data.originX());
-        assertEquals(5, data.dimX());
-        assertEquals(125, data.cellCounts().length);
-        assertEquals(125, Arrays.stream(data.cellCounts()).sum());
-        assertEquals(125, data.spanFirstLights().length);
+        assertEquals(343, data.populatedCells());
+        assertEquals(-48, data.originX());
+        assertEquals(7, data.dimX());
+        assertEquals(343, data.cellCounts().length);
+        assertEquals(343, Arrays.stream(data.cellCounts()).sum());
+        assertEquals(343, data.spanFirstLights().length);
         for (int firstLight : data.spanFirstLights()) assertEquals(7, firstLight);
         for (int count : data.spanLightCounts()) assertEquals(2, count);
         for (float accept : data.spanAccept()) assertEquals(1f, accept, 0f);
-        assertEquals(125L * 16L, data.spanBytes());
+        assertEquals(343L * 16L, data.spanBytes());
     }
 
     @Test
@@ -34,9 +34,20 @@ final class RtLightGridTest {
                 List.of(new RtLightGrid.SectionLights(7, 1, 0, 0, 0, 96.0)), 0, 0, 0, () -> false);
 
         assertEquals(1, data.cellCounts()[0]);
-        assertEquals(125, data.spanFirstLights().length);
+        assertEquals(343, data.spanFirstLights().length);
         assertEquals(7, data.spanFirstLights()[0]);
-        assertEquals(125, data.representedSections());
+        assertEquals(343, data.representedSections());
+    }
+
+    @Test
+    void tapersOuterShellSectionWeightsSmoothly() {
+        double inner = RtLightGrid.sectionWeight(10.0, 1, 0, 0);
+        double midShell = RtLightGrid.sectionWeight(10.0, 2, 0, 0);
+        double outerShell = RtLightGrid.sectionWeight(10.0, 3, 0, 0);
+
+        assertEquals(10.0, inner, 1.0e-9);
+        assertEquals(10.0 * 0.70 / 4.0, midShell, 1.0e-9);
+        assertEquals(10.0 * 0.30 / 9.0, outerShell, 1.0e-9);
     }
 
     @Test

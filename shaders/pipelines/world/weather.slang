@@ -1862,10 +1862,10 @@ float3 weatherCaveDustSource(WorldPush push, SkyState state, float3 rd, float3 m
             local += l.intensity * (window / distSq);
         }
     }
-    float3 localBt709 = acesCgToBt709(local * (WEATHER_INV_PI * 2.5));
-    float3 ambient = float3(0.0022, 0.0024, 0.0028) * lerp(1.0, 0.45, storm);
+    float3 localBt709 = acesCgToBt709(local * (WEATHER_INV_PI * 1.4));
+    float3 ambient = float3(0.0005, 0.00055, 0.00065) * lerp(1.0, 0.45, storm);
     if (weatherLightningActive(push)) {
-        ambient += weatherLightningIlluminance(push) * 0.012;
+        ambient += weatherLightningIlluminance(push) * 0.010;
     }
     return min(max(ambient + localBt709, float3(0.0)), float3(HALF_MAX));
 }
@@ -2213,16 +2213,28 @@ public float3 weatherLocalLightSource<T : IWeatherShadowTracer>(
     if (cosLight <= 0.0) {
         return float3(0.0);
     }
-    float window = 1.0 - smoothstep(0.72, 1.0, dist / radius);
+    float ratio = saturate(dist / radius);
+    float r2 = ratio * ratio;
+    float wHalf = saturate(1.0 - r2 * r2);
+    float window = wHalf * wHalf;
     if (window <= 0.0) {
         return float3(0.0);
     }
-    float phase = 0.35 * WEATHER_INV_PI + 0.65 * weatherPhase(dot(wi, rd), 0.55);
+    // Held lights sit within ~0.65 blocks of the camera eye. Suppress the close-range forward
+    // scattering singularity (0.5..2.5 blocks) so held glowstone/torches do not wash nearby indoor
+    // walls in a milky veil while still throwing subtle volumetric cones deeper into caves.
+    float phaseG = l.excludeSelf ? 0.25 : 0.55;
+    float phase = 0.35 * WEATHER_INV_PI + 0.65 * weatherPhase(dot(wi, rd), phaseG);
     float sourceRadius = max(l.sourceRadius, 0.05);
-    float scatterDist = max(dist, sourceRadius);
+    float scatterDist = max(dist, l.excludeSelf ? max(sourceRadius, 1.35) : sourceRadius);
+    float heldNearAtten = l.excludeSelf ? (smoothstep(0.60, 2.80, dist) * 0.45) : 1.0;
+    if (heldNearAtten <= 1.0e-5) {
+        return float3(0.0);
+    }
     float pathExtinction = exp(-min(sigma * scatterDist, 20.0));
     float3 contribution = l.intensity
-            * (window * cosLight * phase * pathExtinction / (scatterDist * scatterDist));
+            * (window * cosLight * phase * heldNearAtten * pathExtinction
+                    / (scatterDist * scatterDist));
     float lum = dot(contribution, ACESCG_LUMA);
     if (!(lum * strength * weightScale * stepWeight * max(push.preExposure, 1.0e-6) > 5.0e-5)) {
         return float3(0.0);
@@ -2274,6 +2286,109 @@ public float weatherShaftTransmittanceAt(Sampler2D cloudTransmittanceMap, float3
         transmittance *= lerp(1.0, cloudFactor, 0.65);
     }
     return saturate(transmittance);
+}
+
+// Exact closed-form optical depth integral of the exponential height-fog density
+// sigma(y) = sigma0 * exp(-falloff * max(y - baseY, 0)) along [tStart, tEnd]. Splitting at y=baseY
+// when the ray crosses the base plane preserves continuity at all elevation angles and removes the
+// abrupt discontinuity at fogMaxDistance beneath low cloud decks.
+public float weatherAnalyticHeightFogOpticalDepth(float3 ro, float3 rd, float tStart, float tEnd,
+                                                  float sigma0, float baseY, float falloff) {
+    float len = tEnd - tStart;
+    if (!(len > 0.0) || !(sigma0 > 1.0e-7)) {
+        return 0.0;
+    }
+    if (falloff <= 1.0e-5) {
+        return min(sigma0 * len, 60.0);
+    }
+    float y0 = ro.y + rd.y * tStart - baseY;
+    float y1 = ro.y + rd.y * tEnd - baseY;
+    float tau = 0.0;
+    if (y0 <= 0.0 && y1 <= 0.0) {
+        tau = sigma0 * len;
+    } else if (y0 >= 0.0 && y1 >= 0.0) {
+        float x = falloff * rd.y * len;
+        float sigmaStart = sigma0 * exp(-min(falloff * y0, 60.0));
+        float factor;
+        if (abs(x) < 1.0e-3) {
+            factor = 1.0 - 0.5 * x + (1.0 / 6.0) * x * x;
+        } else {
+            factor = (1.0 - exp(-clamp(x, -60.0, 60.0))) / x;
+        }
+        tau = sigmaStart * len * max(factor, 0.0);
+    } else {
+        float tCross = clamp((baseY - ro.y) / rd.y, tStart, tEnd);
+        if (y0 < 0.0) {
+            tau += sigma0 * (tCross - tStart);
+            float expLen = tEnd - tCross;
+            float x = falloff * rd.y * expLen;
+            float factor = abs(x) < 1.0e-3
+                    ? (1.0 - 0.5 * x + (1.0 / 6.0) * x * x)
+                    : (1.0 - exp(-clamp(x, -60.0, 60.0))) / x;
+            tau += sigma0 * expLen * max(factor, 0.0);
+        } else {
+            float expLen = tCross - tStart;
+            float x = falloff * rd.y * expLen;
+            float sigmaStart = sigma0 * exp(-min(falloff * y0, 60.0));
+            float factor = abs(x) < 1.0e-3
+                    ? (1.0 - 0.5 * x + (1.0 / 6.0) * x * x)
+                    : (1.0 - exp(-clamp(x, -60.0, 60.0))) / x;
+            tau += sigmaStart * expLen * max(factor, 0.0);
+            tau += sigma0 * (tEnd - tCross);
+        }
+    }
+    return min(max(tau, 0.0), 60.0);
+}
+
+// Nearest cloud-deck entry distance along [0, tMax] when the camera sits below the decks. Returns
+// tMax when no active deck is intersected ahead of the ray.
+public float weatherNearestCloudEntryDistance(float3 ro, float3 rd, float tMax, WorldPush push) {
+    float entry = tMax;
+    float t0;
+    float t1;
+    if (weatherLowCloudsEnabled(push) && ro.y <= weatherLowCloudBaseY(push)
+            && weatherDeckInterval(ro, rd, push, false, 0.0, tMax, t0, t1)) {
+        entry = min(entry, t0);
+    }
+    if (weatherHighCloudsEnabled(push) && ro.y <= weatherHighCloudBaseY(push)
+            && weatherDeckInterval(ro, rd, push, true, 0.0, tMax, t0, t1)) {
+        entry = min(entry, t0);
+    }
+    return entry;
+}
+
+// Analytic height-fog segment evaluated over [tStart, tEnd] for far atmospheric tail behind cloud
+// gaps when foreground fog was split at the cloud-deck entry distance.
+public WeatherFogSample weatherAnalyticFogSegment(float3 ro, float3 rd, float tStart, float tEnd,
+                                                  WorldPush push, SkyState state,
+                                                  CelestialLight light, Sampler2D skyViewLut,
+                                                  Sampler2D cloudTransmittanceMap) {
+    WeatherFogSample result;
+    result.color = float3(0.0);
+    result.transmittance = 1.0;
+    if (!weatherFogEnabled(push) || (push.flags & WORLD_FLAG_FOG_TAIL) == 0u
+            || !(tEnd > tStart + 1.0e-3)) {
+        return result;
+    }
+    float cappedEnd = min(tEnd, max(push.weatherFog.w, 512.0) + 4096.0);
+    if (!(cappedEnd > tStart + 1.0e-3)) {
+        return result;
+    }
+    float densityBase = max(push.weatherFog.x, 0.0);
+    float falloff = max(push.weatherFog.z, 0.0);
+    float baseY = weatherFogBaseY(push);
+    float densityScale = weatherFogTimeScale(push, state);
+    float tau = weatherAnalyticHeightFogOpticalDepth(ro, rd, tStart, cappedEnd,
+            densityBase * densityScale, baseY, falloff);
+    if (!(tau > 1.0e-6)) {
+        return result;
+    }
+    float3 mid = ro + rd * ((tStart + cappedEnd) * 0.5);
+    float3 fogSrc = weatherFogSource(push, state, light, rd, skyViewLut, cloudTransmittanceMap, mid);
+    float tr = exp(-tau);
+    result.color = min(max(fogSrc * (1.0 - tr), float3(0.0)), float3(HALF_MAX));
+    result.transmittance = saturate(tr);
+    return result;
 }
 
 /**
@@ -2420,32 +2535,16 @@ public WeatherFogSample weatherMarchFogWithQuality<T : IWeatherShadowTracer>(
         }
     }
 
-    // Analytic exponential tail past the marched range: keeps distant terrain fading into the same
-    // surface haze instead of ending fog abruptly at weatherFog.w. Sample count follows fog quality.
+    // Closed-form exponential tail past the marched range: extends smoothly to the cloud base or
+    // horizon without any step discontinuity at weatherFog.w (fogMaxDistance).
     if (surfaceOn && (push.flags & WORLD_FLAG_FOG_TAIL) != 0u && tMax > fogLimit + 1.0e-3) {
-        float tailLimit = max(fogLimit, 512.0);
-        float tailEnd = min(tMax, fogLimit + tailLimit);
-        float tailLen = tailEnd - fogLimit;
-        int tailSamples = 2 + quality * 2;
-        float tailDt = tailLen / float(tailSamples);
-        [loop]
-        for (int j = 0; j < tailSamples; j++) {
-            float t = fogLimit + (float(j) + 0.5) * tailDt;
-            float3 p = ro + rd * t;
-            float surfaceSigma;
-            float caveSigma;
-            weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
-                    surfaceSigma, caveSigma);
-            if (surfaceSigma <= 1.0e-7) {
-                continue;
-            }
-            float stepT = exp(-min(surfaceSigma * tailDt, 60.0));
-            color += transmittance * fogSource * (1.0 - stepT);
-            transmittance *= stepT;
-            if (transmittance < 0.01) {
-                transmittance = 0.0;
-                break;
-            }
+        float tailEnd = min(tMax, fogLimit + 4096.0);
+        float tau = weatherAnalyticHeightFogOpticalDepth(ro, rd, fogLimit, tailEnd,
+                densityBase * densityScale, baseY, falloff);
+        if (tau > 1.0e-6) {
+            float tailT = exp(-tau);
+            color += transmittance * fogSource * (1.0 - tailT);
+            transmittance *= tailT;
         }
     }
 
@@ -2546,18 +2645,13 @@ WeatherFogSample weatherMarchFogSecondary(float3 ro, float3 rd, float tMin, floa
     }
 
     if (surfaceOn && (push.flags & WORLD_FLAG_FOG_TAIL) != 0u && tMax > fogLimit + 1.0e-3) {
-        float tailLimit = max(fogLimit, 512.0);
-        float tailEnd = min(tMax, fogLimit + tailLimit);
-        float tailLen = tailEnd - fogLimit;
-        float3 p = ro + rd * (fogLimit + 0.5 * tailLen);
-        float surfaceSigma;
-        float caveSigma;
-        weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
-                surfaceSigma, caveSigma);
-        if (surfaceSigma > 1.0e-7) {
-            float stepT = exp(-min(surfaceSigma * tailLen, 60.0));
-            color += transmittance * fogSource * (1.0 - stepT);
-            transmittance *= stepT;
+        float tailEnd = min(tMax, fogLimit + 4096.0);
+        float tau = weatherAnalyticHeightFogOpticalDepth(ro, rd, fogLimit, tailEnd,
+                densityBase * densityScale, baseY, falloff);
+        if (tau > 1.0e-6) {
+            float tailT = exp(-tau);
+            color += transmittance * fogSource * (1.0 - tailT);
+            transmittance *= tailT;
         }
     }
 

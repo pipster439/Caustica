@@ -527,7 +527,12 @@ RisLeafResult risInitialPoolLeaf(float3 hitPos, float3 n, float3 v, float3 rd, f
         uint2 tile = uint2(clamp(baseTile + int2(dx, dy),
                 int2(0, 0), int2(int(tilesX) - 1, int(tilesY) - 1)));
         uint poolBase = (tile.y * tilesX + tile.x) * RIS_POOL_SIZE;
-        uint slot = (start + c * stride + (tile.x * 17u ^ tile.y * 31u)) & (RIS_POOL_SIZE - 1u);
+        // Independent per-candidate slot hash breaks up shared stride subsequences across
+        // pixels in the same 16x16 tile so adjacent pixels do not clone identical emitters.
+        uint candState = slotSeed ^ (c * 747796405u + 2891336453u)
+                ^ (tile.x * 17u + tile.y * 31u);
+        uint candHash = pcg(candState);
+        uint slot = (start + c * stride + candHash) & (RIS_POOL_SIZE - 1u);
         RisPoolEntry entry = ConstPtr<RisPoolEntry>(pc.risPoolAddr)[poolBase + slot];
         if (!(entry.proposalPdf > 0.0) || !isfinite(entry.proposalPdf)) {
             continue;
@@ -743,18 +748,24 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
             && all(isfinite(push.camDelta))
             && length(push.camDelta) <= RESTIR_MAX_CAMERA_JUMP;
     int2 prevPix = int2(0, 0);
+    int2 clampedPrevPix = int2(pixelCoord);
+    bool hasPrevClip = false;
     bool hasPrevPixel = false;
     RestirReservoir center = {};
     bool temporalValid = false;
+    int2 dimsI = int2(dimensions);
     if (canReuse) {
         float4 prevClip = mul(push.prevViewProj, float4(currentHitRelPrevCam, 1.0));
         if (prevClip.w > 1.0e-6) {
             float2 prevNdc = prevClip.xy / prevClip.w;
             float2 prevUv = prevNdc * 0.5 + 0.5;
+            int2 projectedPix = int2(floor(prevUv * float2(dimensions)));
+            hasPrevClip = true;
+            clampedPrevPix = clamp(projectedPix, int2(0, 0), dimsI - int2(1, 1));
             if (all(prevUv >= float2(0.0)) && all(prevUv < float2(1.0))) {
-                prevPix = int2(prevUv * float2(dimensions));
+                prevPix = projectedPix;
                 if (prevPix.x >= 0 && prevPix.y >= 0
-                        && prevPix.x < int(dimensions.x) && prevPix.y < int(dimensions.y)) {
+                        && prevPix.x < dimsI.x && prevPix.y < dimsI.y) {
                     hasPrevPixel = true;
                     uint prevIndex = uint(prevPix.y) * dimensions.x + uint(prevPix.x);
                     center = restirLoadRecord(prevIndex);
@@ -779,8 +790,8 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
     float3 winnerVisVec = float3(1.0, 1.0, 1.0);
     float preExposure = max(push.preExposure, 1.0e-6);
 
-    if (hasPrevPixel) {
-        if (temporalValid) {
+    if (canReuse) {
+        if (hasPrevPixel && temporalValid) {
             float centerM = min(center.M, settings.maxM);
             // The temporal center is the same surface point whose visibility was already verified
             // on the previous frame; skip the redundant pre-merge visibility ray when it was open
@@ -792,12 +803,27 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
                     hitPos, n, v, rd, diffAlb, F0, rough, sss, temporalVisReuse,
                     preExposure, push.camDelta, push.camOffset, seed);
         }
+        // Spatial reuse runs even when reprojection falls outside the previous viewport so
+        // disoccluded walls on fast camera turns still gather valid screen-space neighbors.
+        // Converged pixels cap spatial M tightly so one high-luminance emitter cannot clone
+        // across flat coplanar walls into coherent multi-pixel color blotches.
+        float temporalConf = temporalValid ? saturate(center.M / max(settings.maxM, 1.0)) : 0.0;
+        float spatialMaxM = temporalValid
+                ? max(2.5, settings.maxM * lerp(0.32, 0.22, temporalConf))
+                : max(4.0, settings.maxM * 0.45);
+        float spatialReuseScale = settings.reuseStrength * lerp(1.0, 0.62, temporalConf);
         uint spatialSamples = settings.spatialSamples;
-        int2 dimsI = int2(dimensions);
+        uint spatialRadius = hasPrevPixel
+                ? settings.spatialRadius
+                : max(settings.spatialRadius * 2u, 4u);
+        float spatialLateralScale = hasPrevPixel ? 0.18 : 0.38;
         [loop]
         for (uint i = 0u; i < spatialSamples; ++i) {
-            int2 offset = restirSpatialOffsetJittered(i, spatialSamples, settings.spatialRadius, seed);
-            int2 neighborPix = restirMirrorNeighborCoord(prevPix, offset, dimsI);
+            int2 spatialCenter = hasPrevPixel
+                    ? prevPix
+                    : ((hasPrevClip && (i & 1u) != 0u) ? clampedPrevPix : int2(pixelCoord));
+            int2 offset = restirSpatialOffsetJittered(i, spatialSamples, spatialRadius, seed);
+            int2 neighborPix = restirMirrorNeighborCoord(spatialCenter, offset, dimsI);
             if (neighborPix.x < 0 || neighborPix.y < 0
                     || neighborPix.x >= dimsI.x
                     || neighborPix.y >= dimsI.y) {
@@ -806,11 +832,11 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
             uint neighborIndex = uint(neighborPix.y) * dimensions.x + uint(neighborPix.x);
             RestirReservoir neighbor = restirLoadRecord(neighborIndex);
             if (!restirSurfaceMatches(neighbor, frameTag, n, currentHitRelPrevCam, depth,
-                    settings.spatialNormalCos, settings.spatialDepthScale, 0.18)) {
+                    settings.spatialNormalCos, settings.spatialDepthScale, spatialLateralScale)) {
                 continue;
             }
-            float neighborM = min(neighbor.M, settings.maxM);
-            float misWeight = settings.reuseStrength
+            float neighborM = min(neighbor.M, spatialMaxM);
+            float misWeight = spatialReuseScale
                     * restirVisibilityWeight(neighbor.lastVisibility);
             restirMergeSamplePush(r, wSum, mTotal, hasSample, winnerVisVerified, winnerVisVec,
                     neighbor, neighborM,

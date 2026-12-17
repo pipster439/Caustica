@@ -93,7 +93,11 @@ MediaShadowVisibility mediaShadowVisibility(float3 origin, float3 dir, float tma
         ConstPtr<float2> uvs = ConstPtr<float2>(sec.uvAddr);
         float2 uv = bary.x * uvs[3u * tri + 0u] + bary.y * uvs[3u * tri + 1u]
                 + bary.z * uvs[3u * tri + 2u];
-        if (blockAlbedoAtlas.SampleLevel(uv, 0.0).a < MEDIA_ALPHA_CUTOFF) {
+        uint atlasW, atlasH;
+        blockAlbedoAtlas.GetDimensions(atlasW, atlasH);
+        float2 atlasSize = float2(atlasW, atlasH);
+        float2 texelCenterUv = (floor(uv * atlasSize) + 0.5) / atlasSize;
+        if (blockAlbedoAtlas.SampleLevel(texelCenterUv, 0.0).a < MEDIA_ALPHA_CUTOFF) {
             continue;
         }
         result.transmittance = float3(0.0);
@@ -267,12 +271,11 @@ float3 mediaGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, bool allo
             mediaPathCelestialLight, allowShafts, qualityOverride, cloudTransmittanceMap, tracer);
 }
 
-WeatherMediaAces fullResFogFallback(float3 ro, float3 rd, float tScene, bool allowShafts,
+WeatherMediaAces fullResFogFallback(float3 ro, float3 rd, float tMax, bool allowShafts,
                                     bool silhouetteFast) {
     int quality = silhouetteFast ? 0 : clamp(int(worldPush.weatherFogExtra.x), 0, 2);
-    float fogLimit = min(max(worldPush.weatherFog.w, 0.0), tScene);
-    WeatherFogSample fog = mediaMarchFog(ro, rd, 0.0, fogLimit, allowShafts, quality);
-    float3 shafts = mediaGodRayShafts(ro, rd, 0.0, tScene, allowShafts, silhouetteFast ? 0 : -1);
+    WeatherFogSample fog = mediaMarchFog(ro, rd, 0.0, tMax, allowShafts, quality);
+    float3 shafts = mediaGodRayShafts(ro, rd, 0.0, tMax, allowShafts, silhouetteFast ? 0 : -1);
     WeatherMediaAces result;
     result.color = bt709ToAcesCg(fog.color + shafts);
     result.transmittance = fog.transmittance;
@@ -348,10 +351,14 @@ void main(uint3 tid : SV_DispatchThreadID) {
         WeatherMediaAces fog;
         fog.color = float3(0.0);
         fog.transmittance = 1.0;
+        bool cloudsOn = weatherCloudsEnabled(worldPush);
+        float cloudEntry = cloudsOn
+                ? weatherNearestCloudEntryDistance(camOrigin, camDir, tScene, worldPush)
+                : tScene;
         if (weatherAnyFogEnabled(worldPush)) {
-            fog = fullResFogFallback(camOrigin, camDir, tScene, allowShafts, silhouetteFast);
+            fog = fullResFogFallback(camOrigin, camDir, cloudEntry, allowShafts, silhouetteFast);
         }
-        if (weatherCloudsEnabled(worldPush)) {
+        if (cloudsOn) {
             WeatherMediaSample clouds = silhouetteFast
                     ? weatherCompositeSegmentCloudOnlyFastAt(camOrigin, camDir, tScene,
                             worldPush, mediaPathSky, mediaPathCelestialLight, rayConeSpread,
@@ -361,6 +368,13 @@ void main(uint3 tid : SV_DispatchThreadID) {
                             worldPush, mediaPathSky, mediaPathCelestialLight, rayConeSpread,
                             skyViewLut, pc.dynamicLightAddr, cloudTransmittanceMap,
                             pc.worldPushAddr, pix);
+            if (cloudEntry < tScene - 1.0e-3 && clouds.transmittance > 0.01) {
+                WeatherFogSample backFog = weatherAnalyticFogSegment(camOrigin, camDir, cloudEntry,
+                        tScene, worldPush, mediaPathSky, mediaPathCelestialLight, skyViewLut,
+                        cloudTransmittanceMap);
+                clouds.color += clouds.transmittance * backFog.color;
+                clouds.transmittance *= backFog.transmittance;
+            }
             merged = weatherMergeFogCloudsAces(fog.color, fog.transmittance, clouds,
                     camOrigin, worldPush);
         } else {

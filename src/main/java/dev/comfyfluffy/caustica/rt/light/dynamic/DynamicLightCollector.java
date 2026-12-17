@@ -30,10 +30,11 @@ public final class DynamicLightCollector {
     private static final double MAX_DISCOVERY_DISTANCE = 128.0;
     private static final double MAX_DISCOVERY_DISTANCE_SQUARED =
             MAX_DISCOVERY_DISTANCE * MAX_DISCOVERY_DISTANCE;
-    private static final double HELD_LIGHT_FORWARD = 0.65;
-    private static final double HELD_LIGHT_RIGHT = 0.35;
-    private static final double HELD_LIGHT_DOWN = 0.18;
-    private static final float HELD_LIGHT_EXCLUSION_RADIUS = 0.22f;
+    private static final double HELD_LIGHT_FORWARD = 0.72;
+    private static final double HELD_LIGHT_MIN_HORIZ_FORWARD = 0.65;
+    private static final double HELD_LIGHT_RIGHT = 0.36;
+    private static final double HELD_LIGHT_DOWN = 0.16;
+    private static final float HELD_LIGHT_EXCLUSION_RADIUS = 0.20f;
     private static final double ENTITY_LIGHT_TOP_MARGIN = 0.05;
     private static final float ENTITY_LIGHT_EXCLUSION_MARGIN = 0.08f;
 
@@ -98,31 +99,40 @@ public final class DynamicLightCollector {
                 continue;
             }
 
-            // Match the rendered hand position so the point is not buried in the player's torso. The
-            // shader excludes the held-item geometry with the packed source radius and omits the local
-            // first-person body from held-light shadow rays.
+            // Place the held emitter forward and laterally clear of the player's torso even at
+            // steep look pitches so CULL_SECONDARY casts a clean body shadow without self-blocking
+            // the emitter origin or camera view.
             Vec3 eye = player.getEyePosition(partialTick);
             Vec3 forward = player.getViewVector(partialTick);
             double horizontalLength = Math.sqrt(forward.x * forward.x + forward.z * forward.z);
-            double rightX = 1.0;
-            double rightZ = 0.0;
-            if (horizontalLength > 1.0e-6) {
-                rightX = -forward.z / horizontalLength;
-                rightZ = forward.x / horizontalLength;
+            double horizFwdX;
+            double horizFwdZ;
+            if (horizontalLength > 1.0e-5) {
+                horizFwdX = forward.x / horizontalLength;
+                horizFwdZ = forward.z / horizontalLength;
+            } else {
+                double yawRad = Math.toRadians(player.getViewYRot(partialTick));
+                horizFwdX = -Math.sin(yawRad);
+                horizFwdZ = Math.cos(yawRad);
             }
-            double handY = eye.y + forward.y * HELD_LIGHT_FORWARD - HELD_LIGHT_DOWN;
+            double rightX = -horizFwdZ;
+            double rightZ = horizFwdX;
+            double forwardHorizDist = Math.max(horizontalLength * HELD_LIGHT_FORWARD,
+                    HELD_LIGHT_MIN_HORIZ_FORWARD);
+            double handY = Math.clamp(eye.y + forward.y * HELD_LIGHT_FORWARD - HELD_LIGHT_DOWN,
+                    eye.y - 0.55, eye.y + 0.25);
             offerItem(level, player.getMainHandItem(),
                     DynamicLightSourceId.held(player.getUUID(), 0),
-                    eye.x + forward.x * HELD_LIGHT_FORWARD + rightX * HELD_LIGHT_RIGHT,
+                    eye.x + horizFwdX * forwardHorizDist + rightX * HELD_LIGHT_RIGHT,
                     handY,
-                    eye.z + forward.z * HELD_LIGHT_FORWARD + rightZ * HELD_LIGHT_RIGHT,
+                    eye.z + horizFwdZ * forwardHorizDist + rightZ * HELD_LIGHT_RIGHT,
                     HELD_LIGHT_EXCLUSION_RADIUS, DynamicLightFlags.SOURCE_HELD,
                     underwaterExtinguish);
             offerItem(level, player.getOffhandItem(),
                     DynamicLightSourceId.held(player.getUUID(), 1),
-                    eye.x + forward.x * HELD_LIGHT_FORWARD - rightX * HELD_LIGHT_RIGHT,
+                    eye.x + horizFwdX * forwardHorizDist - rightX * HELD_LIGHT_RIGHT,
                     handY,
-                    eye.z + forward.z * HELD_LIGHT_FORWARD - rightZ * HELD_LIGHT_RIGHT,
+                    eye.z + horizFwdZ * forwardHorizDist - rightZ * HELD_LIGHT_RIGHT,
                     HELD_LIGHT_EXCLUSION_RADIUS, DynamicLightFlags.SOURCE_HELD,
                     underwaterExtinguish);
             if (player.isOnFire()) {

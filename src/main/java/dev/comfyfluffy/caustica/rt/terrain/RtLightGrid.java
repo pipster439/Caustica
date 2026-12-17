@@ -11,8 +11,16 @@ import java.util.function.BooleanSupplier;
  * arbitrary light cap.
  */
 final class RtLightGrid {
-    private static final int NEIGHBOR_RADIUS = 2;
+    static final int NEIGHBOR_RADIUS = 3;
     private static final int MAX_DENSE_GRID_CELLS = 4_000_000;
+
+    static double sectionWeight(double power, int dx, int dy, int dz) {
+        int distanceSq = dx * dx + dy * dy + dz * dz;
+        int chebyshev = Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
+        double shellTaper = chebyshev >= NEIGHBOR_RADIUS ? 0.30
+                : (chebyshev == NEIGHBOR_RADIUS - 1 ? 0.70 : 1.0);
+        return power * shellTaper / Math.max(1, distanceSq);
+    }
 
     private RtLightGrid() {
     }
@@ -109,12 +117,11 @@ final class RtLightGrid {
                         int linear = ((source.z + dz - minZ) * dimY
                                 + (source.y + dy - minY)) * dimX + (source.x + dx - minX);
                         int span = writeOffsets[linear]++;
-                        int distanceSq = dx * dx + dy * dy + dz * dz;
                         spanFirstLights[span] = source.firstLight;
                         spanLightCounts[span] = source.lightCount;
-                        // The common 16^2 block-to-section scale cancels during normalization. Keeping
-                        // this in section units lets the shader reconstruct the same weight in O(1).
-                        spanWeights[span] = source.power / Math.max(1, distanceSq);
+                        // Keep the weight in section units with a smooth outer-shell taper so the
+                        // shader can reconstruct the exact mixture PDF in O(1).
+                        spanWeights[span] = sectionWeight(source.power, dx, dy, dz);
                     }
                 }
             }

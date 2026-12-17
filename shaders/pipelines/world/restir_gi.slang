@@ -257,15 +257,19 @@ float3 restirGiWeatherTransmittancePush(float3 primaryHit, float3 secondaryPos, 
     if (!(dist2 > 1.0e-12)) {
         return float3(1.0);
     }
-    // Short clear-air secondary hops below the cloud deck have negligible optical depth.
+    // Short non-sky interior hops below the cloud decks need only scalar cave/fog Beer-Lambert
+    // extinction without reconstructing SkyState or intersecting cloud slabs.
     if (!sky && dist2 < 24.0 * 24.0
-            && push.weatherFogExtra.z <= 0.0
             && push.weatherFog.x <= 5.0e-4
             && (!weatherLowCloudsEnabled(push)
                     || primaryHit.y < weatherLowCloudBaseY(push) - 24.0)
             && (!weatherHighCloudsEnabled(push)
                     || primaryHit.y < weatherHighCloudBaseY(push) - 24.0)) {
-        return float3(1.0);
+        float caveSigma = max(push.weatherFogExtra.z, 0.0);
+        if (caveSigma <= 1.0e-6) {
+            return float3(1.0);
+        }
+        return float3(saturate(exp(-min(caveSigma * sqrt(dist2), 60.0))));
     }
     float dist = sqrt(dist2);
     float3 rd = delta / dist;
@@ -610,10 +614,98 @@ RestirGiCandidate restirGiTraceCandidate(float3 origin, float3 dir, Medium mediu
     return cand;
 }
 
+// Evaluate one same-frame ReSTIR GI owner reservoir at primaryHit. Returns true when surface
+// compatibility, hemisphere orientation, and visibility pass; when traceVisibilityIfNeeded is false,
+// neighbors that fail the coplanar small-parallax trust check are rejected without tracing rays.
+bool restirGiEvalCurrentOwner(RestirGiReservoir rec, bool isExactOwner,
+                              float3 primaryHit, float3 primaryRel, float3 primaryNormal,
+                              float depth, float planeTol, float lateralTol2,
+                              Medium medium, WorldPush push, bool traceVisibilityIfNeeded,
+                              out float3 outRadiance) {
+    outRadiance = float3(0.0);
+    if (rec.flags == 0u || !(rec.W > 0.0) || !isfinite(rec.W)
+            || rec.frameTag != push.frameIndex) {
+        return false;
+    }
+    if (!all(isfinite(rec.primaryHitCamRel)) || !all(isfinite(rec.secondaryCamRel))
+            || !all(isfinite(rec.radiance))) {
+        return false;
+    }
+    bool sky = (rec.flags & RESTIR_GI_RECORD_SKY) != 0u;
+    if (sky && medium.water) {
+        return false;
+    }
+    float3 secondaryPos = rec.secondaryCamRel + push.camOffset;
+    if (isExactOwner) {
+        float3 radianceEff = restirGiSegmentRadiancePush(rec.radiance, sky, primaryHit,
+                secondaryPos, medium, push);
+        if (!all(isfinite(radianceEff))) {
+            return false;
+        }
+        outRadiance = radianceEff * rec.W;
+        return true;
+    }
+    float3 prevNormal = restirUnpackNormal(rec.primaryNormal);
+    float normalDot = dot(prevNormal, primaryNormal);
+    if (normalDot < RESTIR_GI_SPATIAL_NORMAL_COS) {
+        return false;
+    }
+    float3 delta = rec.primaryHitCamRel - primaryRel;
+    float planeDist = abs(dot(delta, primaryNormal));
+    if (planeDist > planeTol) {
+        return false;
+    }
+    float delta2 = dot(delta, delta);
+    if (delta2 > lateralTol2) {
+        return false;
+    }
+    float3 toSec = secondaryPos - primaryHit;
+    float dist2 = dot(toSec, toSec);
+    if (dist2 <= 1.0e-8) {
+        return false;
+    }
+    float3 dir = toSec * rsqrt(dist2);
+    float cosCurrent = dot(primaryNormal, dir);
+    if (cosCurrent <= 1.0e-4) {
+        return false;
+    }
+    if (!sky) {
+        float3 secondaryNormal = restirUnpackNormal(rec.secondaryNormal);
+        if (dot(secondaryNormal, -dir) <= 0.0) {
+            return false;
+        }
+    }
+    // Coplanar same-face neighbors inherit owner visibility when angular parallax to the secondary
+    // hit is small (< ~14 deg); corners, edges, slopes, and near-contact hits either trace exact
+    // visibility or decline to blend.
+    float maxLat = max(0.15, depth * 0.04);
+    bool trustOwnerVisibility = normalDot >= 0.96
+            && planeDist <= max(0.02, depth * 0.008)
+            && delta2 <= maxLat * maxLat
+            && dist2 > max(delta2 * 16.0, 2.25);
+    if (!trustOwnerVisibility) {
+        if (!traceVisibilityIfNeeded || !restirGiVisible(primaryHit, primaryNormal, secondaryPos)) {
+            return false;
+        }
+    }
+    float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(rec));
+    if (!(pdfRatio > 0.0) || !isfinite(pdfRatio)) {
+        return false;
+    }
+    float3 radianceEff = restirGiSegmentRadiancePush(rec.radiance, sky, primaryHit,
+            secondaryPos, medium, push);
+    if (!all(isfinite(radianceEff))) {
+        return false;
+    }
+    outRadiance = radianceEff * rec.W * pdfRatio;
+    return true;
+}
+
 // Lightweight consumer called by indirect.rgen after restir_gi.rgen populates restirGiCurrAddr.
-// Owners reuse their freshly validated current-frame reservoir with zero extra rays; half-res
-// non-owners stochastically pick among their equidistant adjacent same-frame owners (falling back
-// to the base owner across silhouettes) to break up 2x2 correlation blocks for DLSS-RR.
+// Half-resolution mode bilaterally blends the 2x2 surrounding same-frame owners to eliminate coarse
+// 2x2 block magnification while rejecting silhouette/corner mismatches; newly disoccluded low-M
+// regions also fold in coplanar zero-ray radius-2 current-frame neighbors to suppress single-sample
+// grain on fast camera turns.
 public float3 shadeRestirGiPrecomputed(float3 primaryHit, float3 primaryNormal, Medium medium,
                                        uint2 pix, uint2 dimensions, out bool giCovered) {
     giCovered = false;
@@ -628,115 +720,109 @@ public float3 shadeRestirGiPrecomputed(float3 primaryHit, float3 primaryNormal, 
     }
     WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     bool isOwner = restirGiOwner(pix, settings);
-    uint2 giCoord = baseCoord;
-    if (!isOwner) {
-        uint h = pix.x * 1664525u ^ pix.y * 1013904223u ^ push.frameIndex * 2246822519u;
-        h = pcg(h);
-        uint ox = ((pix.x & 1u) != 0u && (h & 1u) != 0u && baseCoord.x + 1u < giRes.x) ? 1u : 0u;
-        uint oy = ((pix.y & 1u) != 0u && (h & 2u) != 0u && baseCoord.y + 1u < giRes.y) ? 1u : 0u;
-        giCoord = baseCoord + uint2(ox, oy);
-    }
-    uint giIndex = giCoord.y * giRes.x + giCoord.x;
-    RestirGiReservoir rec = restirGiLoadCurrentRecord(giIndex);
     float3 primaryRel = primaryHit - push.camOffset;
     float depth = length(primaryRel);
     float planeTol = max(RESTIR_GI_MIN_SURFACE_TOLERANCE, depth * 0.02);
     float lateralTol = max(planeTol * 6.0, depth * 0.14);
     float lateralTol2 = lateralTol * lateralTol;
 
-    if (!isOwner && any(giCoord != baseCoord)) {
-        bool candidateOk = rec.flags != 0u && rec.W > 0.0 && isfinite(rec.W)
-                && rec.frameTag == push.frameIndex
-                && all(isfinite(rec.primaryHitCamRel)) && all(isfinite(rec.secondaryCamRel))
-                && all(isfinite(rec.radiance));
-        if (candidateOk) {
-            float3 dCand = rec.primaryHitCamRel - primaryRel;
-            float nDotCand = dot(restirUnpackNormal(rec.primaryNormal), primaryNormal);
-            candidateOk = nDotCand >= RESTIR_GI_SPATIAL_NORMAL_COS
-                    && abs(dot(dCand, primaryNormal)) <= planeTol
-                    && dot(dCand, dCand) <= lateralTol2;
+    RestirGiReservoir baseRec = restirGiLoadCurrentRecord(baseCoord.y * giRes.x + baseCoord.x);
+    float baseM = (baseRec.flags != 0u && baseRec.frameTag == push.frameIndex) ? baseRec.M : 0.0;
+
+    float3 accum = float3(0.0);
+    float weightSum = 0.0;
+
+    if (settings.fullRes) {
+        float3 baseRad;
+        if (restirGiEvalCurrentOwner(baseRec, true, primaryHit, primaryRel, primaryNormal,
+                depth, planeTol, lateralTol2, medium, push, false, baseRad)) {
+            accum = baseRad;
+            weightSum = 1.0;
         }
-        if (!candidateOk) {
-            rec = restirGiLoadCurrentRecord(baseCoord.y * giRes.x + baseCoord.x);
+    } else {
+        // Bilinear footprint centered on the pixel in half-res GI space (owner texel (gx,gy) sits at
+        // render pixel (2*gx, 2*gy)).
+        float2 giPos = float2(pix) * 0.5;
+        int2 b0 = int2(floor(giPos));
+        float2 fracW = saturate(giPos - float2(b0));
+        int2 maxGi = int2(giRes) - int2(1, 1);
+
+        // Evaluate the exact base owner first so corners and contact regions still trace exact
+        // visibility when needed, while the remaining 3 bilinear corners use zero-ray coplanar
+        // checks unless no valid base sample was found yet.
+        float3 baseRad;
+        bool baseValid = restirGiEvalCurrentOwner(baseRec, isOwner, primaryHit, primaryRel,
+                primaryNormal, depth, planeTol, lateralTol2, medium, push, !isOwner, baseRad);
+        [loop]
+        for (int dy = 0; dy <= 1; ++dy) {
+            float wy = dy == 0 ? (1.0 - fracW.y) : fracW.y;
+            [loop]
+            for (int dx = 0; dx <= 1; ++dx) {
+                float wx = dx == 0 ? (1.0 - fracW.x) : fracW.x;
+                float w = wx * wy;
+                if (w <= 1.0e-4) {
+                    continue;
+                }
+                uint2 c = uint2(clamp(b0 + int2(dx, dy), int2(0, 0), maxGi));
+                if (all(c == baseCoord)) {
+                    if (baseValid) {
+                        accum += baseRad * w;
+                        weightSum += w;
+                    }
+                    continue;
+                }
+                RestirGiReservoir rec = restirGiLoadCurrentRecord(c.y * giRes.x + c.x);
+                float3 sampleRad;
+                if (restirGiEvalCurrentOwner(rec, false, primaryHit, primaryRel, primaryNormal,
+                        depth, planeTol, lateralTol2, medium, push, !baseValid && weightSum <= 0.0,
+                        sampleRad)) {
+                    accum += sampleRad * w;
+                    weightSum += w;
+                }
+            }
+        }
+        if (weightSum <= 0.0 && baseValid) {
+            accum = baseRad;
+            weightSum = 1.0;
         }
     }
 
-    if (rec.flags == 0u || !(rec.W > 0.0) || !isfinite(rec.W)
-            || rec.frameTag != push.frameIndex) {
-        return float3(0.0);
-    }
-    if (!all(isfinite(rec.primaryHitCamRel)) || !all(isfinite(rec.secondaryCamRel))
-            || !all(isfinite(rec.radiance))) {
-        return float3(0.0);
-    }
-    bool sky = (rec.flags & RESTIR_GI_RECORD_SKY) != 0u;
-    bool skyAllowed = !medium.water;
-    if (sky && !skyAllowed) {
-        return float3(0.0);
-    }
-    float3 secondaryPos = rec.secondaryCamRel + push.camOffset;
-    if (isOwner) {
-        float3 radianceEff = restirGiSegmentRadiancePush(rec.radiance, sky, primaryHit,
-                secondaryPos, medium, push);
-        if (!all(isfinite(radianceEff))) {
-            return float3(0.0);
+    // Disoccluded low-M surfaces fold in up to 4 coplanar zero-ray radius-2 current-frame owners
+    // to immediately raise effective GI sample count on newly revealed walls without extra rays.
+    if (weightSum > 0.0 && baseM < 4.5) {
+        uint h = pix.x * 1664525u ^ pix.y * 1013904223u ^ push.frameIndex * 2246822519u;
+        h = pcg(h);
+        int2 maxGi = int2(giRes) - int2(1, 1);
+        float extraLateralTol = max(planeTol * 8.0, depth * 0.24);
+        float extraLateralTol2 = extraLateralTol * extraLateralTol;
+        float blendW = (1.0 - saturate((baseM - 1.0) / 3.5)) * 0.35;
+        int2 offsets[4] = { int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
+        int rot = int(h & 1u);
+        [loop]
+        for (int k = 0; k < 4; ++k) {
+            int2 off = offsets[k];
+            if (rot != 0) {
+                off = int2(off.x + off.y, off.y - off.x);
+            }
+            int2 cand = clamp(int2(baseCoord) + off, int2(0, 0), maxGi);
+            if (all(uint2(cand) == baseCoord)) {
+                continue;
+            }
+            RestirGiReservoir rec = restirGiLoadCurrentRecord(uint(cand.y) * giRes.x + uint(cand.x));
+            float3 sampleRad;
+            if (restirGiEvalCurrentOwner(rec, false, primaryHit, primaryRel, primaryNormal,
+                    depth, planeTol, extraLateralTol2, medium, push, false, sampleRad)) {
+                accum += sampleRad * blendW;
+                weightSum += blendW;
+            }
         }
-        giCovered = true;
-        return radianceEff * rec.W;
     }
 
-    float3 prevNormal = restirUnpackNormal(rec.primaryNormal);
-    float normalDot = dot(prevNormal, primaryNormal);
-    if (normalDot < RESTIR_GI_SPATIAL_NORMAL_COS) {
-        return float3(0.0);
-    }
-    float3 delta = rec.primaryHitCamRel - primaryRel;
-    float planeDist = abs(dot(delta, primaryNormal));
-    if (planeDist > planeTol) {
-        return float3(0.0);
-    }
-    float delta2 = dot(delta, delta);
-    if (delta2 > lateralTol2) {
-        return float3(0.0);
-    }
-    float3 toSec = secondaryPos - primaryHit;
-    float dist2 = dot(toSec, toSec);
-    if (dist2 <= 1.0e-8) {
-        return float3(0.0);
-    }
-    float3 dir = toSec * rsqrt(dist2);
-    float cosCurrent = dot(primaryNormal, dir);
-    if (cosCurrent <= 1.0e-4) {
-        return float3(0.0);
-    }
-    if (!sky) {
-        float3 secondaryNormal = restirUnpackNormal(rec.secondaryNormal);
-        if (dot(secondaryNormal, -dir) <= 0.0) {
-            return float3(0.0);
-        }
-    }
-    // Coplanar same-face non-owners adjacent to the same-frame verified owner inherit the owner's
-    // visibility when angular parallax to the secondary hit is small (< ~14 deg); corners, edges,
-    // slopes, and near-contact points still trace exact visibility.
-    float maxLat = max(0.15, depth * 0.04);
-    bool trustOwnerVisibility = normalDot >= 0.96
-            && planeDist <= max(0.02, depth * 0.008)
-            && delta2 <= maxLat * maxLat
-            && dist2 > max(delta2 * 16.0, 2.25);
-    if (!trustOwnerVisibility && !restirGiVisible(primaryHit, primaryNormal, secondaryPos)) {
-        return float3(0.0);
-    }
-    float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(rec));
-    if (!(pdfRatio > 0.0) || !isfinite(pdfRatio)) {
-        return float3(0.0);
-    }
-    float3 radianceEff = restirGiSegmentRadiancePush(rec.radiance, sky, primaryHit,
-            secondaryPos, medium, push);
-    if (!all(isfinite(radianceEff))) {
+    if (weightSum <= 0.0) {
         return float3(0.0);
     }
     giCovered = true;
-    return radianceEff * rec.W * pdfRatio;
+    return accum / weightSum;
 }
 
 // Compute and store one owner texel's ReSTIR GI reservoir. Invoked exclusively by restir_gi.rgen
@@ -764,6 +850,9 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
 
     int2 prevPix = int2(0, 0);
     uint2 prevGiCoord = uint2(0u, 0u);
+    int2 giResI = int2(giRes);
+    int2 clampedPrevGiCoord = int2(giCoord);
+    bool hasPrevClip = false;
     bool hasPrevPixel = false;
     RestirGiReservoir center = {};
     bool temporalValid = false;
@@ -772,8 +861,14 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
         if (prevClip.w > 1.0e-6) {
             float2 prevNdc = prevClip.xy / prevClip.w;
             float2 prevUv = prevNdc * 0.5 + 0.5;
+            int2 projectedPix = int2(floor(prevUv * float2(dimensions)));
+            int2 clampedPix = clamp(projectedPix, int2(0, 0), int2(dimensions) - int2(1, 1));
+            clampedPrevGiCoord = clamp(
+                    int2(restirGiCoord(uint2(uint(clampedPix.x), uint(clampedPix.y)), settings)),
+                    int2(0, 0), giResI - int2(1, 1));
+            hasPrevClip = true;
             if (all(prevUv >= float2(0.0)) && all(prevUv < float2(1.0))) {
-                prevPix = int2(prevUv * float2(dimensions));
+                prevPix = projectedPix;
                 if (prevPix.x >= 0 && prevPix.y >= 0
                         && prevPix.x < int(dimensions.x) && prevPix.y < int(dimensions.y)) {
                     prevGiCoord = restirGiCoord(
@@ -841,8 +936,8 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
         }
     }
 
-    if (hasPrevPixel) {
-        if (temporalValid) {
+    if (canReuse) {
+        if (hasPrevPixel && temporalValid) {
             float3 secondaryPos;
             float3 radianceEff;
             float cosCurrent;
@@ -882,12 +977,24 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
                 mTotal += min(center.M, settings.maxM) * restirVisibilityWeight(center.lastVisibility);
             }
         }
+        // Spatial reuse runs even when reprojection falls outside the previous viewport so
+        // disoccluded surfaces still gather screen-space neighbors on fast camera turns.
+        float temporalConf = temporalValid ? saturate(center.M / max(settings.maxM, 1.0)) : 0.0;
+        float spatialMaxM = temporalValid
+                ? max(2.5, settings.maxM * lerp(0.45, 0.25, temporalConf))
+                : max(4.0, settings.maxM * 0.60);
         uint spatialSamples = settings.spatialSamples;
-        int2 giResI = int2(giRes);
+        uint spatialRadius = hasPrevPixel
+                ? settings.spatialRadius
+                : max(settings.spatialRadius * 2u, 4u);
+        float spatialLateralScale = hasPrevPixel ? 0.18 : 0.38;
         [loop]
         for (uint i = 0u; i < spatialSamples; ++i) {
-            int2 offset = restirSpatialOffsetJittered(i, spatialSamples, settings.spatialRadius, seed);
-            int2 neighborPix = restirMirrorNeighborCoord(int2(prevGiCoord), offset, giResI);
+            int2 spatialCenter = hasPrevPixel
+                    ? int2(prevGiCoord)
+                    : ((hasPrevClip && (i & 1u) != 0u) ? clampedPrevGiCoord : int2(giCoord));
+            int2 offset = restirSpatialOffsetJittered(i, spatialSamples, spatialRadius, seed);
+            int2 neighborPix = restirMirrorNeighborCoord(spatialCenter, offset, giResI);
             if (neighborPix.x < 0 || neighborPix.y < 0
                     || neighborPix.x >= giResI.x || neighborPix.y >= giResI.y) {
                 continue;
@@ -895,7 +1002,8 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
             uint neighborIndex = uint(neighborPix.y) * giRes.x + uint(neighborPix.x);
             RestirGiReservoir neighbor = restirGiLoadRecord(neighborIndex);
             if (!restirGiPrimaryMatches(neighbor, frameTag, primaryNormal, currentRelPrevCam,
-                    depth, settings.spatialNormalCos, settings.spatialDepthScale, 0.18)) {
+                    depth, settings.spatialNormalCos, settings.spatialDepthScale,
+                    spatialLateralScale)) {
                 continue;
             }
             float3 secondaryPos;
@@ -906,7 +1014,7 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
                 continue;
             }
             float phat = luminance(radianceEff);
-            float neighborM = min(neighbor.M, settings.maxM);
+            float neighborM = min(neighbor.M, spatialMaxM);
             float effectiveM = neighborM * settings.reuseStrength
                     * restirVisibilityWeight(neighbor.lastVisibility);
             float pdfRatio = restirGiCosinePdfRatio(cosCurrent, restirGiSourceCosine(neighbor));

@@ -58,8 +58,6 @@ public final class RtFramePresenter {
     private static final long ACQUIRE_TIMEOUT_NS = 1_000_000_000L;
 
     private static final long LOG_INTERVAL_NS = 1_000_000_000L;
-    private static final long IMMEDIATE_PACE_MIN_GAP_NS = 250_000L;
-    private static final long IMMEDIATE_PACE_MAX_STEP_NS = 1_500_000L;
 
     /**
      * Minimum swapchain images needed for the active frame-generation setting. When FG is disabled
@@ -124,8 +122,6 @@ public final class RtFramePresenter {
     private boolean failed;
     private boolean loggedCapacityClamp;
     private int activePresentMode = KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
-    private long lastFlushNanos;
-    private long emaFrameIntervalNs = 16_666_667L;
 
     // Frames acquired + recorded this frame, awaiting present at present() HEAD (after MC's submit flush).
     private int[] pendingImageIndex = new int[0];
@@ -256,20 +252,10 @@ public final class RtFramePresenter {
             pendingCount = 0;
             return;
         }
-        long now = System.nanoTime();
-        if (lastFlushNanos != 0L) {
-            long dt = now - lastFlushNanos;
-            if (dt >= 1_000_000L && dt <= 200_000_000L) {
-                emaFrameIntervalNs = (emaFrameIntervalNs * 7L + dt) / 8L;
-            }
-        }
-        lastFlushNanos = now;
-
         if (!failed && pendingCount != 0) {
-            boolean paceImmediate = activePresentMode == KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR;
-            long paceStepNs = paceImmediate
-                    ? Math.min(emaFrameIntervalNs / (pendingCount + 1L), IMMEDIATE_PACE_MAX_STEP_NS)
-                    : 0L;
+            // Submit all generated presents immediately without blocking the main render thread:
+            // each present already waits on its GPU present semaphore and Reflex/DLSS-G handles
+            // hardware flip pacing without stalling next-frame CPU work.
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 for (int i = 0; i < pendingCount; i++) {
                     VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default();
@@ -279,9 +265,6 @@ public final class RtFramePresenter {
                     present.pImageIndices(stack.ints(pendingImageIndex[i]));
                     RtReflex.INSTANCE.presentWithMarkers(presentQueue, device.vkDevice(), swapchain, present, false);
                     presentedThisFrame++;
-                    if (paceStepNs >= IMMEDIATE_PACE_MIN_GAP_NS) {
-                        java.util.concurrent.locks.LockSupport.parkNanos(paceStepNs);
-                    }
                 }
             } catch (Throwable t) {
                 failed = true;
@@ -424,8 +407,6 @@ public final class RtFramePresenter {
         failed = false;
         loggedCapacityClamp = false;
         activePresentMode = KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
-        lastFlushNanos = 0L;
-        emaFrameIntervalNs = 16_666_667L;
         logWindowStartNs = 0L;
         realFramesInWindow = 0;
         generatedFramesInWindow = 0;

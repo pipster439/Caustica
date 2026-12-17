@@ -155,7 +155,11 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     // bucket's triangle base to index the section's packed corner-UV array (3 UVs per triangle).
     ConstPtr<float2> uvs = ConstPtr<float2>(sec.uvAddr);
     float2 uv = bary.x * uvs[3u * tri + 0u] + bary.y * uvs[3u * tri + 1u] + bary.z * uvs[3u * tri + 2u];
-    if (blockAlbedoAtlas.SampleLevel(uv, 0.0).a < ALPHA_CUTOFF) {
+    uint atlasW, atlasH;
+    blockAlbedoAtlas.GetDimensions(atlasW, atlasH);
+    float2 atlasSize = float2(atlasW, atlasH);
+    float2 texelCenterUv = (floor(uv * atlasSize) + 0.5) / atlasSize;
+    if (blockAlbedoAtlas.SampleLevel(texelCenterUv, 0.0).a < ALPHA_CUTOFF) {
         IgnoreHit();
     }
 }
