@@ -89,8 +89,9 @@ public static const float RAY_CONE_GLOSSY_SPREAD_SCALE = 0.35;
 // Stored roughness IS alpha (see payloadRoughness), so these compare against it directly.
 public static const float MIRROR_ALPHA_MAX = 4.0e-4; // LabPBR perceptual smoothness >= 0.98
 // Near-mirror glossy surfaces (rain puddles, smooth wet stone, polished dielectrics/metals) have
-// specular lobes too narrow for point-sampled NEE/RIS and ggxD's 1e-7 guard; route their emitter
-// and celestial reflections through the BSDF specular continuation ray instead.
+// specular lobes too narrow for point-sampled emitter RIS; route their light-list emitter
+// reflections through the BSDF specular continuation ray while keeping analytic celestial NEE
+// active for all non-delta roughnesses (> MIRROR_ALPHA_MAX).
 public static const float SHARP_SPEC_ALPHA_MAX = 0.025;
 // Above this the specular lobe is too broad for a single mirrored reprojection to describe, so the
 // reflection MV is left at zero and RR falls back to the ordinary MV.

@@ -904,14 +904,32 @@ public final class VisualTestDriver {
             capture(client, "closeup-stone-wood-dry");
         });
 
-        // 3. Close-up on gold, iron, copper, bricks, and glass (dry).
+        // 3. Close-up on gold, iron, copper, bricks, and glass (dry) + LabPBR debug guide views
+        //    (Normals=1, Roughness=4, Specular reflectance=6).
         command(client, "tp @s 2.4 120.8 4.8 -88 -2");
         step(client, 90, () -> {
             logState(client, "closeup-metal-glass-dry");
             capture(client, "closeup-metal-glass-dry");
         });
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(1));
+        step(client, 15, () -> {
+            logState(client, "debug-normals-dry");
+            capture(client, "debug-normals-dry");
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(4));
+        step(client, 15, () -> {
+            logState(client, "debug-roughness-dry");
+            capture(client, "debug-roughness-dry");
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(6));
+        step(client, 15, () -> {
+            logState(client, "debug-specular-dry");
+            capture(client, "debug-specular-dry");
+            CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
+        });
 
-        // 4. Same oblique grazing view in heavy rain (wet walls + puddles on LabPBR floor).
+        // 4. Same oblique grazing view in heavy rain (wet walls + puddles on LabPBR floor)
+        //    plus wet Roughness=4 and Specular reflectance=6 debug views.
         command(client, "tp @s -1.5 120.5 -7.5 -42 4");
         step(client, 10, () -> {
             CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
@@ -924,6 +942,17 @@ public final class VisualTestDriver {
         step(client, 110, () -> {
             logState(client, "oblique-rain-wet");
             capture(client, "oblique-rain-wet");
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(4));
+        step(client, 15, () -> {
+            logState(client, "debug-roughness-wet");
+            capture(client, "debug-roughness-wet");
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(6));
+        step(client, 15, () -> {
+            logState(client, "debug-specular-wet");
+            capture(client, "debug-specular-wet");
+            CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
         });
 
         // 5. Same close-up on stone_bricks, cobblestone, and oak_planks in rain-wet state.

@@ -208,23 +208,26 @@
 
 将本地 LabPBR 1.3 材质包 `SPBR-23.zip` 临时挂载至测试实例 `run/resourcepacks/` 并启用（`run/` 处于 `.gitignore` 内，**未提交**至 Git 仓库）。启动日志确认资源页完整加载：`spec=3774, normal=2411, pages=3, tailPages=1, gpuMiB=194.25`。在 `VisualTestDriver` 中新增 5 镜头 `labpbr-accept` 场景（测试墙包含 `stone_bricks`、`cobblestone`、`oak_planks`、`iron_block`、`gold_block`、`bricks`、`copper_block`、`glass` 与 `light_blue_stained_glass`，在下午斜射阳光下覆盖干/湿掠射角与近景）。
 
-### 4.1 验收中发现并修复的 2 项 LabPBR Bug
+### 4.1 验收中发现并修复的 3 项 LabPBR 相关 Bug
 
 1. **P0 — LabPBR 法线贴图 Y 轴（绿通道）上下反转**：
    - **根因**：直接检查 `SPBR-23.zip` 内 `stone_bricks_n.png`、`oak_planks_n.png`、`gold_block_n.png`、`bricks_n.png` 像素通道，确认 LabPBR 1.3 遵循 Minecraft/Iris 的 `+V` top-down（DirectX）绿通道约定：方块**上倒角**为 `G < 128`（例如 `48..65`，沿 `-V` 朝向方块上方），**下倒角**为 `G > 128`（例如 `187..204`，沿 `+V` 朝向方块下方）。然而 `RtBlockMaterials.decodeNormalInto` 误按 OpenGL `+Y up` 做了 `ny = -ny`，与 `closest_hit.rchit.slang`（`computeTbn` 中 `B = +dP/dV` 朝下）叠加，导致全部法线贴图上下颠倒（顶光下所有铜块、金块、砖块与石砖的下边缘发亮、上边缘发黑）。
    - **修复**：移除 `src/main/java/dev/comfyfluffy/caustica/rt/material/RtBlockMaterials.java` 中多余的 `ny = -ny;`，直接保持 LabPBR 绿通道与 `+V` 副切线一致，并同步更新 `RtTbnTest.java` 与 `RtBlockMaterialsDecodeTest.java` 的契约断言。
-2. **P1 — LabPBR 法线贴图在 `LINEAR` 采样下近景放大发糊**：
-   - **根因**：`closest_hit.rchit.slang` 的 `evaluateMaterial` 仅对 `surface0`/`surface1` 使用了 `sharpMaterialPageUv`，而 `sampleMaterialNormalAo` 仍传入未锐化的 `pageUv`，在近景下将 16×16 铜铆钉与砖块倒角双线性模糊成圆斑。
+2. **P1 — LabPBR 法线贴图在 `LINEAR` 采样下近景发糊与方块接缝高光硬截断**：
+   - **根因**：`closest_hit.rchit.slang` 的 `evaluateMaterial` 仅对 `surface0`/`surface1` 使用了 `sharpMaterialPageUv`，而 `sampleMaterialNormalAo` 仍传入未锐化的 `pageUv`。双线性插值一方面把 16×16 铜铆钉与砖块倒角糊成圆斑，另一方面在金块角部拉出大范围连续法线渐变，使太阳高光形成柔和光斑并在相邻方块的 UV 跳变边界处被生硬截断。
    - **修复**：在 `evaluateMaterial` 顶层统一计算 `sharpPageUv`，对所有非水面（`header.model != MATERIAL_WATER`）的 `sampleMaterialNormalAo` 传入 `sharpPageUv`（水面保留平滑 `pageUv` 避免低分水面波纹块状化），同时通过精灵半纹素边界钳制避免 UV 接缝渗色。
+3. **P1 — 抛光金属（`roughness ≤ 0.025`）误跳过太阳解析高光 NEE**：
+   - **根因**：`indirect.rgen.slang` 曾将天体高光 NEE 与发射体 RIS 镜面共用 `SHARP_SPEC_ALPHA_MAX = 0.025` 阈值，导致 `copper_block`（SPBR `_s` `R=220` → `roughness = 0.0188 ≤ 0.025`）跳过确定性太阳高光 NEE，与相邻 `gold_block`（`roughness = 0.0465`）的高光策略不一致。
+   - **修复**：在 `shaders/pipelines/world/indirect.rgen.slang` 中拆分 `showCelestial`（仅 `exactSpecular` 即 `rough ≤ 4e-4` 走天体圆盘直击，其余非镜面全部保留确定性太阳/月亮解析高光 NEE）与 `allowDirectEmitter`（`exactSpecular || rough ≤ SHARP_SPEC_ALPHA_MAX`，继续让水洼与光滑金属通过 BSDF 镜面续径清晰反射发光方块且无双重计数）。
 
 ### 4.2 修复前后 1:1 局部对比（金块 / 铜块 / 红砖 / 铁块）
 
-![LabPBR 法线 Y 轴与锐度修复前后 1:1 对比（左：修复前倒置且发糊；右：修复后顶面受光且 16×16 铆钉锐利）](images/round3/labpbr/00-labpbr-before-after-normal-y.jpg)
+![LabPBR 法线 Y 轴与锐度修复前后 1:1 对比（左：修复前倒置、发糊且角部光斑在方块边界硬截断；右：修复后顶面受光、16×16 铆钉与像素格锐利对齐）](images/round3/labpbr/00-labpbr-before-after-normal-y.jpg)
 
-- **左图（修复前）**：高光错误出现在金块、铜块、红砖和铜铆钉的**底部边缘**，顶部反而处于阴影中，且 16×16 法线倒角与铆钉被双线性插值糊成圆润噪斑。
-- **右图（修复后）**：高光准确落在顶光照射的**上边缘与右侧倒角**、底部呈现自然投影，铜块四角铆钉与砖缝倒角呈锐利 16×16 立体凸起，与 Albedo 像素网格 1:1 严格对齐。
+- **左图（修复前）**：高光错误出现在金块、铜块、红砖和铜铆钉的**底部边缘**，顶部处于阴影中；同时未锐化的双线性法线插值在金块角部拉出模糊光斑并在方块接缝处产生明显硬截断。
+- **右图（修复后）**：高光准确落在顶光照射的**上边缘与右侧倒角**、底部呈现自然投影，铜块四角铆钉与砖缝倒角呈锐利 16×16 立体凸起，与 Albedo 像素网格 1:1 对齐，消除跨方块模糊光斑硬截断。
 
-### 4.3 `labpbr-accept` 全部 5 镜头实机截图与验收结论
+### 4.3 `labpbr-accept` 实机场景截图
 
 | 干燥 · 斜射掠射角（`time = 9500`） | 雨天湿润 · 同视角掠射角（地面水洼清晰反射金/铜块） |
 |---|---|
@@ -238,17 +241,33 @@
 |---|
 | ![SPBR 干燥金属玻璃近景](images/round3/labpbr/03-labpbr-accept-closeup-metal-glass-dry.jpg) |
 
+### 4.4 Caustica 调试视图核验（法线 / 粗糙度 / 高光反射率）
+
+| 法线缓冲（`DEBUG_VIEW = 1`，干燥近景） | 粗糙度缓冲（`DEBUG_VIEW = 4`，干燥近景） |
+|---|---|
+| ![LabPBR 法线调试视图](images/round3/labpbr/06-labpbr-debug-normals-dry.jpg) | ![LabPBR 粗糙度调试视图](images/round3/labpbr/07-labpbr-debug-roughness-dry.jpg) |
+
+| 高光反射率缓冲（`DEBUG_VIEW = 6`，干燥近景） | 粗糙度缓冲（`DEBUG_VIEW = 4`，雨天湿润斜射） |
+|---|---|
+| ![LabPBR 高光反射率调试视图](images/round3/labpbr/08-labpbr-debug-specular-dry.jpg) | ![雨天粗糙度调试视图](images/round3/labpbr/09-labpbr-debug-roughness-wet.jpg) |
+
+| 高光反射率缓冲（`DEBUG_VIEW = 6`，雨天湿润斜射） |
+|---|
+| ![雨天高光反射率调试视图](images/round3/labpbr/10-labpbr-debug-specular-wet.jpg) |
+
 #### 四项重点核验结论
 
-1. **法线朝向**：修复 `RtBlockMaterials.decodeNormalInto` 后，石砖、圆石、橡木板、红砖、金块、铜块（含四角铆钉）与铁块的凸起均表现为**朝向太阳的上/右斜面明亮、背光下/左斜面暗**，绿通道（Y 轴）朝向 100% 正确。
-2. **贴图锐度与 UV 接缝**：在 `atlasSampler`（`VK_FILTER_LINEAR`）+ `sharpBlockAtlasUv` + `sharpMaterialPageUv`（覆盖 `_s` 与非水面 `_n`）下，16×16 法线倒角、高光粗糙度变化与 Albedo 像素边界完全重合，掠射角与近景均无发糊、无 UV 接缝黑边或纹理撕裂；玻璃/浅蓝染色玻璃透射与菲涅尔反射干净无异常。
-3. **干燥 vs 雨天湿润对比**：对比 `01` vs `04`、`02` vs `05` 可见，`rainApplySurfaceWetness` 完整保留了石砖缝、圆石凹凸与木板横向倒角的 LabPBR 法线起伏（未被冲平），同时水平石砖地面自然生成水洼并清晰倒映金块、铜块与天空。
-4. **性能与稳定性（1114×626 DLSS-RR Balanced，4x DLSS-FG，SPBR-23 加载态）**：
+1. **法线朝向**：修复 `RtBlockMaterials.decodeNormalInto` 后，结合 `DEBUG_VIEW = 1` 法线缓冲与主渲染画面确认，石砖、圆石、橡木板、红砖、金块、铜块（含四角铆钉）与铁块的凸起均表现为**朝向太阳的上/右斜面明亮、背光下/左斜面暗**，绿通道（Y 轴）朝向 100% 正确。
+2. **贴图锐度、反射率缓冲与 UV 接缝**：在 `atlasSampler`（`VK_FILTER_LINEAR`）+ `sharpBlockAtlasUv` + `sharpMaterialPageUv`（覆盖 `_s` 与非水面 `_n`）下，`DEBUG_VIEW = 1 / 4 / 6` 三个引导缓冲均呈锐利 16×16 像素网格，铁/金/铜金属 F0 反射率与红砖/圆石逐纹素粗糙度准确无糊边、无 UV 接缝黑边或撕裂。
+3. **干燥 vs 雨天湿润对比**：结合 `DEBUG_VIEW = 4 / 6`（`09`/`10`）与主渲染（`01` vs `04`、`02` vs `05`）可见，`rainApplySurfaceWetness` 完整保留了石砖缝、圆石凹凸与木板横向倒角的 LabPBR 法线与粗糙度细节（未被冲平），同时水平石砖地面在积水区域正确降至 `0.012` 低粗糙度并呈现清晰水波菲涅尔反射与金/铜墙面倒影。
+4. **性能与稳定性（1114×626 DLSS-RR Balanced → 1920×1080，4x DLSS-FG，SPBR-23 加载态）**：
 
 | # | `labpbr-accept` 场景 | Total GPU | `primary` | `indirect` | `dlssRr` | `rain` | Real / 4x FG FPS（Fallback） |
 |---|---|---:|---:|---:|---:|---:|---:|
-| 01 | `oblique-dry` | 11.14 ms | 0.41 | 7.79 | 1.32 | — | 73.5 / **294.0 FPS** (0) |
-| 02 | `closeup-stone-wood-dry` | 11.35 ms | 0.36 | 8.17 | 1.33 | — | 69+ / **275+ FPS** (0) |
-| 03 | `closeup-metal-glass-dry` | 12.22 ms | 0.47 | 9.22 | 1.23 | — | 68.9 / **275.6 FPS** (0) |
-| 04 | `oblique-rain-wet` | 12.23 ms | 0.52 | 7.66 | 1.22 | 1.13 | 69.1 / **276.2 FPS** (0) |
-| 05 | `closeup-stone-wood-wet` | 12.23 ms | 0.45 | 8.25 | 1.22 | 0.79 | 68.8 / **275.3 FPS** (0) |
+| 01 | `oblique-dry` | 10.88 ms | 0.39 | 7.47 | 1.34 | — | 75.8 / **303.0 FPS** (0) |
+| 02 | `closeup-stone-wood-dry` | 11.23 ms | 0.35 | 8.03 | 1.34 | — | 73.9 / **295.8 FPS** (0) |
+| 03 | `closeup-metal-glass-dry` | 12.98 ms | 0.47 | 9.69 | 1.35 | — | 65.4 / **261.5 FPS** (0) |
+| 04–06 | `debug-{normals,roughness,specular}-dry` | 12.90–12.96 ms | 0.47 | 9.65–9.73 | 1.32–1.35 | — | 65.4–65.8 / **261.7–263.3 FPS** (0) |
+| 07 | `oblique-rain-wet` | 13.11 ms | 0.52 | 8.23 | 1.34 | 1.20 | 64.8 / **259.3 FPS** (0) |
+| 08–09 | `debug-{roughness,specular}-wet` | 13.01–13.07 ms | 0.51 | 8.21–8.23 | 1.33–1.34 | 1.18–1.20 | 65.3 / **261.2–261.3 FPS** (0) |
+| 10 | `closeup-stone-wood-wet` | 13.08 ms | 0.45 | 8.78 | 1.35 | 0.86 | 65.0 / **259.9 FPS** (0) |

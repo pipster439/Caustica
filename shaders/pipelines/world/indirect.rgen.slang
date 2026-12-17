@@ -235,6 +235,9 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
     // diffuse-sampled continuation rays — those are already covered by the sun NEE, so the tiny disc
     // would be a double-counted firefly. Reset true on every specular/water bounce, false on a diffuse one.
     bool showCelestial = seg.showCelestial;
+    // Allow direct-hit light-list emission on primary rays, dielectrics, and near-mirror specular
+    // continuations (<= SHARP_SPEC_ALPHA_MAX) whose RIS specular term was skipped.
+    bool allowDirectEmitter = seg.showCelestial;
     // True while the current path segment was spawned as a diffuse continuation from an underwater
     // receiver. If that segment refracts out through the water surface, its sky/above-water radiance
     // is focused by the same wave caustic as direct light (the non-sun sky fill term).
@@ -554,6 +557,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                 }
                 if (!skyFillRay) {
                     showCelestial = true;
+                    allowDirectEmitter = true;
                 }
                 if (bounce >= rrStart) {
                     float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.02, 1.0);
@@ -653,6 +657,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                 rd = cosineDir(n, seed);
                 rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
                 showCelestial = false;
+                allowDirectEmitter = false;
                 underwaterSkyFill = medium.current.water;
                 continue;
             }
@@ -701,7 +706,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
 
         bool localRisOn = risOn && (!farLod || (bounce == 0 && hitDepth == 0));
         bool gateEmitter = localRisOn && emitterInList;
-        if (!skipDirectLighting && emission > 0.0 && (!gateEmitter || showCelestial)) {
+        if (!skipDirectLighting && emission > 0.0 && (!gateEmitter || allowDirectEmitter)) {
             L += throughput * albedo * emission;
         }
 
@@ -729,7 +734,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                 : 1.0;
         if (evalFrontCelestial) {
             float3 brdf = diffAlb * INV_PI; // Lambertian diffuse (f = albedo/PI)
-            if (rough > SHARP_SPEC_ALPHA_MAX) {
+            if (!exactSpecular) {
                 float3 h = normalize(lightDir + v);
                 float ndh = max(0.0, dot(n, h));
                 float ndv = max(1.0e-4, dot(n, v));
@@ -923,16 +928,17 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             }
             ro = p;
             rd = l;
-            // Delta and near-mirror surfaces (<= SHARP_SPEC_ALPHA_MAX, including rain puddles)
-            // resolve celestial discs and light-list emitters through this BSDF reflection ray
-            // while skipping NEE/RIS specular to avoid double-counting.
-            showCelestial = exactSpecular || rough <= SHARP_SPEC_ALPHA_MAX;
+            // Exact mirrors resolve celestial discs on miss; near-mirror surfaces (<= SHARP_SPEC_ALPHA_MAX)
+            // keep analytic celestial NEE and resolve light-list emitters via this BSDF reflection ray.
+            showCelestial = exactSpecular;
+            allowDirectEmitter = exactSpecular || rough <= SHARP_SPEC_ALPHA_MAX;
         } else {
             throughput *= diffAlb / (1.0 - ps);
             ro = p;
             rd = cosineDir(n, seed);
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
+            allowDirectEmitter = false;
             underwaterSkyFill = medium.current.water;
             if (giCoveredDiffuse) {
                 if (bounce + 1 >= maxBounces) {
