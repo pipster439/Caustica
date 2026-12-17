@@ -43,6 +43,7 @@ public final class VisualTestDriver {
     private static int screenshotSerial;
     private static int pendingScreenshots;
     private static float restirSpinYawPerTick;
+    private static float restirSpinPitchPerTick;
 
     private VisualTestDriver() {
     }
@@ -67,15 +68,16 @@ public final class VisualTestDriver {
             initialized = false;
             waitTicks = 0;
             restirSpinYawPerTick = 0.0f;
+            restirSpinPitchPerTick = 0.0f;
             return;
         }
         if (RtComposite.enabled() && !RtComposite.INSTANCE.hasFailed()
                 && !RtComposite.INSTANCE.isWorldPipelineReady()) {
             return;
         }
-        if (restirSpinYawPerTick != 0.0f) {
+        if (restirSpinYawPerTick != 0.0f || restirSpinPitchPerTick != 0.0f) {
             setPlayerRotation(client, client.player.getYRot() + restirSpinYawPerTick,
-                    client.player.getXRot());
+                    Math.clamp(client.player.getXRot() + restirSpinPitchPerTick, -89.0f, 89.0f));
         }
         if (!initialized) {
             initialized = true;
@@ -1008,6 +1010,7 @@ public final class VisualTestDriver {
             client.options.setCameraType(CameraType.FIRST_PERSON);
         });
         step(client, 100, () -> {
+            logSegmentMarker("start", "emissive-static-flicker");
             logState(client, "emissive-wall-t0");
             capture(client, "emissive-wall-t0");
         });
@@ -1015,6 +1018,7 @@ public final class VisualTestDriver {
             logState(client, "emissive-wall-t1");
             capture(client, "emissive-wall-t1");
         });
+        step(client, 30, () -> logSegmentMarker("end", "emissive-static-flicker"));
         step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(8));
         step(client, 15, () -> {
             logState(client, "emissive-wall-falsecolor");
@@ -1046,6 +1050,7 @@ public final class VisualTestDriver {
             client.options.setCameraType(CameraType.FIRST_PERSON);
         });
         step(client, 100, () -> {
+            logSegmentMarker("start", "cabin-static-firefly");
             logState(client, "cabin-held-still-t0");
             capture(client, "cabin-held-still-t0");
         });
@@ -1053,6 +1058,7 @@ public final class VisualTestDriver {
             logState(client, "cabin-held-still-t1");
             capture(client, "cabin-held-still-t1");
         });
+        step(client, 40, () -> logSegmentMarker("end", "cabin-static-firefly"));
         step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(8));
         step(client, 15, () -> {
             logState(client, "cabin-held-falsecolor");
@@ -1178,6 +1184,253 @@ public final class VisualTestDriver {
             client.options.setCameraType(CameraType.FIRST_PERSON);
         });
         command(client, "kill @e[type=minecraft:zombie]");
+
+        buildRegressionSuiteExtremes(client);
+    }
+
+    /**
+     * Extreme-boundary extension of {@code regression-suite}. Every shot name is a unique suffix so
+     * {@code tools/visual_regression.py} can locate it by {@code *-<name>.png} without colliding with
+     * the core shots above.
+     */
+    private static void buildRegressionSuiteExtremes(Minecraft client) {
+        command(client, "difficulty peaceful");
+        command(client, "kill @e[type=!minecraft:player]");
+        command(client, "forceload add 32 -48 72 0");
+        command(client, "forceload add -32 40 72 84");
+        command(client, "fillbiome 20 116 -40 72 134 84 minecraft:plains");
+        command(client, "fillbiome -20 116 40 20 134 84 minecraft:plains");
+
+        // 6. 2x2 narrow skylight in a sealed stone room, mid-morning sun from the east. The camera
+        //    faces north so the east-west slant of a correct sun shaft reads horizontally on screen;
+        //    the godrays-off reference isolates godray-only noise from texture and fog fill.
+        command(client, "time set 2500");
+        command(client, "fill 34 119 -44 50 132 -28 stone");
+        command(client, "fill 35 120 -43 49 130 -29 air");
+        command(client, "fill 42 131 -37 43 132 -36 air");
+        command(client, "tp @s 42.5 120.0 -30.5 180 -30");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(CausticaConfig.Rt.Weather.FOG_DENSITY.defaultValue());
+            CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(
+                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.defaultValue());
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(true);
+            client.options.setCameraType(CameraType.FIRST_PERSON);
+        });
+        step(client, 90, () -> {
+            logState(client, "skylight-oblique-godrays");
+            capture(client, "skylight-oblique-godrays");
+            logSegmentMarker("start", "skylight-godrays-pan");
+            restirSpinYawPerTick = 0.45f;
+        });
+        step(client, 50, () -> {
+            restirSpinYawPerTick = 0.0f;
+            logSegmentMarker("end", "skylight-godrays-pan");
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(false);
+        });
+        command(client, "tp @s 42.5 120.0 -30.5 180 -30");
+        step(client, 45, () -> {
+            logState(client, "skylight-godrays-off");
+            capture(client, "skylight-godrays-off");
+            CausticaConfig.Rt.Weather.GODRAYS_ENABLED.set(true);
+        });
+
+        // 7. Indoor placed glowstone + hanging lantern close halo inside the sealed cabin, with a
+        //    local-light-cones-off reference for the volumetric halo shape.
+        command(client, "setblock 3 120 -24 oak_planks");
+        command(client, "setblock 3 121 -24 minecraft:glowstone");
+        command(client, "setblock -3 125 -24 oak_planks");
+        command(client, "setblock -3 124 -24 minecraft:lantern[hanging=true]");
+        command(client, "tp @s 0.5 120.0 -18.2 190 -6");
+        step(client, 90, () -> {
+            logState(client, "lantern-close-halo");
+            capture(client, "lantern-close-halo");
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(false);
+        });
+        step(client, 45, () -> {
+            logState(client, "lantern-close-halo-cones-off");
+            capture(client, "lantern-close-halo-cones-off");
+            CausticaConfig.Rt.Weather.LOCAL_LIGHT_CONES_ENABLED.set(true);
+        });
+
+        // 8. Outdoor low-sun shafts through 2-block building gaps under a leaf canopy.
+        command(client, "time set 900");
+        command(client, "fill 38 119 -40 70 119 -8 grass_block");
+        command(client, "fill 38 120 -40 70 134 -8 air");
+        command(client, "fill 57 120 -36 58 131 -12 stone_bricks");
+        command(client, "fill 57 120 -30 58 128 -29 air");
+        command(client, "fill 57 120 -24 58 128 -23 air");
+        command(client, "fill 57 120 -18 58 128 -17 air");
+        command(client, "fill 51 125 -32 55 129 -14 oak_leaves");
+        command(client, "fill 53 120 -24 53 125 -24 oak_log");
+        command(client, "tp @s 44.5 120.5 -24.0 -90 -8");
+        step(client, 10, () -> CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0025f));
+        step(client, 90, () -> {
+            logState(client, "outdoor-gap-godrays");
+            capture(client, "outdoor-gap-godrays");
+        });
+
+        // 9. Wide rapid mouse-whip disocclusion across the bright canopy/gap scene, followed by
+        //    a short static window so video analysis can trace temporal recovery after the whip.
+        step(client, 2, () -> {
+            logSegmentMarker("start", "mouse-whip-recovery");
+            restirSpinYawPerTick = 35.0f;
+        });
+        step(client, 4, () -> {
+            logState(client, "mouse-whip-disocclusion");
+            capture(client, "mouse-whip-disocclusion");
+            restirSpinYawPerTick = 0.0f;
+        });
+        step(client, 36, () -> {
+            logSegmentMarker("end", "mouse-whip-recovery");
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(CausticaConfig.Rt.Weather.FOG_DENSITY.defaultValue());
+        });
+
+        // 10. Daytime rain seen from under a dirt overhang: level and slightly upward views at
+        //     micro-shifted eye positions near the overhang lip, where streak column occlusion can
+        //     wipe whole bands or collapse streaks into a dot lattice.
+        command(client, "time set 6000");
+        command(client, "fill -16 119 44 16 119 76 grass_block");
+        command(client, "fill -16 120 44 16 134 76 air");
+        command(client, "fill -6 123 46 6 124 54 dirt");
+        command(client, "fill -6 120 46 6 122 46 dirt");
+        command(client, "fill -6 120 47 -6 122 52 dirt");
+        command(client, "fill 6 120 47 6 122 52 dirt");
+        // Smooth matte backdrop wall 16 blocks beyond the lip occludes the far streak band's depth
+        // without adding mortar-line texture behind the rain streaks.
+        command(client, "fill -18 120 70 18 128 70 gray_concrete");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_STREAKS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+            CausticaConfig.Rt.Weather.WETNESS_DETAILS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.WETNESS_DETAILS_QUALITY.set(2);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0004f);
+        });
+        command(client, "tp @s 0.5 120.0 52.6 0 0");
+        step(client, 80, () -> {
+            logState(client, "overhang-rain-level-a");
+            capture(client, "overhang-rain-level-a");
+        });
+        command(client, "tp @s 0.8 120.0 53.4 3 1");
+        step(client, 40, () -> {
+            logState(client, "overhang-rain-level-b");
+            capture(client, "overhang-rain-level-b");
+        });
+        // Deep under the overhang (~7 blocks back from the lip): the near and mid streak bands are
+        // sheltered, so only the far band can carry the whole rain screen.
+        command(client, "tp @s 0.5 120.0 48.0 0 -2");
+        step(client, 40, () -> {
+            logState(client, "overhang-rain-deep");
+            capture(client, "overhang-rain-deep");
+        });
+        command(client, "tp @s 0.5 120.0 52.5 -2 -10");
+        step(client, 40, () -> {
+            logState(client, "overhang-rain-up-a");
+            capture(client, "overhang-rain-up-a");
+        });
+        command(client, "tp @s 0.2 120.0 52.8 4 -18");
+        step(client, 40, () -> {
+            logState(client, "overhang-rain-up-b");
+            capture(client, "overhang-rain-up-b");
+        });
+        // Continuous micro-tilt and slow yaw pan under the overhang lip to expose any transient
+        // full-screen rain wipeout or dot-matrix pop between discrete angles.
+        command(client, "tp @s 0.5 120.0 52.4 -6 -14");
+        step(client, 10, () -> {
+            logSegmentMarker("start", "overhang-rain-sweep");
+            restirSpinYawPerTick = 0.20f;
+            restirSpinPitchPerTick = 0.28f;
+        });
+        step(client, 60, () -> {
+            restirSpinYawPerTick = 0.0f;
+            restirSpinPitchPerTick = 0.0f;
+            logSegmentMarker("end", "overhang-rain-sweep");
+        });
+
+        // 11. Tight 45-degree grazing view into the overhang's inner wall corner.
+        command(client, "tp @s 2.5 120.0 49.5 -125 -18");
+        step(client, 50, () -> {
+            logState(client, "corner-grazing-45");
+            capture(client, "corner-grazing-45");
+        });
+
+        // 12. Elevated overlook of a floating platform's rain footprint over wet terrain, lit and
+        //     DEBUG_VIEW=6 specular reflectance (wetness F0 boundary).
+        command(client, "fill 20 119 44 56 119 80 stone");
+        command(client, "fill 20 120 44 56 134 80 air");
+        command(client, "fill 24 119 48 52 119 76 grass_block");
+        command(client, "fill 30 119 54 46 119 70 stone_bricks");
+        command(client, "fill 32 127 56 44 128 68 smooth_stone");
+        command(client, "tp @s 25.0 125.8 49.0 -45 24");
+        step(client, 80, () -> {
+            logState(client, "overlook-platform-lit");
+            capture(client, "overlook-platform-lit");
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Composite.DEBUG_VIEW.set(6));
+        step(client, 15, () -> {
+            logState(client, "overlook-platform-dv6");
+            capture(client, "overlook-platform-dv6");
+            CausticaConfig.Rt.Composite.DEBUG_VIEW.set(0);
+        });
+
+        // 13. High panoramic rain view across terrain toward the rain heightmap's +/-128 block
+        //     coverage boundary, where wetness must not show a seam.
+        command(client, "tp @s 0.5 150.0 40.5 0 14");
+        step(client, 90, () -> {
+            logState(client, "rain-heightmap-edge");
+            capture(client, "rain-heightmap-edge");
+        });
+
+        // 14. Drift-free half-waterline look-down and look-up over the shore pool (spectator).
+        step(client, 1, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0002f);
+        });
+        command(client, "gamemode spectator");
+        command(client, "tp @s 0.5 118.28 30.5 0 62");
+        step(client, 70, () -> {
+            logState(client, "halfline-lookdown");
+            capture(client, "halfline-lookdown");
+        });
+        command(client, "tp @s 0.5 118.0 30.5 0 -32");
+        step(client, 60, () -> {
+            logState(client, "halfline-lookup");
+            capture(client, "halfline-lookup");
+        });
+        command(client, "gamemode creative");
+
+        // 15. Ultra-dark sealed cabin to bright sunrise exposure transition: adapt in the dark,
+        //     then step outside facing the rising sun and capture mid-adaptation and settled.
+        command(client, "setblock 3 121 -24 air");
+        command(client, "setblock -3 124 -24 air");
+        command(client, "setblock 0 121 -25 air");
+        command(client, "time set 23300");
+        command(client, "tp @s 0.5 120.0 -22.0 90 0");
+        step(client, 100, () -> {
+            logState(client, "sunrise-transition-dark");
+            logSegmentMarker("start", "sunrise-exposure-sweep");
+        });
+        command(client, "tp @s 40.5 120.5 -10.5 -90 -6");
+        step(client, 8, () -> {
+            logState(client, "sunrise-transition-early");
+            capture(client, "sunrise-transition-early");
+        });
+        step(client, 90, () -> {
+            logState(client, "sunrise-transition-settled");
+            capture(client, "sunrise-transition-settled");
+            logSegmentMarker("end", "sunrise-exposure-sweep");
+        });
+        step(client, 1, () -> CausticaConfig.Rt.Weather.FOG_DENSITY.set(
+                CausticaConfig.Rt.Weather.FOG_DENSITY.defaultValue()));
     }
 
     private static void buildAcceptNether(Minecraft client) {
@@ -4252,6 +4505,11 @@ public final class VisualTestDriver {
             }));
         }
         STEPS.add(new Step(0, action));
+    }
+
+    private static void logSegmentMarker(String phase, String name) {
+        CausticaMod.LOGGER.info("visual test segment {} {} epochMs={}",
+                phase, name, System.currentTimeMillis());
     }
 
     private static void capture(Minecraft client, String name) {
