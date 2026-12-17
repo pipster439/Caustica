@@ -62,15 +62,45 @@ public float rainSkyExposureFromPosition(float3 rebasedPosition) {
         return 1.0;
     }
     uint cullMask = rainEntityShelterEnabled(rain) ? CULL_SECONDARY : CULL_RAIN_SKY;
-    VisibilityResult sky = visibility(rebasedPosition + float3(0.0, RAIN_EXPOSURE_BIAS, 0.0),
-            float3(0.0, 1.0, 0.0), RAIN_EXPOSURE_MAX_DISTANCE, cullMask);
+    float3 origin = rebasedPosition + float3(0.0, RAIN_EXPOSURE_BIAS, 0.0);
+    VisibilityResult sky = visibility(origin, float3(0.0, 1.0, 0.0),
+            RAIN_EXPOSURE_MAX_DISTANCE, cullMask);
     // An upward probe that crosses a water surface means the receiver is submerged; neither rain
     // wetness nor snow accumulation applies under water.
     if (sky.waterHitT > 0.0) {
         return 0.0;
     }
-    float visibility = clamp(dot(sky.transmittance, float3(1.0 / 3.0)), 0.0, 1.0);
-    return clamp(lerp(1.0, visibility, clamp(rain.occlusion.w, 0.0, 1.0)), 0.0, 1.0);
+    float centerVis = clamp(dot(sky.transmittance, float3(1.0 / 3.0)), 0.0, 1.0);
+    float centerHmOpen;
+    float hmWeight;
+    float softHmOpen = rainRoofHeightmapSoftOpen(rebasedPosition, rain, centerHmOpen, hmWeight);
+    float combinedVis = centerVis;
+    if (hmWeight > 1.0e-4) {
+        // Preserve ray-traced shelter from geometry omitted from MOTION_BLOCKING_NO_LEAVES
+        // (leaves, entities when enabled) while applying the temporally stable height-adaptive
+        // heightmap penumbra wherever the heightmap and vertical ray agree on solid roofs/ledges.
+        float nonHeightmapShadow = max(0.0, centerHmOpen - centerVis);
+        float softVis = softHmOpen * (1.0 - nonHeightmapShadow);
+        combinedVis = lerp(centerVis, softVis, hmWeight);
+    } else if (rain.roofHeightmapAddr == 0u) {
+        // Deterministic 4-tap upward cone fallback when no roof heightmap is bound.
+        static const float CONE_TAN = 0.14;
+        float3 d0 = normalize(float3( CONE_TAN, 1.0,  0.0));
+        float3 d1 = normalize(float3(-CONE_TAN, 1.0,  0.0));
+        float3 d2 = normalize(float3( 0.0,      1.0,  CONE_TAN));
+        float3 d3 = normalize(float3( 0.0,      1.0, -CONE_TAN));
+        float coneSum = centerVis;
+        coneSum += clamp(dot(visibility(origin, d0, RAIN_EXPOSURE_MAX_DISTANCE, cullMask).transmittance,
+                float3(1.0 / 3.0)), 0.0, 1.0);
+        coneSum += clamp(dot(visibility(origin, d1, RAIN_EXPOSURE_MAX_DISTANCE, cullMask).transmittance,
+                float3(1.0 / 3.0)), 0.0, 1.0);
+        coneSum += clamp(dot(visibility(origin, d2, RAIN_EXPOSURE_MAX_DISTANCE, cullMask).transmittance,
+                float3(1.0 / 3.0)), 0.0, 1.0);
+        coneSum += clamp(dot(visibility(origin, d3, RAIN_EXPOSURE_MAX_DISTANCE, cullMask).transmittance,
+                float3(1.0 / 3.0)), 0.0, 1.0);
+        combinedVis = coneSum * 0.2;
+    }
+    return clamp(lerp(1.0, combinedVis, clamp(rain.occlusion.w, 0.0, 1.0)), 0.0, 1.0);
 }
 
 public float rainSkyExposureFromGuideDepth() {

@@ -116,7 +116,6 @@
 	"caustica.options.caustics.quality": "Caustic Quality",
 	"caustica.options.caustics.quality.tooltip": "Low uses one neutral analytic sample. Medium resolves red, green, and blue dispersion. High adds four spectral samples, sharper caustic folds, and an extra short-wave octave.",
 
-	"caustica.options.materials.header": "Materials",
 	"caustica.options.materials.tailMips": "Per-Sprite Tail Mips",
 	"caustica.options.materials.tailMips.tooltip": "Use a per-sprite tail mip atlas beyond the main material page's mip-safe depth so normal, specular, and roughness converge to 1x1 at distance. Disabling clamps material sampling to the main page mips.",
 	"caustica.options.materials.parallax": "Height Parallax Mapping",

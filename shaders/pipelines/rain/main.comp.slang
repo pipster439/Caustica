@@ -18,7 +18,7 @@ static const int RAIN_HEIGHTMAP_SIZE = 256;
 static const int RAIN_HEIGHTMAP_HALF = 128;
 static const int RAIN_HEIGHTMAP_SNAP = 16;
 static const int RAIN_HEIGHTMAP_EMPTY = 0x7FFFFFFF;
-static const int RAIN_STREAK_INTERIOR_SAMPLES = 7;
+static const int RAIN_STREAK_INTERIOR_SAMPLES = 3;
 static const int RAIN_STATIC_LIGHT_SAMPLES_LOW = 4;
 static const int RAIN_STATIC_LIGHT_SAMPLES_MEDIUM = 6;
 static const int RAIN_STATIC_LIGHT_SAMPLES_HIGH = 8;
@@ -173,29 +173,19 @@ float rainColumnOpenWeight(float3 rebasedPosition, RainState weather, WorldPush 
     return lerp(lerp(w00, w10, f.x), lerp(w01, w11, f.x), f.y);
 }
 
-float rainColumnOpenFastWeight(float3 rebasedPosition, RainState weather, WorldPush push) {
-    if (pc.heightmapAddr == 0) {
-        return 1.0;
-    }
-    float2 center = floor(push.camOffset.xz / float(RAIN_HEIGHTMAP_SNAP))
-            * float(RAIN_HEIGHTMAP_SNAP);
-    int2 cell = int2(floor(rebasedPosition.xz)) - int2(center) + int2(RAIN_HEIGHTMAP_HALF);
-    return rainColumnOpenCellWeight(cell, rebasedPosition.y + weather.occlusion.y);
-}
-
-// Cheap single-cell heightmap checks at the light and midpoint so lights sealed indoors behind
-// roofs/walls do not flood outdoor snow/rain across the night sky.
+// Smooth bilinear heightmap checks at the light and midpoint so lights sealed indoors behind
+// roofs/walls do not flood outdoor snow/rain while fading smoothly across doorways and eaves.
 float rainLocalLightVisibility(float3 lightRebasedPos, float3 particleRebasedPos,
                                RainState weather, WorldPush push) {
     if (pc.heightmapAddr == 0) {
         return 1.0;
     }
-    float lightOpen = rainColumnOpenFastWeight(lightRebasedPos + float3(0.0, 0.35, 0.0), weather, push);
+    float lightOpen = rainColumnOpenWeight(lightRebasedPos + float3(0.0, 0.35, 0.0), weather, push);
     if (lightOpen <= 1.0e-4) {
         return 0.0;
     }
     float3 midPos = lerp(lightRebasedPos, particleRebasedPos, 0.45);
-    return min(lightOpen, rainColumnOpenFastWeight(midPos, weather, push));
+    return min(lightOpen, rainColumnOpenWeight(midPos, weather, push));
 }
 
 float3 rainStaticLightAt(float3 rebasedPosition, float3 viewDir, RainState weather, WorldPush push,
@@ -527,38 +517,60 @@ float rainCelestialVisibility(float3 rebasedPosition, float3 lightDir, RainState
     return visibility;
 }
 
-// Continuous roof openness along a falling streak so streaks passing near a roof lip fade
-// smoothly instead of disappearing abruptly.
+// Continuous roof openness along a falling streak. Anchoring on the primary streak sample keeps
+// roofed interiors dry while averaging smooth bilinear samples along the trailing segment prevents
+// a single grazed eave or branch column from wiping out an entire depth band.
 float rainStreakColumnOpenWeight(float3 head, float3 tail, float streakLength, RainState weather,
                                  WorldPush push) {
-    float openness = min(rainColumnOpenWeight(head, weather, push),
-            rainColumnOpenWeight(tail, weather, push));
-    if (openness <= 1.0e-4) {
+    float headOpen = rainColumnOpenWeight(head, weather, push);
+    if (headOpen <= 1.0e-4) {
         return 0.0;
     }
-    int interiorSamples = clamp(int(ceil(streakLength)) - 1, 0, RAIN_STREAK_INTERIOR_SAMPLES);
+    float sumOpen = headOpen + rainColumnOpenWeight(tail, weather, push);
+    int sampleCount = 2;
+    int interiorSamples = clamp(int(ceil(streakLength * 0.5)) - 1, 1, RAIN_STREAK_INTERIOR_SAMPLES);
     [loop]
     for (int sample = 1; sample <= interiorSamples; ++sample) {
         float t = float(sample) / float(interiorSamples + 1);
         float3 point = head + (tail - head) * t;
-        openness = min(openness, rainColumnOpenFastWeight(point, weather, push));
-        if (openness <= 1.0e-4) {
-            return 0.0;
-        }
+        sumOpen += rainColumnOpenWeight(point, weather, push);
+        sampleCount += 1;
     }
-    return openness;
+    float avgOpen = sumOpen / float(sampleCount);
+    return headOpen * (0.35 + 0.65 * avgOpen);
 }
 
 // Splash rings sit on the hit surface. The height map is an integer column top, while slabs, snow
 // layers, carpets, and other partial blocks can expose a surface up to 0.9 blocks below that integer
-// top. A floor under a roof or slab is at least a full block below the column top and must stay dry.
-// This tolerance keeps exposed partial-block tops wet without reopening low interiors.
-bool rainSurfaceOpen(float3 rebasedPosition, RainState weather, WorldPush push) {
-    float topY;
-    if (!rainHeightmapTop(rebasedPosition, push, topY)) {
-        return true;
+// top. A floor under a roof is at least a full block below the column top and must stay dry.
+// Bilinear interpolation softens splash cutoffs across roof eaves while keeping interiors dry.
+float rainSurfaceOpenCellWeight(int2 cell, float worldY) {
+    if (cell.x < 0 || cell.y < 0 || cell.x >= RAIN_HEIGHTMAP_SIZE || cell.y >= RAIN_HEIGHTMAP_SIZE) {
+        return 1.0;
     }
-    return rebasedPosition.y + weather.occlusion.y >= topY - 0.9;
+    int top = ConstPtr<int>(pc.heightmapAddr)[
+            uint(cell.y) * uint(RAIN_HEIGHTMAP_SIZE) + uint(cell.x)];
+    if (top == RAIN_HEIGHTMAP_EMPTY) {
+        return 1.0;
+    }
+    return smoothstep(-1.15, -0.80, worldY - float(top));
+}
+
+float rainSurfaceOpenWeight(float3 rebasedPosition, RainState weather, WorldPush push) {
+    if (pc.heightmapAddr == 0) {
+        return 1.0;
+    }
+    float2 center = floor(push.camOffset.xz / float(RAIN_HEIGHTMAP_SNAP))
+            * float(RAIN_HEIGHTMAP_SNAP);
+    float2 gridPos = rebasedPosition.xz - center + float(RAIN_HEIGHTMAP_HALF) - 0.5;
+    int2 baseCell = int2(floor(gridPos));
+    float2 f = saturate(gridPos - float2(baseCell));
+    float worldY = rebasedPosition.y + weather.occlusion.y;
+    float w00 = rainSurfaceOpenCellWeight(baseCell + int2(0, 0), worldY);
+    float w10 = rainSurfaceOpenCellWeight(baseCell + int2(1, 0), worldY);
+    float w01 = rainSurfaceOpenCellWeight(baseCell + int2(0, 1), worldY);
+    float w11 = rainSurfaceOpenCellWeight(baseCell + int2(1, 1), worldY);
+    return lerp(lerp(w00, w10, f.x), lerp(w01, w11, f.x), f.y);
 }
 
 [noinline]
@@ -775,11 +787,13 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float3 upProxy = float3(guideNormal.x, clamp(guideNormal.y / 0.95, 0.0, 1.0),
                     guideNormal.z);
             float splashPuddle = rainPuddleMask(weather, surfaceRebased, upProxy, 1.0);
-            if (splashPuddle > 0.02 && rainSurfaceOpen(surfaceRebased, weather, push)) {
+            float surfaceOpen = rainSurfaceOpenWeight(surfaceRebased, weather, push);
+            if (splashPuddle > 0.02 && surfaceOpen > 0.01) {
                 float splashFootprint = clamp(
                         surfaceRayDist / (focalPx * max(abs(rayDir.y), 0.20)), 0.0, 0.5);
                 float splash = rainSplashAt(weather, surfaceRebased, splashUp,
-                        time, intensity, splashPuddle, surfaceRayDist, splashFootprint);
+                        time, intensity, splashPuddle, surfaceRayDist, splashFootprint)
+                        * surfaceOpen;
                 if (splash > 0.005) {
                     float2 splashCell = floor(
                             (surfaceRebased.xz + weather.occlusion.xz) / rainRippleCellSize(weather));
@@ -803,20 +817,23 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
         float streakLength = clamp(weather.wind.w, 0.1, 8.0);
         int streakQuality = rainStreakQuality(weather);
         float streakDistance = min(rainStreakDistance(weather), maxDistance);
-        int streakBands = streakQuality <= 0 ? 2 : (streakQuality == 1 ? 3 : 4);
-        float cellPixels = lerp(96.0, 38.0, saturate(coverage * 0.75));
+        int streakBands = streakQuality <= 0 ? 3 : (streakQuality == 1 ? 4 : 5);
+        float cellPixels = lerp(102.0, 40.0, saturate(coverage * 0.75));
         cellPixels *= quality <= 0 ? 1.22 : (quality == 1 ? 1.0 : 0.84);
         cellPixels *= streakQuality <= 0 ? 1.16 : (streakQuality == 1 ? 1.0 : 0.86);
         float2 baseCellSize = float2(cellPixels, cellPixels * 1.35);
+        float resScale = clamp(displaySize.y / 1080.0, 0.75, 2.0);
+        float minHorizontalPx = RAIN_STREAK_MIN_PIXELS * resScale;
+        float minAxialPx = 5.5 * resScale;
         float3 streakRadiance = float3(0.0);
         float streakCoverage = 0.0;
 
         [loop]
         for (int band = 0; band < streakBands; ++band) {
-            // Near-dense, far-sparse quadratic distribution starting at 1.6 blocks removes the
-            // 0..8 block foreground vacuum; soft depth and roof-openness fades replace hard cuts.
+            // Near-to-mid dense power distribution keeps multiple open bands visible when looking
+            // out from under overhangs and avoids wasting the outer band beyond streakDistance.
             float bandT = float(band) / float(max(streakBands - 1, 1));
-            float bandDistance = lerp(1.6, max(streakDistance * 0.88, 2.0), bandT * bandT);
+            float bandDistance = lerp(1.6, max(streakDistance * 0.74, 2.0), pow(bandT, 1.6));
             float depthSoftness = max(0.85, bandDistance * 0.30);
             float depthFade = smoothstep(0.0, depthSoftness, sceneDepth - bandDistance);
             if (depthFade <= 1.0e-4) {
@@ -824,10 +841,10 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             }
             float denominator = max(dot(rayDir, forward), 0.18);
             float bandRayDistance = bandDistance / denominator;
-            // Crisp streaks fade smoothly to zero before streakDistance along the true view ray;
-            // beyond it, precipitation is carried by the rain-thickened volumetric height fog.
-            float distanceFade = 1.0 - smoothstep(streakDistance * 0.62, streakDistance,
-                    bandRayDistance);
+            // Crisp streaks fade smoothly to zero before streakDistance; capping the view-angle
+            // stretch prevents wide-FOV screen edges from prematurely clipping the outer band.
+            float fadeDist = min(bandRayDistance, bandDistance * 1.15);
+            float distanceFade = 1.0 - smoothstep(streakDistance * 0.65, streakDistance, fadeDist);
             if (distanceFade <= 0.0) {
                 continue;
             }
@@ -851,7 +868,8 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                 screenDelta = (probeScreen - headScreen) * (streakLength / probeStep);
             }
 
-            float2 cellSize = baseCellSize * (1.0 + 0.08 * float(band));
+            float2 cellSize = baseCellSize * (1.0 + 0.13 * float(band))
+                    * float2(1.0 + 0.07 * sin(float(band) * 2.1), 1.0);
 
             // Per-band reference projection at screen centre gives a stable screen-space fall
             // velocity and band-uniform worldScroll parallax without per-pixel perspective warp.
@@ -872,15 +890,15 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                 referenceLength = baseCellSize.y * 0.55;
             }
             float2 bandLineDir = referenceDelta / max(referenceLength, 1.0e-4);
-            float bandStreakPixels = clamp(referenceLength, RAIN_STREAK_MIN_PIXELS,
+            float bandStreakPixels = clamp(referenceLength, minHorizontalPx,
                     baseCellSize.y * 1.45);
             float2 fallRate = bandLineDir * bandStreakPixels
                     * (speed / max(streakLength, 0.1)) / cellSize;
 
             float alignVel = abs(dot(rayDir, velocityDir));
             float perpFactor = sqrt(saturate(1.0 - alignVel * alignVel));
-            float minStreakPx = lerp(2.5, RAIN_STREAK_MIN_PIXELS,
-                    smoothstep(0.15, 0.55, perpFactor));
+            float minStreakPx = lerp(minAxialPx, minHorizontalPx,
+                    smoothstep(0.08, 0.38, perpFactor));
             float screenLength = length(screenDelta);
             float2 lineDir = bandLineDir;
             float streakPixels = max(bandStreakPixels, minStreakPx);
@@ -889,8 +907,8 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
                 streakPixels = clamp(screenLength, minStreakPx, baseCellSize.y * 1.45);
             }
             // Keep half-length strictly inside the 3x3 cell neighborhood so diagonal streaks never
-            // clip at cell borders.
-            float maxLen = 1.15 * min(cellSize.x / max(abs(lineDir.x), 1.0e-3),
+            // clip at cell borders even at cell-edge phases.
+            float maxLen = 1.75 * min(cellSize.x / max(abs(lineDir.x), 1.0e-3),
                     cellSize.y / max(abs(lineDir.y), 1.0e-3));
             streakPixels = min(streakPixels, maxLen);
 
@@ -904,35 +922,47 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float2 bandGridOffset = float2(rainHash21(bandSeed),
                     rainHash21(bandSeed + float2(3.7, 8.1))) * cellSize;
             float2 gridOrigin = worldScroll + bandGridOffset;
-            float2 centerCell = floor((pixelCenter + gridOrigin) / cellSize);
+            float2 gridPos = pixelCenter + gridOrigin;
+            float baseRowY = floor(gridPos.y / cellSize.y);
+            float wrapFadeXWeight = smoothstep(0.02, 0.25, abs(fallRate.x));
 
             float bandAlpha = 0.0;
             float dominantAlpha = 0.0;
-            float2 dominantCell = centerCell;
+            float2 dominantCell = floor(gridPos / cellSize);
             [loop]
             for (int offsetY = -1; offsetY <= 1; ++offsetY) {
+                float rowY = baseRowY + float(offsetY);
+                // Golden-ratio row stagger breaks vertical column alignment even when near bands
+                // are sheltered and only a single depth band survives.
+                float rowStagger = frac(rowY * 0.381966011 + float(band) * 0.27182818) * cellSize.x;
+                float rowCenterX = floor((gridPos.x - rowStagger) / cellSize.x);
                 [loop]
                 for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-                    float2 cell = centerCell + float2(float(offsetX), float(offsetY));
-                    // Hash-based random XZ offsets and independent fall-phase/speed jitter break
-                    // the regular cell lattice instead of locking every streak to a grid slot.
+                    float2 cell = float2(rowCenterX + float(offsetX), rowY);
+                    // Hash-based random XZ offsets and independent fall-phase/speed/length jitter
+                    // break the regular cell lattice instead of locking streaks to grid slots.
                     float2 randomXZ = float2(
                             rainHash22Component(cell, float(band) * 13.0 + 1.0),
                             rainHash22Component(cell, float(band) * 17.0 + 5.0));
                     float2 fallPhaseJitter = float2(
                             rainHash22Component(cell, float(band) * 19.0 + 9.0),
                             rainHash22Component(cell, float(band) * 23.0 + 13.0));
-                    float fallRateJitter = 0.82 + 0.36
+                    float fallRateJitter = 0.80 + 0.40
                             * rainHash22Component(cell, float(band) * 29.0 + 17.0);
+                    float lengthJitter = 0.72 + 0.56
+                            * rainHash22Component(cell, float(band) * 31.0 + 21.0);
                     float2 phase = frac(fallPhaseJitter + (randomXZ - 0.5) * 0.45
                             + time * fallRate * fallRateJitter);
-                    float2 center = (cell + phase) * cellSize - gridOrigin;
-                    float edgeFade = smoothstep(0.0, 0.16, phase.y)
-                            * (1.0 - smoothstep(0.84, 1.0, phase.y));
-                    edgeFade *= smoothstep(0.0, 0.16, phase.x)
-                            * (1.0 - smoothstep(0.84, 1.0, phase.x));
-                    float2 a = center - lineDir * (streakPixels * 0.5);
-                    float2 b = center + lineDir * (streakPixels * 0.5);
+                    float2 center = float2((cell.x + phase.x) * cellSize.x + rowStagger,
+                            (cell.y + phase.y) * cellSize.y) - gridOrigin;
+                    float edgeFadeY = smoothstep(0.0, 0.08, phase.y)
+                            * (1.0 - smoothstep(0.92, 1.0, phase.y));
+                    float rawEdgeFadeX = smoothstep(0.0, 0.08, phase.x)
+                            * (1.0 - smoothstep(0.92, 1.0, phase.x));
+                    float edgeFade = edgeFadeY * lerp(1.0, rawEdgeFadeX, wrapFadeXWeight);
+                    float cellStreakPixels = min(streakPixels * lengthJitter, maxLen);
+                    float2 a = center - lineDir * (cellStreakPixels * 0.5);
+                    float2 b = center + lineDir * (cellStreakPixels * 0.5);
                     float alongT;
                     float lineDistance = rainCapsuleDistance(pixelCenter, a, b, alongT);
                     // Energy-conserving AA floor prevents sub-pixel vertical aliasing scratches
@@ -989,9 +1019,9 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
         float3 snowVelocity = float3(weather.wind.x * 0.55,
                 -max(weather.wind.z * 0.30, 1.6), weather.wind.y * 0.55);
         float snowSpeed = max(length(snowVelocity), 0.1);
-        int snowBands = quality <= 0 ? 2 : (quality == 1 ? 3 : 4);
+        int snowBands = quality <= 0 ? 3 : (quality == 1 ? 4 : 5);
         float snowMaxDist = min(maxDistance, 38.0);
-        float cellPixels = lerp(114.0, 62.0, saturate(coverage * 0.75));
+        float cellPixels = lerp(120.0, 66.0, saturate(coverage * 0.75));
         cellPixels *= quality <= 0 ? 1.35 : (quality == 1 ? 1.0 : 0.86);
         float2 baseSnowCellSize = float2(cellPixels, cellPixels * 1.15);
         float3 snowRadiance = float3(0.0);
@@ -1000,7 +1030,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
         [loop]
         for (int band = 0; band < snowBands; ++band) {
             float bandT = float(band) / float(max(snowBands - 1, 1));
-            float bandDistance = lerp(1.4, max(snowMaxDist * 0.85, 2.0), bandT * bandT);
+            float bandDistance = lerp(1.4, max(snowMaxDist * 0.74, 2.0), pow(bandT, 1.55));
             float depthSoftness = max(0.75, bandDistance * 0.30);
             float depthFade = smoothstep(0.0, depthSoftness, sceneDepth - bandDistance);
             if (depthFade <= 1.0e-4) {
@@ -1017,20 +1047,24 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             if (!rainProject(push, bandPoint, displaySize, headScreen)) {
                 continue;
             }
-            // Derive flake screen-space drift from the band-uniform centre reference point so
-            // time * velocityPixelsPerSecond stays identical across every pixel of a flake cell.
+            // Derive flake screen-space drift from a bounded tangent step at the band-uniform
+            // centre reference point so looking straight up cannot project futureScreen behind
+            // the camera and time * velocityPixelsPerSecond stays identical across every pixel.
             float3 referenceSnowHead = centerEye + forward * bandDistance;
+            float snowProbeTime = min(1.0, max(bandDistance * 0.25 / snowSpeed, 0.05));
             float2 referenceHeadScreen;
             float2 futureScreen;
             float2 velocityPixelsPerSecond = float2(0.0, snowSpeed * 6.0);
             if (rainProject(push, referenceSnowHead, displaySize, referenceHeadScreen)
-                    && rainProject(push, referenceSnowHead + snowVelocity, displaySize, futureScreen)) {
-                velocityPixelsPerSecond = futureScreen - referenceHeadScreen;
+                    && rainProject(push, referenceSnowHead + snowVelocity * snowProbeTime,
+                            displaySize, futureScreen)) {
+                velocityPixelsPerSecond = (futureScreen - referenceHeadScreen) / snowProbeTime;
             }
             velocityPixelsPerSecond = clamp(velocityPixelsPerSecond,
                     float2(-2000.0, -2000.0), float2(2000.0, 2000.0));
-            float2 cellSize = baseSnowCellSize * (1.0 + 0.08 * float(band));
-            float distanceFade = 1.0 - smoothstep(snowMaxDist * 0.65, snowMaxDist, bandRayDistance);
+            float2 cellSize = baseSnowCellSize * (1.0 + 0.12 * float(band));
+            float fadeDist = min(bandRayDistance, bandDistance * 1.15);
+            float distanceFade = 1.0 - smoothstep(snowMaxDist * 0.65, snowMaxDist, fadeDist);
             float bandAttenuation = exp(-bandRayDistance / snowMaxDist * 1.15)
                     * lerp(0.95, 0.45, bandT) * distanceFade * depthFade * shelterWeight;
             if (bandAttenuation <= 1.0e-4) {
@@ -1041,23 +1075,28 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
             float2 snowGridOffset = float2(rainHash21(snowBandSeed),
                     rainHash21(snowBandSeed + float2(4.1, 6.3))) * cellSize;
             float2 snowGridOrigin = worldScroll + snowGridOffset;
-            float2 centerCell = floor((pixelCenter + snowGridOrigin) / cellSize);
+            float2 snowGridPos = pixelCenter + snowGridOrigin;
+            float baseSnowRowY = floor(snowGridPos.y / cellSize.y);
             float depthFactor = saturate(bandRayDistance / snowMaxDist);
 
             float bandAlpha = 0.0;
             float dominantAlpha = 0.0;
-            float2 dominantCell = centerCell;
+            float2 dominantCell = floor(snowGridPos / cellSize);
             [loop]
             for (int offsetY = -1; offsetY <= 1; ++offsetY) {
+                float rowY = baseSnowRowY + float(offsetY);
+                float rowStagger = frac(rowY * 0.381966011 + float(band) * 0.191357) * cellSize.x;
+                float rowCenterX = floor((snowGridPos.x - rowStagger) / cellSize.x);
                 [loop]
                 for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-                    float2 cell = centerCell + float2(float(offsetX), float(offsetY));
+                    float2 cell = float2(rowCenterX + float(offsetX), rowY);
                     float2 random = float2(
                             rainHash22Component(cell, float(band) * 23.0 + 7.0),
                             rainHash22Component(cell, float(band) * 29.0 + 13.0));
                     float2 phase = frac(random + time * velocityPixelsPerSecond
                             * (0.72 + 0.56 * random.y) / cellSize);
-                    float2 center = (cell + phase) * cellSize - snowGridOrigin;
+                    float2 center = float2((cell.x + phase.x) * cellSize.x + rowStagger,
+                            (cell.y + phase.y) * cellSize.y) - snowGridOrigin;
                     float edgeFade = smoothstep(0.0, 0.10, phase.y)
                             * (1.0 - smoothstep(0.90, 1.0, phase.y));
                     edgeFade *= smoothstep(0.0, 0.10, phase.x)

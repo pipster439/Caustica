@@ -254,6 +254,101 @@ public bool rainRoofHeightAt(float3 rebasedPos, RainState rain, out float topY) 
     return true;
 }
 
+// Smoothly fades heightmap-driven effects to zero before the +-128 roof-heightmap border so
+// distant surfaces never show a hard wetness or puddle seam at the grid edge.
+public float rainRoofHeightmapEdgeFade(float3 rebasedPos, RainState rain) {
+    if (rain.roofHeightmapAddr == 0u) {
+        return 0.0;
+    }
+    float2 center = floor(rain.camOffsetXZ / float(RAIN_ROOF_HEIGHTMAP_SNAP))
+            * float(RAIN_ROOF_HEIGHTMAP_SNAP);
+    float2 gridPos = rebasedPos.xz - center + float(RAIN_ROOF_HEIGHTMAP_HALF);
+    float edgeDist = min(min(gridPos.x, float(RAIN_ROOF_HEIGHTMAP_SIZE) - gridPos.x),
+            min(gridPos.y, float(RAIN_ROOF_HEIGHTMAP_SIZE) - gridPos.y));
+    return rainSmoothstep(4.0, 14.0, edgeDist);
+}
+
+// Continuous height-adaptive smooth sky openness from the 256x256 roof heightmap. Low roofs keep
+// a tight eave transition so interiors stay dry, while elevated floating platforms and overhangs
+// widen smoothly to avoid razor-sharp block-grid wetness cutlines in specular and lit views.
+public float rainRoofHeightmapSoftOpen(float3 rebasedPos, RainState rain,
+                                       out float centerOpen, out float edgeWeight) {
+    centerOpen = 1.0;
+    edgeWeight = rainRoofHeightmapEdgeFade(rebasedPos, rain);
+    if (edgeWeight <= 1.0e-4) {
+        return 1.0;
+    }
+    float2 center = floor(rain.camOffsetXZ / float(RAIN_ROOF_HEIGHTMAP_SNAP))
+            * float(RAIN_ROOF_HEIGHTMAP_SNAP);
+    float2 gridPos = rebasedPos.xz - center + float(RAIN_ROOF_HEIGHTMAP_HALF);
+    int2 baseCell = int2(floor(gridPos));
+    float worldY = rebasedPos.y + rain.occlusion.y;
+    ConstPtr<int> roofMap = ConstPtr<int>(rain.roofHeightmapAddr);
+
+    if (baseCell.x >= 0 && baseCell.y >= 0
+            && baseCell.x < RAIN_ROOF_HEIGHTMAP_SIZE && baseCell.y < RAIN_ROOF_HEIGHTMAP_SIZE) {
+        int centerTop = roofMap[
+                uint(baseCell.y) * uint(RAIN_ROOF_HEIGHTMAP_SIZE) + uint(baseCell.x)];
+        if (centerTop != RAIN_ROOF_HEIGHTMAP_EMPTY) {
+            centerOpen = 1.0 - rainSmoothstep(0.95, 1.45, float(centerTop) - worldY);
+        }
+    }
+
+    // Radius 3.0 lies strictly inside baseCell + [-3, +3] for all frac(gridPos) in [0, 1), and
+    // polynomial window weights vanish smoothly at r = 3.0 so cell entry/exit is C2-continuous.
+    static const float KERNEL_RADIUS_SQ = 9.0;
+    static const float INV_KERNEL_RADIUS_SQ = 1.0 / KERNEL_RADIUS_SQ;
+    float sumLow = 0.0;
+    float weightLow = 0.0;
+    float sumHigh = 0.0;
+    float weightHigh = 0.0;
+    float hEff = 0.0;
+
+    [loop]
+    for (int dz = -3; dz <= 3; ++dz) {
+        int cz = baseCell.y + dz;
+        if (cz < 0 || cz >= RAIN_ROOF_HEIGHTMAP_SIZE) {
+            continue;
+        }
+        float dy = (float(cz) + 0.5) - gridPos.y;
+        float dy2 = dy * dy;
+        if (dy2 >= KERNEL_RADIUS_SQ) {
+            continue;
+        }
+        uint rowOffset = uint(cz) * uint(RAIN_ROOF_HEIGHTMAP_SIZE);
+        [loop]
+        for (int dx = -3; dx <= 3; ++dx) {
+            int cx = baseCell.x + dx;
+            if (cx < 0 || cx >= RAIN_ROOF_HEIGHTMAP_SIZE) {
+                continue;
+            }
+            float dxf = (float(cx) + 0.5) - gridPos.x;
+            float r2 = dxf * dxf + dy2;
+            if (r2 >= KERNEL_RADIUS_SQ) {
+                continue;
+            }
+            int top = roofMap[rowOffset + uint(cx)];
+            float clearance = top == RAIN_ROOF_HEIGHTMAP_EMPTY ? 0.0 : (float(top) - worldY);
+            float cellOpen = 1.0 - rainSmoothstep(0.95, 1.45, clearance);
+            float win = 1.0 - r2 * INV_KERNEL_RADIUS_SQ;
+            float win2 = win * win;
+            float wHigh = win2 * win;
+            float win4 = win2 * win2;
+            float win8 = win4 * win4;
+            float wLow = win8 * win8;
+            sumLow += wLow * cellOpen;
+            weightLow += wLow;
+            sumHigh += wHigh * cellOpen;
+            weightHigh += wHigh;
+            hEff = max(hEff, max(clearance, 0.0) * win2);
+        }
+    }
+
+    float openLow = weightLow > 1.0e-5 ? (sumLow / weightLow) : centerOpen;
+    float openHigh = weightHigh > 1.0e-5 ? (sumHigh / weightHigh) : centerOpen;
+    return lerp(openLow, openHigh, rainSmoothstep(2.5, 9.0, hEff));
+}
+
 // World-stable vertical runoff streaks for exposed vertical walls. `along` runs horizontally across
 // the face tangent and world Y scrolls downward with rain time so water streaks slide toward the ground.
 public void rainVerticalWetness(RainState rain, float3 hitPos, float3 geometricNormal, float time,
@@ -323,7 +418,7 @@ public float rainPuddleMask(RainState rain, float3 hitPos, float3 geometricNorma
                     if (neighborCount > 0.0) {
                         float depression = clamp((neighborSum / neighborCount - topY) / 2.5,
                                 -1.0, 1.0);
-                        threshold -= 0.24 * depression;
+                        threshold -= 0.24 * depression * rainRoofHeightmapEdgeFade(hitPos, rain);
                     }
                 }
             }

@@ -88,13 +88,16 @@ public final class RtRainHeightmap {
             dirty = true;
             lastRefreshTick = Long.MIN_VALUE;
         }
-        int rebasedCameraX = floorToInt(cameraX) - rebaseX;
-        int rebasedCameraZ = floorToInt(cameraZ) - rebaseZ;
+        // Match the float32 camOffset published in WorldPush so sub-ULP rounding near a 16-block
+        // snap boundary never shifts the CPU grid origin by 16 blocks relative to the shader.
+        int rebasedCameraX = floorToInt((float) (cameraX - rebaseX));
+        int rebasedCameraZ = floorToInt((float) (cameraZ - rebaseZ));
         int nextCenterX = Math.floorDiv(rebasedCameraX, SNAP_BLOCKS) * SNAP_BLOCKS + rebaseX;
         int nextCenterZ = Math.floorDiv(rebasedCameraZ, SNAP_BLOCKS) * SNAP_BLOCKS + rebaseZ;
         boolean movedCell = nextCenterX != centerWorldX || nextCenterZ != centerWorldZ;
         long gameTime = level.getGameTime();
         boolean periodicRefresh = lastRefreshTick == Long.MIN_VALUE
+                || gameTime < lastRefreshTick
                 || gameTime - lastRefreshTick >= REFRESH_TICKS;
         Slot previous = currentSlot >= 0 ? slots[currentSlot] : null;
         boolean stale = dirty || movedCell || periodicRefresh
