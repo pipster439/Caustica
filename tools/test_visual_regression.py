@@ -282,6 +282,36 @@ class VisualRegressionTests(unittest.TestCase):
             vr.evaluate_video_segment_frames("sunrise-exposure-sweep", osc, th)["status"], "FAIL"
         )
 
+    def test_skylight_wall_blotchiness_catches_gi_maze_clustering(self) -> None:
+        h, w = 270, 480
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        rng = np.random.default_rng(17)
+        # Smooth indirect-lit stone room with fine stone grain and a clean diagonal sunbeam -> PASS.
+        base = 35.0 + 0.05 * xx + 0.04 * yy + rng.normal(0.0, 2.0, (h, w)).astype(np.float32)
+        beam = np.exp(-((xx - (290.0 - 0.7 * yy)) ** 2) / (2.0 * 14.0**2)) * 90.0
+        on_clean = np.repeat((base + beam)[..., None], 3, axis=2)
+        off_clean = np.repeat(base[..., None], 3, axis=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            shots = run_dir / "screenshots"
+            _save_arr(shots / "23-regression-suite-skylight-oblique-godrays.png", on_clean)
+            _save_arr(shots / "24-regression-suite-skylight-godrays-off.png", off_clean)
+            res_ok = vr.evaluate_run(run_dir)
+            sky_ok = {c["check_id"]: c for c in res_ok["checks"]}["skylight_godrays"]
+            self.assertEqual(sky_ok["status"], "PASS")
+            self.assertLess(sky_ok["metrics"]["wall_blotch_grad"], 2.0)
+
+            # Inject bimodal maze/worm blotches on the walls -> FAIL even with oblique beam intact.
+            maze = (np.sin(xx * 0.22) * np.cos(yy * 0.22) > 0.0).astype(np.float32) * 55.0 - 25.0
+            on_maze = np.clip(on_clean + maze[..., None], 0.0, 255.0)
+            off_maze = np.clip(off_clean + maze[..., None], 0.0, 255.0)
+            _save_arr(shots / "23-regression-suite-skylight-oblique-godrays.png", on_maze)
+            _save_arr(shots / "24-regression-suite-skylight-godrays-off.png", off_maze)
+            res_bad = vr.evaluate_run(run_dir)
+            sky_bad = {c["check_id"]: c for c in res_bad["checks"]}["skylight_godrays"]
+            self.assertEqual(sky_bad["status"], "FAIL")
+            self.assertGreater(sky_bad["metrics"]["wall_blotch_grad"], 7.5)
+
 
 if __name__ == "__main__":
     unittest.main()

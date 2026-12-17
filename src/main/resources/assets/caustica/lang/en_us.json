@@ -167,9 +167,9 @@
 	"caustica.options.lighting.restirGiEnabled": "ReSTIR GI (Indirect Bounce)",
 	"caustica.options.lighting.restirGiEnabled.tooltip": "Spatiotemporally resample the first diffuse indirect bounce from block emitters, dynamic lights, and sky fill. Improves cave and indoor bounce-light convergence and reduces noise.",
 	"caustica.options.lighting.restirGiQuality": "ReSTIR GI Quality",
-	"caustica.options.lighting.restirGiQuality.tooltip": "Low uses half-resolution reservoirs with one candidate and 4 spatial taps; Medium uses half-resolution with two candidates and 8 taps; High uses full-resolution reservoirs with two candidates and 8 taps at radius 2.",
+	"caustica.options.lighting.restirGiQuality.tooltip": "Low uses half-resolution reservoirs with one candidate and 2 spatial taps; Medium uses full-resolution with one steady-state candidate (2 while converging) and 4 spatial taps; High uses full-resolution with two candidates and 6 spatial taps.",
 	"caustica.options.lighting.restirGiFullRes": "ReSTIR GI Full Resolution",
-	"caustica.options.lighting.restirGiFullRes.tooltip": "Force full-resolution ReSTIR GI reservoirs even on Low or Medium quality. Costs more GPU time and memory than the default half-resolution reservoirs.",
+	"caustica.options.lighting.restirGiFullRes.tooltip": "Force full-resolution ReSTIR GI reservoirs even on Low quality. Medium and High always run at full render resolution to avoid half-resolution denoising blotches.",
 
 	"caustica.options.exposure.header": "Dark Adaptation",
 	"caustica.options.exposure.underwaterBias": "Underwater Exposure Bias",

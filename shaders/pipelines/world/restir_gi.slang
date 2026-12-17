@@ -59,7 +59,7 @@ public static const float RESTIR_GI_VISIBILITY_REUSE_FRACTION = 0.25;
 // preExposure-scaled cap so dark high-exposure interiors cannot amplify outlier indirect bounces.
 public static const float RESTIR_GI_MAX_EXPOSED_ESTIMATE = 12.0;
 public static const float RESTIR_GI_MAX_ESTIMATE_LUMINANCE = 4096.0;
-public static const float RESTIR_GI_MAX_PDF_RATIO = 4.0;
+public static const float RESTIR_GI_MAX_PDF_RATIO = 12.0;
 public static const float RESTIR_GI_MIN_SHIFT_COS = 0.01;
 public static const float RESTIR_GI_SECONDARY_MIN_ROUGHNESS = 0.25;
 public static const float RESTIR_GI_SKY_DISTANCE = 128.0;
@@ -98,9 +98,9 @@ public bool restirGiActive() {
 }
 
 // Quality tiers: Low = half-res, 1 candidate, 2 spatial taps radius 1;
-// Medium = half-res, 1 steady-state candidate (2 while converging/disoccluded), 6 taps radius 2;
-// High = full-res, 2 candidates, 6 taps radius 2.
-// The full-res override bit forces full-resolution reservoirs at any quality tier.
+// Medium = full-res, 1 steady-state candidate (2 while converging/disoccluded), 4 taps radius 4;
+// High = full-res, 2 candidates, 6 taps radius 3.
+// The full-res override bit forces full-resolution reservoirs on Low quality as well.
 public RestirGiSettings restirGiSettings() {
     RestirGiSettings s;
     uint config = pc.restirGiConfig;
@@ -121,18 +121,18 @@ public RestirGiSettings restirGiSettings() {
         s.maxM = 8.0;
     } else if (s.quality == 1u) {
         s.candidateCount = 1u;
-        s.spatialRadius = 2u;
+        s.spatialRadius = 4u;
         s.spatialSamples = 4u;
-        s.reuseStrength = 0.75;
+        s.reuseStrength = 0.85;
         s.maxM = 16.0;
     } else {
         s.candidateCount = 2u;
-        s.spatialRadius = 2u;
+        s.spatialRadius = 3u;
         s.spatialSamples = 6u;
         s.reuseStrength = 1.0;
         s.maxM = 20.0;
     }
-    s.fullRes = (config & RESTIR_GI_CONFIG_FULL_RES) != 0u || s.quality >= 2u;
+    s.fullRes = (config & RESTIR_GI_CONFIG_FULL_RES) != 0u || s.quality >= 1u;
     return s;
 }
 
@@ -183,25 +183,8 @@ public void restirGiStoreRecord(uint index, RestirGiReservoir rec) {
     }
 }
 
-public RestirGiReservoir restirGiZeroRecord(float3 primaryRel, float3 primaryNormal,
-                                            float mTotal, uint frameTag) {
-    RestirGiReservoir rec = {};
-    uint packedNormal = restirPackNormal(primaryNormal);
-    rec.secondaryCamRel = primaryRel;
-    rec.M = mTotal;
-    rec.radiance = float3(0.0);
-    rec.W = 0.0;
-    rec.primaryHitCamRel = primaryRel;
-    rec.secondaryNormal = packedNormal;
-    rec.primaryNormal = packedNormal;
-    rec.frameTag = frameTag;
-    rec.flags = RESTIR_GI_RECORD_VALID;
-    rec.lastVisibility = 0.0;
-    return rec;
-}
-
 public bool restirGiRecordFinite(RestirGiReservoir rec) {
-    return rec.flags != 0u && rec.M > 0.0 && rec.W >= 0.0 && isfinite(rec.W)
+    return rec.flags != 0u && rec.M > 0.0 && rec.W > 0.0 && isfinite(rec.W)
             && all(isfinite(rec.secondaryCamRel)) && all(isfinite(rec.radiance))
             && all(isfinite(rec.primaryHitCamRel));
 }
@@ -723,7 +706,7 @@ bool restirGiEvalNonOwner(RestirGiReservoir rec,
                           Medium medium, WorldPush push, bool traceVisibilityIfNeeded,
                           out float3 outRadiance) {
     outRadiance = float3(0.0);
-    if (rec.flags == 0u || !(rec.M > 0.0) || !(rec.W >= 0.0) || !isfinite(rec.W)
+    if (rec.flags == 0u || !(rec.M > 0.0) || !(rec.W > 0.0) || !isfinite(rec.W)
             || rec.frameTag != push.frameIndex) {
         return false;
     }
@@ -748,12 +731,6 @@ bool restirGiEvalNonOwner(RestirGiReservoir rec,
     float delta2 = dot(delta, delta);
     if (delta2 > lateralTol2) {
         return false;
-    }
-    // Valid zero-weight owner on the same coplanar surface contributes zero radiance to the
-    // bilinear blend without falling back to raw un-resampled bounce-1 path tracing.
-    if (!(rec.W > 0.0)) {
-        outRadiance = float3(0.0);
-        return true;
     }
     float3 secondaryPos = rec.secondaryCamRel + push.camOffset;
     float3 toSec = secondaryPos - primaryHit;
@@ -834,24 +811,28 @@ public float3 shadeRestirGiPrecomputed(float3 primaryHit, float3 primaryNormal, 
 
     if (isOwner) {
         // Exact owners (all pixels in fullRes, 1/4 of pixels in half-res where fracW == 0) evaluate
-        // their own record directly without running the 2x2 non-owner bilinear loop.
+        // their own record directly without running the 2x2 non-owner bilinear loop. Empty records
+        // leave giCovered false so indirect.rgen traces an unbiased bounce-1 diffuse fallback.
         bool sky = (baseRec.flags & RESTIR_GI_RECORD_SKY) != 0u;
-        if (baseRec.flags != 0u && baseRec.M > 0.0 && baseRec.W >= 0.0 && isfinite(baseRec.W)
+        if (baseRec.flags != 0u && baseRec.M > 0.0 && baseRec.W > 0.0 && isfinite(baseRec.W)
                 && baseRec.frameTag == push.frameIndex && !(sky && medium.water)
                 && all(isfinite(baseRec.secondaryCamRel)) && all(isfinite(baseRec.radiance))) {
-            if (!(baseRec.W > 0.0)) {
+            float3 secondaryPos = baseRec.secondaryCamRel + push.camOffset;
+            float3 radianceEff = restirGiSegmentRadiancePush(baseRec.radiance, sky, primaryHit,
+                    secondaryPos, medium, push);
+            if (all(isfinite(radianceEff))) {
+                accum = restirGiClampEstimate(radianceEff * baseRec.W, maxEstimate);
                 weightSum = 1.0;
-            } else {
-                float3 secondaryPos = baseRec.secondaryCamRel + push.camOffset;
-                float3 radianceEff = restirGiSegmentRadiancePush(baseRec.radiance, sky, primaryHit,
-                        secondaryPos, medium, push);
-                if (all(isfinite(radianceEff))) {
-                    accum = restirGiClampEstimate(radianceEff * baseRec.W, maxEstimate);
-                    weightSum = 1.0;
-                }
             }
         }
     } else {
+        // When this 2x2 block's own owner has no valid GI record this frame, leave giCovered false
+        // so indirect.rgen traces an unbiased per-pixel bounce-1 fallback instead of dilating an
+        // adjacent owner's sparse hit into a 3x3/9x9 coherent square that DLSS-RR sharpens into blotches.
+        if (baseRec.flags == 0u || !(baseRec.M > 0.0) || !(baseRec.W > 0.0)
+                || !isfinite(baseRec.W) || baseRec.frameTag != push.frameIndex) {
+            return float3(0.0);
+        }
         float lateralTol = max(planeTol * 6.0, depth * 0.14);
         float lateralTol2 = lateralTol * lateralTol;
         // Bilinear footprint centered on the pixel in half-res GI space (owner texel (gx,gy) sits at
@@ -1062,73 +1043,64 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
         if (hasPrevPixel && temporalValid) {
             float centerM = min(center.M, settings.maxM);
             float effectiveM = centerM * restirVisibilityWeight(center.lastVisibility);
-            if (effectiveM > 0.0 && isfinite(effectiveM)) {
-                if (!(center.W > 0.0)) {
-                    mTotal += effectiveM;
-                } else {
-                    float3 secondaryPos;
-                    float3 radianceEff;
-                    float cosCurrent;
-                    float3 secNormal;
-                    float distCur2;
-                    float cosSecCur;
-                    if (restirGiResolveSecondary(center, primaryHit, primaryNormal, medium,
+            float3 secondaryPos;
+            float3 radianceEff;
+            float cosCurrent;
+            float3 secNormal;
+            float distCur2;
+            float cosSecCur;
+            if (effectiveM > 0.0 && isfinite(effectiveM)
+                    && restirGiResolveSecondary(center, primaryHit, primaryNormal, medium,
                             skyAllowed, secondaryPos, radianceEff, cosCurrent, secNormal,
                             distCur2, cosSecCur)) {
-                        float phat = luminance(radianceEff);
-                        bool centerSky = (center.flags & RESTIR_GI_RECORD_SKY) != 0u;
-                        float pdfRatio = restirGiShiftJacobianFast(center, centerPrimaryNormal,
-                                secNormal, distCur2, cosCurrent, cosSecCur, centerSky);
-                        float clampedEstimate = min(phat * pdfRatio * center.W, maxEstimate);
-                        float mergeWeight = clampedEstimate * effectiveM;
-                        if (phat > 0.0 && pdfRatio > 0.0 && isfinite(pdfRatio)
-                                && mergeWeight > 0.0 && isfinite(mergeWeight)) {
-                            // Temporal center already verified visibility last frame when open;
-                            // skip the redundant pre-merge visibility ray when lastVisibility > 0.5
-                            // and let the final winning-sample ray verify current visibility.
-                            bool temporalVisReuse = settings.visibilityReuse
-                                    && center.lastVisibility <= 0.5;
-                            float3 tempVis = float3(1.0);
-                            bool occluded = false;
-                            if (temporalVisReuse) {
-                                tempVis = restirGiSampleTransmittance(primaryHit, primaryNormal,
-                                        secondaryPos);
-                                occluded = max(tempVis.r, max(tempVis.g, tempVis.b)) <= 0.0;
-                            }
-                            mTotal += effectiveM;
-                            if (!occluded) {
-                                wSum += mergeWeight;
-                                if (rndf(seed) * wSum < mergeWeight) {
-                                    hasWinner = true;
-                                    phatWinner = phat;
-                                    winnerRadiance = center.radiance;
-                                    winnerSecondaryPos = secondaryPos;
-                                    winnerNormal = secNormal;
-                                    winnerSky = centerSky;
-                                    winnerVisVerified = temporalVisReuse;
-                                    winnerVisVec = tempVis;
-                                }
-                            }
-                        } else {
-                            mTotal += effectiveM;
+                float phat = luminance(radianceEff);
+                bool centerSky = (center.flags & RESTIR_GI_RECORD_SKY) != 0u;
+                float pdfRatio = restirGiShiftJacobianFast(center, centerPrimaryNormal,
+                        secNormal, distCur2, cosCurrent, cosSecCur, centerSky);
+                float clampedEstimate = min(phat * pdfRatio * center.W, maxEstimate);
+                float mergeWeight = clampedEstimate * effectiveM;
+                if (phat > 0.0 && pdfRatio > 0.0 && isfinite(pdfRatio)
+                        && mergeWeight > 0.0 && isfinite(mergeWeight)) {
+                    // Temporal center already verified visibility last frame when open;
+                    // skip the redundant pre-merge visibility ray when lastVisibility > 0.5
+                    // and let the final winning-sample ray verify current visibility.
+                    bool temporalVisReuse = settings.visibilityReuse
+                            && center.lastVisibility <= 0.5;
+                    float3 tempVis = float3(1.0);
+                    bool occluded = false;
+                    if (temporalVisReuse) {
+                        tempVis = restirGiSampleTransmittance(primaryHit, primaryNormal,
+                                secondaryPos);
+                        occluded = max(tempVis.r, max(tempVis.g, tempVis.b)) <= 0.0;
+                    }
+                    mTotal += effectiveM;
+                    if (!occluded) {
+                        wSum += mergeWeight;
+                        if (rndf(seed) * wSum < mergeWeight) {
+                            hasWinner = true;
+                            phatWinner = phat;
+                            winnerRadiance = center.radiance;
+                            winnerSecondaryPos = secondaryPos;
+                            winnerNormal = secNormal;
+                            winnerSky = centerSky;
+                            winnerVisVerified = temporalVisReuse;
+                            winnerVisVec = tempVis;
                         }
-                    } else {
-                        mTotal += effectiveM;
                     }
                 }
             }
         }
-        // Spatial reuse runs even when reprojection falls outside the previous viewport so
-        // disoccluded surfaces still gather screen-space neighbors on fast camera turns.
+        // Spatial reuse runs even when reprojection falls outside the previous viewport or the
+        // temporal center was empty so disoccluded and sparse-light walls gather neighbors quickly.
         // Converged pixels cap spatial M and reuse scale tightly so a single bright bounce cannot
         // clone across coplanar walls into coherent blotches or firefly clusters.
         float temporalConf = temporalValid ? saturate(center.M / max(settings.maxM, 1.0)) : 0.0;
         float spatialMaxM = temporalValid
-                ? max(2.5, settings.maxM * lerp(0.32, 0.22, temporalConf))
-                : max(4.0, settings.maxM * 0.45);
-        float spatialReuseScale = settings.reuseStrength * lerp(1.0, 0.62, temporalConf);
+                ? max(3.0, settings.maxM * lerp(0.45, 0.30, temporalConf))
+                : max(4.0, settings.maxM * 0.55);
+        float spatialReuseScale = settings.reuseStrength * lerp(1.0, 0.80, temporalConf);
         uint spatialSamples = settings.spatialSamples;
-        uint spatialRadius = hasPrevPixel
+        uint spatialRadius = temporalValid
                 ? settings.spatialRadius
                 : max(settings.spatialRadius * 2u, 4u);
         float spatialLateralScale = hasPrevPixel ? 0.18 : 0.38;
@@ -1161,10 +1133,6 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
             if (!(effectiveM > 0.0) || !isfinite(effectiveM)) {
                 continue;
             }
-            if (!(neighbor.W > 0.0)) {
-                mTotal += effectiveM;
-                continue;
-            }
             float3 secondaryPos;
             float3 radianceEff;
             float cosCurrent;
@@ -1173,20 +1141,17 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
             float cosSecCur;
             if (!restirGiResolveSecondary(neighbor, primaryHit, primaryNormal, medium, skyAllowed,
                     secondaryPos, radianceEff, cosCurrent, secNormal, distCur2, cosSecCur)) {
-                mTotal += effectiveM;
                 continue;
             }
             float phat = luminance(radianceEff);
             float pdfRatio = restirGiShiftJacobianFast(neighbor, neighborPrimaryNormal, secNormal,
                     distCur2, cosCurrent, cosSecCur, neighborSky);
             if (!(phat > 0.0) || !(pdfRatio > 0.0) || !isfinite(pdfRatio)) {
-                mTotal += effectiveM;
                 continue;
             }
             float clampedEstimate = min(phat * pdfRatio * neighbor.W, maxEstimate);
             float mergeWeight = clampedEstimate * effectiveM;
             if (!(mergeWeight > 0.0) || !isfinite(mergeWeight)) {
-                mTotal += effectiveM;
                 continue;
             }
             bool checkedSpatialVis = false;
@@ -1218,28 +1183,21 @@ public void computeRestirGiOwner(float3 primaryHit, float3 primaryNormal, Medium
 
     if (!hasWinner || !(phatWinner > 0.0) || !(wSum > 0.0) || !(mTotal > 0.0)
             || !isfinite(wSum) || !isfinite(mTotal) || !isfinite(phatWinner)) {
-        if (mTotal > 0.0 && isfinite(mTotal)) {
-            restirGiStoreRecord(giIndex,
-                    restirGiZeroRecord(primaryRel, primaryNormal, mTotal, frameTag));
-        } else {
-            restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
-        }
+        restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
         return;
     }
     float W = wSum / (mTotal * phatWinner);
     float maxW = maxEstimate / max(phatWinner, 1.0e-20);
     W = min(W, maxW);
     if (!(W > 0.0) || !isfinite(W)) {
-        restirGiStoreRecord(giIndex,
-                restirGiZeroRecord(primaryRel, primaryNormal, mTotal, frameTag));
+        restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
         return;
     }
     float3 winnerVisibility = winnerVisVerified
             ? winnerVisVec
             : restirGiSampleTransmittance(primaryHit, primaryNormal, winnerSecondaryPos);
     if (max(winnerVisibility.r, max(winnerVisibility.g, winnerVisibility.b)) <= 0.0) {
-        restirGiStoreRecord(giIndex,
-                restirGiZeroRecord(primaryRel, primaryNormal, mTotal, frameTag));
+        restirGiStoreRecord(giIndex, restirGiEmptyRecord(frameTag));
         return;
     }
     RestirGiReservoir outRec;

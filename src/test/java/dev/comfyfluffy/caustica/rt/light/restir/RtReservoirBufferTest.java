@@ -110,10 +110,11 @@ final class RtReservoirBufferTest {
     }
 
     @Test
-    void giBufferSizingUsesHalfResolutionByDefaultAndFullAtHighOrOverride() {
+    void giBufferSizingUsesHalfResolutionAtLowAndFullAtMediumHighOrOverride() {
         assertEquals(64, RtGiReservoirBuffer.RECORD_BYTES);
         assertEquals(960, RtGiReservoirBuffer.resolutionWidth(1920, RtGiReservoirBuffer.QUALITY_LOW, false));
-        assertEquals(540, RtGiReservoirBuffer.resolutionHeight(1080, RtGiReservoirBuffer.QUALITY_MEDIUM, false));
+        assertEquals(540, RtGiReservoirBuffer.resolutionHeight(1080, RtGiReservoirBuffer.QUALITY_LOW, false));
+        assertEquals(1080, RtGiReservoirBuffer.resolutionHeight(1080, RtGiReservoirBuffer.QUALITY_MEDIUM, false));
         assertEquals(1920, RtGiReservoirBuffer.resolutionWidth(1920, RtGiReservoirBuffer.QUALITY_HIGH, false));
         assertEquals(1080, RtGiReservoirBuffer.resolutionHeight(1080, RtGiReservoirBuffer.QUALITY_HIGH, false));
         assertEquals(1920, RtGiReservoirBuffer.resolutionWidth(1920, RtGiReservoirBuffer.QUALITY_LOW, true));

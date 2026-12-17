@@ -167,9 +167,9 @@
 	"caustica.options.lighting.restirGiEnabled": "ReSTIR GI（间接反弹）",
 	"caustica.options.lighting.restirGiEnabled.tooltip": "对来自发光方块、动态光源与天空补光的首跳漫反射间接光进行时空重采样，提升洞穴与室内间接光收敛并降低噪点。",
 	"caustica.options.lighting.restirGiQuality": "ReSTIR GI 质量",
-	"caustica.options.lighting.restirGiQuality.tooltip": "低使用半分辨率蓄水池（1 候选、4 空间采样）；中使用半分辨率（2 候选、8 采样）；高使用全分辨率（2 候选、半径 2 的 8 采样）。",
+	"caustica.options.lighting.restirGiQuality.tooltip": "低使用半分辨率蓄水池（1 候选、2 空间采样）；中使用全分辨率（稳态 1 候选、收敛期 2 候选、4 空间采样）；高使用全分辨率（2 候选、6 空间采样）。",
 	"caustica.options.lighting.restirGiFullRes": "ReSTIR GI 全分辨率",
-	"caustica.options.lighting.restirGiFullRes.tooltip": "即使在低或中质量下也强制使用全分辨率 ReSTIR GI 蓄水池。相比默认半分辨率会占用更多 GPU 时间与显存。",
+	"caustica.options.lighting.restirGiFullRes.tooltip": "即使在低质量下也强制使用全分辨率 ReSTIR GI 蓄水池。中与高质量默认全分辨率运行，以避免半分辨率去噪斑块。",
 
 	"caustica.options.exposure.header": "暗适应",
 	"caustica.options.exposure.underwaterBias": "水下曝光偏置",

@@ -158,3 +158,26 @@ All measurements at 1920×1080 display, DLSS-RR Balanced (`1114×626` internal),
   - `run/resourcepacks/` contains **0** `.zip` files; `run/options.txt` is restored to `resourcePacks:[]`.
   - Raw MP4 recordings remain strictly under gitignored `run/regression/final-sweep-r2/recordings/`.
   - `docs/reports/baselines/visual_regression_baseline.json` refreshed and verified **11/11 PASS** under `--strict-warn`.
+
+---
+
+## 8. Post-Review Skylight GI & God-Ray Polish
+
+Visual review of `compare_issue2_skylight.jpg` flagged two post-Round-2 regressions in the narrow 2×2 skylight room, both fixed and verified via a full re-run of `regression-suite` (41 shots + 6 in-game burst MP4s / 98 frames, `--strict-warn` **PASS**, **0 fallback**, **0 `interpFallbackDuplicate`**):
+
+1. **Indoor Stone-Wall GI Maze / Worm Blotches (P0)**:
+   - **Root cause** (confirmed by 4-way live-GPU A/B comparing default Half-Res Q1 vs DLSS-RR OFF vs ReSTIR GI OFF vs Full-Res Q1/Q2):
+     - `restirGiZeroRecord` (`W = 0` with `RESTIR_GI_RECORD_VALID`) locked empty dark-room pixels to pure black and blocked bounce-1 fallback, while geometrically rejected neighbors still incremented `mTotal` and `RESTIR_GI_MAX_PDF_RATIO = 4.0` starved cross-wall reuse.
+     - Half-resolution `shadeRestirGiPrecomputed` normalized over valid neighbors even when the 2×2 block's own `baseRec` was empty (dilating isolated sparse hits into 3×3/9×9 squares) and fed correlated 2×2 clusters into DLSS-RR, which sharpened sparse single-patch GI into Turing maze patterns and ceiling speckles.
+   - **Fix** (`shaders/pipelines/world/restir_gi.slang`, `RtGiReservoirBuffer.java`, `RtReservoirBufferTest.java`, `en_us.json`, `zh_cn.json`):
+     - Removed `restirGiZeroRecord` (storing `restirGiEmptyRecord`), stopped geometrically rejected neighbors from inflating `mTotal` (retaining `mTotal` increments only for visibility-occluded valid neighbors), restored `RESTIR_GI_MAX_PDF_RATIO = 12.0`, guarded half-res non-owners against empty `baseRec` dilation, and upgraded Medium (`quality = 1`) to full render resolution (`1` steady-state candidate / `2` while converging, `4` spatial taps at radius `4`, `reuseStrength = 0.85`).
+   - **Verified result**: `skylight_godrays` wall blotchiness dropped **11×** (`wall_blotch_grad: 14.43 → 1.32`, `wall_blotch_std: 29.99 → 4.34`, `dark_hole_frac = 0.0`), `cabin-held-still` stayed spotless (`mean_diff = 0.25`, `p995 = 1.2`, `0` firefly pixels across all 12 consecutive frames), and `skylight-oblique-godrays` runs at `12.50 ms` (`restirGi = 1.26 ms`, `fogHalf = 0.49 ms`, `camMedia = 0.27 ms`, `268.1 FPS` 4× DLSS-FG).
+
+2. **Diagonal God-Ray "Caterpillar / Bamboo-Joint" Edge Banding (P1)**:
+   - **Root cause**: Balanced `godrays.slang` used only 3 uniform strata on `< 20`-block indoor spans paired with a single shared IGN `weatherBlueNoiseJitter` whose diagonal spatial period aliased into periodic rings under 10-frame EMA, amplified by `dustBoost = 1.85×` and 2×2 bilinear upsampling at Medium `halfQuality = 1`.
+   - **Fix** (`shaders/pipelines/world/godrays.slang`, `shaders/pipelines/camera_media/main.comp.slang`):
+     - Increased indoor sheltered short-span (`< 36` blocks) god-ray strata (`4 / 6 / 10` Low/Med/High; long outdoor spans unchanged at `2 / 3 / 6`), replaced the shared IGN jitter with a per-stratum hash-seeded golden-ratio temporal sequence, converged `dustBoost` to `1.0 + 0.30 * (caveSigma / sigma)`, and enabled the 3×3 Gaussian bilateral upsample (`sigma = 1.05`) at Medium and High (`halfQuality >= 1`).
+   - **Verified result**: Diagonal shaft edges are smooth and translucent across both static (`checker_ratio = 0.979`, `slope = 0.83`, `coverage = 0.99`) and 16-frame yaw-pan captures (`filmstrip_skylight-godrays-pan.jpg`).
+
+3. **Automated GI Blotchiness Regression Gate (`tools/visual_regression.py`, `tools/test_visual_regression.py`)**:
+   - Added scale-invariant plane-detrended `wall_blotchiness()` checking `resid_grad` (`warn = 4.5 / fail = 7.5`), `resid_std` (`warn = 9.0 / fail = 15.0`), and relative-to-baseline ratio (`warn = 1.8× / fail = 2.5×`) inside `_check_skylight_godrays`. Verified **FAIL** on archived Round-2 (`14.43 / 29.99`), **PASS** on final Round-4 (`1.32 / 4.34`), and **13/13 PASS** in `tools/test_visual_regression.py`.

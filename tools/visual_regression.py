@@ -115,13 +115,20 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "wet_cutline_hard_frac_warn": 0.08,
     "wet_cutline_hard_frac_fail": 0.16,
     "wet_cutline_jump_min": 18.0,
-    # Narrow skylight godrays: godray-on over godray-off 2x2 checker energy ratio, and the minimum
-    # |dx/dy| screen slope of the brightest shaft for a low sun viewed side-on.
+    # Narrow skylight godrays: godray-on over godray-off 2x2 checker energy ratio, minimum
+    # |dx/dy| screen slope of the brightest shaft, and indoor stone-wall GI blotchiness
+    # (plane-detrended coarse wall residual gradient & std to catch ReSTIR GI maze/worm clustering).
     "skylight_checker_ratio_warn": 1.20,
     "skylight_checker_ratio_fail": 1.40,
     "skylight_beam_slope_warn": 0.25,
     "skylight_beam_slope_fail": 0.12,
     "skylight_beam_excess_min": 18.0,
+    "skylight_wall_blotch_grad_warn": 4.5,
+    "skylight_wall_blotch_grad_fail": 7.5,
+    "skylight_wall_blotch_std_warn": 9.0,
+    "skylight_wall_blotch_std_fail": 15.0,
+    "skylight_wall_blotch_baseline_warn_ratio": 1.8,
+    "skylight_wall_blotch_baseline_fail_ratio": 2.5,
     # Performance regression vs baseline
     "perf_gpu_ms_warn_pct": 12.0,
     "perf_gpu_ms_min_delta": 0.80,
@@ -480,6 +487,32 @@ def hard_edge_fraction(
             hard += int(np.count_nonzero(ratio > hard_ratio))
             total += cnt
     return {"hard_frac": (hard / total) if total else 0.0, "transitions": float(total)}
+
+
+def wall_blotchiness(luma: np.ndarray, grid: int = 20) -> dict[str, float]:
+    """Low-frequency GI blotchiness and dark/bright dead-zone clustering on a wall ROI.
+
+    Downsamples the ROI to a scale-invariant ``grid x grid`` lattice and subtracts a 2D linear
+    plane fit so smooth natural lighting falloff produces near-zero residual while ReSTIR GI
+    maze/worm clustering produces elevated residual std, neighbor gradient, and dark-hole fraction.
+    """
+    if luma.shape[0] < 16 or luma.shape[1] < 16:
+        return {"resid_std": 0.0, "resid_grad": 0.0, "dark_hole_frac": 0.0}
+    sm = np.asarray(
+        Image.fromarray(luma.astype(np.float32)).resize((grid, grid), Image.Resampling.BILINEAR),
+        dtype=np.float64,
+    )
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    design = np.column_stack([xx.ravel(), yy.ravel(), np.ones(grid * grid, dtype=np.float64)])
+    coef, *_ = np.linalg.lstsq(design, sm.ravel(), rcond=None)
+    resid = (sm.ravel() - design @ coef).reshape(grid, grid)
+    gx = float(np.mean(np.abs(np.diff(resid, axis=1))))
+    gy = float(np.mean(np.abs(np.diff(resid, axis=0))))
+    return {
+        "resid_std": float(np.std(resid)),
+        "resid_grad": 0.5 * (gx + gy),
+        "dark_hole_frac": float(np.mean(resid < -15.0)),
+    }
 
 
 def beam_slope(luma: np.ndarray, excess_min: float = 18.0) -> dict[str, float]:
@@ -1054,8 +1087,8 @@ def evaluate_run(
     # --- 9. Elevated Overlook DEBUG_VIEW=6 Wetness Footprint Cutline ---
     checks.append(_check_wet_cutline(shots_dir, th, metrics_snapshot))
 
-    # --- 10. Narrow Skylight Godrays (2x2 checker noise + oblique beam presence) ---
-    checks.append(_check_skylight_godrays(shots_dir, th, metrics_snapshot))
+    # --- 10. Narrow Skylight Godrays (2x2 checker noise + oblique beam + indoor wall GI smoothness) ---
+    checks.append(_check_skylight_godrays(shots_dir, th, metrics_snapshot, baseline))
 
     # --- 11. Recorded Video Frame-by-Frame Analysis + Filmstrips ---
     checks.append(
@@ -1320,8 +1353,15 @@ def _check_wet_cutline(
     return CheckResult("wet_cutline", status, summary, metrics)
 
 
+SKYLIGHT_RIGHT_WALL_ROI = (0.35, 0.88, 0.74, 0.97)
+SKYLIGHT_BACK_WALL_ROI = (0.58, 0.92, 0.40, 0.68)
+
+
 def _check_skylight_godrays(
-    shots_dir: Path, th: dict[str, float], snapshot: dict[str, Any]
+    shots_dir: Path,
+    th: dict[str, float],
+    snapshot: dict[str, Any],
+    baseline: dict[str, Any] | None = None,
 ) -> CheckResult:
     on_p = find_shot(shots_dir, "skylight-oblique-godrays")
     off_p = find_shot(shots_dir, "skylight-godrays-off")
@@ -1333,8 +1373,10 @@ def _check_skylight_godrays(
     metrics: dict[str, Any] = {}
     notes: list[str] = []
     status = "PASS"
+    off: np.ndarray | None = None
     if off_p:
-        off_roi = crop_roi(rgb_to_luma(load_rgb_f32(off_p)), *roi)
+        off = rgb_to_luma(load_rgb_f32(off_p))
+        off_roi = crop_roi(off, *roi)
         c_on, c_off = checker_energy(on_roi), checker_energy(off_roi)
         ratio = c_on / max(c_off, 1e-3)
         metrics.update(
@@ -1356,9 +1398,48 @@ def _check_skylight_godrays(
         if s_status != "PASS":
             notes.append(f"shaft not oblique (|dx/dy|={b['slope']:.2f}, vertical fog column)")
         status = _worst(status, s_status)
+
+    # Check indoor stone walls away from the diagonal beam for low-frequency GI maze/worm blotches.
+    wall_samples = [wall_blotchiness(crop_roi(on, *SKYLIGHT_RIGHT_WALL_ROI))]
+    if off is not None:
+        wall_samples.append(wall_blotchiness(crop_roi(off, *SKYLIGHT_RIGHT_WALL_ROI)))
+        wall_samples.append(wall_blotchiness(crop_roi(off, *SKYLIGHT_BACK_WALL_ROI)))
+    wall_grad = max(s["resid_grad"] for s in wall_samples)
+    wall_std = max(s["resid_std"] for s in wall_samples)
+    wall_holes = max(s["dark_hole_frac"] for s in wall_samples)
+    metrics.update(
+        {
+            "wall_blotch_grad": round(wall_grad, 2),
+            "wall_blotch_std": round(wall_std, 2),
+            "wall_dark_hole_frac": round(wall_holes, 4),
+        }
+    )
+    w_status = _worst(
+        _status_from(wall_grad, th["skylight_wall_blotch_grad_warn"], th["skylight_wall_blotch_grad_fail"], True),
+        _status_from(wall_std, th["skylight_wall_blotch_std_warn"], th["skylight_wall_blotch_std_fail"], True),
+    )
+    base_sky = (baseline or {}).get("image_metrics", {}).get("skylight_godrays") or {}
+    base_grad = base_sky.get("wall_blotch_grad")
+    if base_grad and base_grad > 0.5:
+        g_ratio = wall_grad / base_grad
+        metrics["wall_blotch_grad_baseline_ratio"] = round(g_ratio, 3)
+        w_status = _worst(
+            w_status,
+            _status_from(
+                g_ratio,
+                th["skylight_wall_blotch_baseline_warn_ratio"],
+                th["skylight_wall_blotch_baseline_fail_ratio"],
+                True,
+            ),
+        )
+    if w_status != "PASS":
+        notes.append(f"indoor wall GI blotchiness grad={wall_grad:.2f} std={wall_std:.2f}")
+    status = _worst(status, w_status)
+
     snapshot["image_metrics"]["skylight_godrays"] = metrics
     summary = (
-        f"checker_ratio={metrics.get('checker_ratio')}, slope={b['slope']:.2f}, coverage={b['coverage']:.2f}"
+        f"checker_ratio={metrics.get('checker_ratio')}, slope={b['slope']:.2f}, "
+        f"coverage={b['coverage']:.2f}, wall_blotch={wall_grad:.2f}/{wall_std:.2f}"
         + (f" — {'; '.join(notes)}" if notes else "")
     )
     return CheckResult("skylight_godrays", status, summary, metrics)

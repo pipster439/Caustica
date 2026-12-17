@@ -144,7 +144,7 @@ WeatherMediaAces sampleHalfResFogMedia(uint2 pix, uint2 renderDims, float tFull,
     float4 closestSample = float4(0.0);
     float closestDiff = 1.0e30;
     float closestT = 0.0;
-    if (halfQuality >= 2) {
+    if (halfQuality >= 1) {
         int2 center = int2(floor(hcoord + 0.5));
         [loop]
         for (int dy = -1; dy <= 1; dy++) {
@@ -153,7 +153,7 @@ WeatherMediaAces sampleHalfResFogMedia(uint2 pix, uint2 renderDims, float tFull,
                 int2 coord = clamp(center + int2(dx, dy), int2(0), maxCoord);
                 float2 tc = float2(center) + float2(dx, dy);
                 float2 dist = tc - hcoord;
-                float bw = exp(-0.5 * dot(dist, dist) / (0.85 * 0.85));
+                float bw = exp(-0.5 * dot(dist, dist) / (1.05 * 1.05));
                 float3 halfN = fogHalfResNormal[coord].xyz;
                 bool halfSky = dot(halfN, halfN) <= 1.0e-8;
                 if (fullSky != halfSky) {

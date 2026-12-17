@@ -41,8 +41,16 @@ public float3 weatherGodRayShaftsImplAt<T : IWeatherShadowTracer>(
     }
     int quality = qualityOverride >= 0 ? clamp(qualityOverride, 0, 2)
             : clamp(int(push.weatherGodRays.y), 0, 2);
-    int samples = quality == 0 ? 2 : (quality == 1 ? 3 : 6);
     float span = end - start;
+    // Short interior spans cast cheap local shadow rays and cross narrow 1-2 block skylight shafts;
+    // use finer strata there while keeping long outdoor rays on the baseline 2/3/6 budget.
+    bool shortSpan = span < 36.0;
+    bool shelteredShort = shortSpan && weatherColumnOpen(ro, push) < 0.85;
+    int samples = shelteredShort
+            ? (quality == 0 ? 4 : (quality == 1 ? 6 : 10))
+            : (shortSpan
+                    ? (quality == 0 ? 3 : (quality == 1 ? 4 : 8))
+                    : (quality == 0 ? 2 : (quality == 1 ? 3 : 6)));
     // Concentrate strata near the camera on long outdoor spans using exact bin widths [t0, t1]
     // so foreground canopy/building shafts get finer sampling while preserving total span energy.
     float depthWarp = 0.55 * smoothstep(20.0, 80.0, span);
@@ -66,7 +74,8 @@ public float3 weatherGodRayShaftsImplAt<T : IWeatherShadowTracer>(
             ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
     float3 shaftB = cross(light.dir, shaftT);
     float shaftCone = tan(min(light.halfAngle, 0.35)) * 0.6;
-    float frameJitter = weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0x73u);
+    float temporalPhase = float(push.frameIndex & 1023u) * 0.61803398875;
+    uint pixelHashBase = jitterPixel.x * 1664525u ^ jitterPixel.y * 1013904223u ^ 0x9E3779B9u;
     float preExp = max(push.preExposure, 1.0e-6);
     float shaftGainLuma = dot(shaftGain, float3(0.2126, 0.7152, 0.0722)) * preExp;
     float flashGainLuma = flashActive ? dot(flashGain, float3(0.2126, 0.7152, 0.0722)) * preExp : 0.0;
@@ -80,7 +89,16 @@ public float3 weatherGodRayShaftsImplAt<T : IWeatherShadowTracer>(
         float t0 = start + span * lerp(u0, u0 * u0, depthWarp);
         float t1 = start + span * lerp(u1, u1 * u1, depthWarp);
         float dt = max(t1 - t0, 0.0);
-        float t = t0 + dt * frameJitter;
+        // Per-stratum hash-seeded golden-ratio sequence breaks up diagonal IGN stripe aliasing
+        // along oblique shafts while converging smoothly under half-res temporal accumulation.
+        uint h = pixelHashBase ^ (uint(i) * 374761393u);
+        h ^= h >> 16u;
+        h *= 0x7FEB352Du;
+        h ^= h >> 15u;
+        h *= 0x846CA68Bu;
+        h ^= h >> 16u;
+        float stratumJitter = frac(float(h & 0x00FFFFFFu) * (1.0 / 16777216.0) + temporalPhase);
+        float t = t0 + dt * stratumJitter;
         float3 p = ro + rd * t;
         float surfaceSigma;
         float caveSigma;
@@ -90,15 +108,15 @@ public float3 weatherGodRayShaftsImplAt<T : IWeatherShadowTracer>(
         float sigma = surfaceSigma + caveSigma + mistSigma;
         if (sigma > 1.0e-7 && dt > 0.0) {
             float stepT = exp(-min(sigma * dt, 60.0));
-            // Sheltered dust motes scatter Tyndall beams more visibly at side angles than outdoor
-            // haze; boost only the scattering weight of the cave-dust fraction without altering
-            // segment extinction.
-            float dustBoost = 1.0 + 0.85 * (caveSigma / sigma);
+            // Sheltered dust motes scatter Tyndall beams slightly more visibly at side angles than
+            // outdoor haze; apply a moderate scattering-only lift without over-contrasting beam edges.
+            float dustBoost = 1.0 + 0.30 * (caveSigma / sigma);
             float stepWeight = transmittance * (1.0 - stepT) * dustBoost;
             if (shaftGainLuma * stepWeight > 1.0e-5) {
+                uint hDir = h * 1664525u + 1013904223u;
                 float2 rnd = float2(
-                        weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0x91u + uint(i) * 13u),
-                        weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0xC3u + uint(i) * 17u));
+                        frac(float(hDir & 0xFFFFu) * (1.0 / 65536.0) + temporalPhase * 1.324717957),
+                        frac(float(hDir >> 16u) * (1.0 / 65536.0) + temporalPhase * 1.754877666));
                 float radius = sqrt(rnd.x) * shaftCone;
                 float angle = rnd.y * 6.2831853;
                 float3 sampleDir = normalize(light.dir + shaftT * (cos(angle) * radius)

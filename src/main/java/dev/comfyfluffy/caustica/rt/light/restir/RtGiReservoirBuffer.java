@@ -9,8 +9,9 @@ import java.util.Objects;
 
 /**
  * Ping-pong ReSTIR GI reservoir storage for the first diffuse indirect bounce. Reservoirs run at
- * half render resolution by default (one owner pixel per 2x2 render block) or at full render
- * resolution when forced or when quality is High. The shader pass reads the previous frame's
+ * full render resolution at Medium and High quality (preventing correlated 2x2 half-resolution
+ * clusters from turning sparse-light indoor walls into DLSS-RR blotches) and at half render
+ * resolution on Low unless full resolution is forced. The shader pass reads the previous frame's
  * finalized reservoirs from one slot and writes this frame's finalized reservoirs into the other;
  * the roles swap every frame. Records are 64 bytes matching the {@code RestirGiReservoir} std430
  * layout in {@code restir_gi.slang}.
@@ -66,7 +67,7 @@ public final class RtGiReservoirBuffer {
 
     public static boolean fullResolution(int quality, boolean forceFullRes) {
         int q = Math.clamp(quality, QUALITY_LOW, QUALITY_HIGH);
-        return forceFullRes || q == QUALITY_HIGH;
+        return forceFullRes || q >= QUALITY_MEDIUM;
     }
 
     public static int resolutionWidth(int renderWidth, int quality, boolean forceFullRes) {
