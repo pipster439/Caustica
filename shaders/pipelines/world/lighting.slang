@@ -421,14 +421,18 @@ public float3 evalSampleContrib(float3 sp, float3 lnrm, float3 le, float area, f
         // IS the Fresnel effect), so skipping the term here — not just zeroing F0 — is what keeps
         // billboards from picking up a rim highlight they were never meant to have.
         if (!twoSided && rough > SHARP_SPEC_ALPHA_MAX) {
-            float3 h = normalize(wi + v);
-            float ndh = max(0.0, dot(n, h));
-            float ndv = max(1.0e-4, dot(n, v));
-            float vdh = max(0.0, dot(v, h));
-            float D = ggxD(ndh, rough);
-            float Gs = ggxG1(ndv, rough) * ggxG1(ndl, rough);
-            float3 Fs = fresnelSchlick(vdh, F0);
-            brdf += (D * Gs) * Fs / (4.0 * ndv * ndl);
+            float3 hSum = wi + v;
+            float hLen2 = dot(hSum, hSum);
+            if (hLen2 > 1.0e-12) {
+                float3 h = hSum * rsqrt(hLen2);
+                float ndh = max(0.0, dot(n, h));
+                float ndv = max(1.0e-4, dot(n, v));
+                float vdh = max(0.0, dot(v, h));
+                float D = ggxD(ndh, rough);
+                float Gs = ggxG1(ndv, rough) * ggxG1(ndl, rough);
+                float3 Fs = fresnelSchlick(vdh, F0);
+                brdf += (D * Gs) * Fs / (4.0 * ndv * ndl);
+            }
         }
         contrib = brdf * le * (G * area);
     } else if (sss > 0.0) {
@@ -681,15 +685,21 @@ float3 shadeReservoirDetailedPush(Reservoir s, float3 hitPos, float3 n, float3 v
     if (phat <= 0.0) {
         return float3(0.0, 0.0, 0.0);
     }
+    float preExposure = max(push.preExposure, 1.0e-6);
+    float maxW = restirMaxEstimateLuminance(preExposure) / max(phat, 1.0e-20);
+    float effectiveW = min(s.W, maxW);
     // Skip shadow rays for emitters whose unshadowed display-referred contribution is below
     // visibility threshold (~1/40 of an 8-bit LSB). preExposure adapts automatically to caves/night.
-    if (phat * s.W * max(push.preExposure, 1.0e-6) < 1.0e-4) {
+    if (phat * effectiveW * preExposure < 1.0e-4) {
         return float3(0.0, 0.0, 0.0);
     }
     float side = dot(n, s.pos - hitPos) >= 0.0 ? 1.0 : -1.0;
     float3 origin = hitPos + side * n * SURF_BIAS;
     float3 toL = s.pos - origin;
     float dist = length(toL);
+    if (!(dist > 1.0e-6)) {
+        return float3(0.0, 0.0, 0.0);
+    }
     float3 dir = toL / dist;
     VisibilityResult shadow = visibility(origin, dir, dist * 0.999);
     visibilityOut = shadow.transmittance;
@@ -701,7 +711,7 @@ float3 shadeReservoirDetailedPush(Reservoir s, float3 hitPos, float3 n, float3 v
             vis *= waterCausticPush(origin + dir * shadow.waterHitT, dir, shadow.waterHitT, push);
         }
     }
-    return contrib * vis * s.W;
+    return contrib * vis * effectiveW;
 }
 
 public float3 shadeReservoirDetailedUnderwater(Reservoir s, float3 hitPos, float3 n, float3 v, float3 rd,
@@ -793,12 +803,14 @@ public void shadeRestirPrimaryUnderwater(float3 hitPos, float3 n, float3 v, floa
     }
     Reservoir r = risInitialWithCandidates(hitPos, n, v, rd, diffAlb, F0, rough, false, sss,
             pixelCoord, dimensions, candidateCount, seed, proposalSeed);
-    float wSum = r.wSum;
+    float preExposure = max(push.preExposure, 1.0e-6);
+    // Bound initial RIS weight sum symmetrically with reused neighbors so a single low-PDF fresh
+    // outlier cannot outvote converged temporal/spatial history.
+    float wSum = min(r.wSum, restirMaxEstimateLuminance(preExposure) * max(r.M, 1.0));
     float mTotal = r.M;
     bool hasSample = r.phat > 0.0 && r.W > 0.0;
     bool winnerVisVerified = false;
     float3 winnerVisVec = float3(1.0, 1.0, 1.0);
-    float preExposure = max(push.preExposure, 1.0e-6);
 
     if (canReuse) {
         if (hasPrevPixel && temporalValid) {

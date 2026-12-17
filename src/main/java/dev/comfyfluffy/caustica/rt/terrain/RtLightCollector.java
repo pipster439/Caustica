@@ -64,6 +64,9 @@ final class RtLightCollector {
     static final float MAX_MERGE_EXTENT = 4.0f;
     private static final float AXIS_ALIGN_EPS = 1.0e-3f;
     private static final float COPLANAR_EPS = 2.0e-3f;
+    // Power-of-two quantization aligns exact 1/16..1/256 Minecraft block coordinates to integer keys
+    // so adjacent faces never straddle half-integer rounding ties.
+    private static final float COPLANAR_KEY_SCALE = 512.0f;
     private static final float RADIANCE_REL_TOL = 0.03f;
     private static final float RADIANCE_ABS_TOL = 1.0e-3f;
 
@@ -327,7 +330,7 @@ final class RtLightCollector {
                      float uMin, float uMax, float vMin, float vMax,
                      float leR, float leG, float leB) {
             this.faceDir = faceDir;
-            this.planeKey = Math.round(plane * 500.0f);
+            this.planeKey = Math.round(plane * COPLANAR_KEY_SCALE);
             this.materialId = materialId;
             this.plane = plane;
             this.uMin = uMin;
@@ -401,7 +404,7 @@ final class RtLightCollector {
         float extU = Math.abs(uAxisHu) + Math.abs(uAxisHv);
         float extV = Math.abs(vAxisHu) + Math.abs(vAxisHv);
         float computedArea = 4.0f * extU * extV;
-        if (computedArea <= AREA_EPS || Math.abs(computedArea - rectArea) > 1.0e-2f * Math.max(1.0f, rectArea)) {
+        if (computedArea <= AREA_EPS || Math.abs(computedArea - rectArea) > 1.0e-2f * Math.max(1.0e-4f, rectArea)) {
             return null;
         }
         return new CoplanarRect(faceDir, materialId, plane,
@@ -417,21 +420,23 @@ final class RtLightCollector {
         sortedU.sort(Comparator.comparingInt((CoplanarRect r) -> r.faceDir)
                 .thenComparingInt(r -> r.materialId)
                 .thenComparingInt(r -> r.planeKey)
-                .thenComparingInt(r -> Math.round(r.vMin * 500.0f))
-                .thenComparingInt(r -> Math.round(r.vMax * 500.0f))
+                .thenComparingInt(r -> Math.round(r.vMin * COPLANAR_KEY_SCALE))
+                .thenComparingInt(r -> Math.round(r.vMax * COPLANAR_KEY_SCALE))
                 .thenComparingDouble(r -> r.uMin));
         ArrayList<CoplanarRect> mergedU = new ArrayList<>(sortedU.size());
         for (CoplanarRect next : sortedU) {
             if (!mergedU.isEmpty()) {
                 CoplanarRect prev = mergedU.get(mergedU.size() - 1);
                 if (canMergeAlongU(prev, next)) {
-                    float totalArea = prev.area + next.area;
-                    prev.leR = (prev.leR * prev.area + next.leR * next.area) / totalArea;
-                    prev.leG = (prev.leG * prev.area + next.leG * next.area) / totalArea;
-                    prev.leB = (prev.leB * prev.area + next.leB * next.area) / totalArea;
-                    prev.uMax = next.uMax;
-                    prev.area = totalArea;
-                    continue;
+                    float newArea = (next.uMax - prev.uMin) * (prev.vMax - prev.vMin);
+                    if (newArea > AREA_EPS) {
+                        prev.leR = (prev.leR * prev.area + next.leR * next.area) / newArea;
+                        prev.leG = (prev.leG * prev.area + next.leG * next.area) / newArea;
+                        prev.leB = (prev.leB * prev.area + next.leB * next.area) / newArea;
+                        prev.uMax = next.uMax;
+                        prev.area = newArea;
+                        continue;
+                    }
                 }
             }
             mergedU.add(next);
@@ -440,21 +445,23 @@ final class RtLightCollector {
         mergedU.sort(Comparator.comparingInt((CoplanarRect r) -> r.faceDir)
                 .thenComparingInt(r -> r.materialId)
                 .thenComparingInt(r -> r.planeKey)
-                .thenComparingInt(r -> Math.round(r.uMin * 500.0f))
-                .thenComparingInt(r -> Math.round(r.uMax * 500.0f))
+                .thenComparingInt(r -> Math.round(r.uMin * COPLANAR_KEY_SCALE))
+                .thenComparingInt(r -> Math.round(r.uMax * COPLANAR_KEY_SCALE))
                 .thenComparingDouble(r -> r.vMin));
         ArrayList<CoplanarRect> merged = new ArrayList<>(mergedU.size());
         for (CoplanarRect next : mergedU) {
             if (!merged.isEmpty()) {
                 CoplanarRect prev = merged.get(merged.size() - 1);
                 if (canMergeAlongV(prev, next)) {
-                    float totalArea = prev.area + next.area;
-                    prev.leR = (prev.leR * prev.area + next.leR * next.area) / totalArea;
-                    prev.leG = (prev.leG * prev.area + next.leG * next.area) / totalArea;
-                    prev.leB = (prev.leB * prev.area + next.leB * next.area) / totalArea;
-                    prev.vMax = next.vMax;
-                    prev.area = totalArea;
-                    continue;
+                    float newArea = (prev.uMax - prev.uMin) * (next.vMax - prev.vMin);
+                    if (newArea > AREA_EPS) {
+                        prev.leR = (prev.leR * prev.area + next.leR * next.area) / newArea;
+                        prev.leG = (prev.leG * prev.area + next.leG * next.area) / newArea;
+                        prev.leB = (prev.leB * prev.area + next.leB * next.area) / newArea;
+                        prev.vMax = next.vMax;
+                        prev.area = newArea;
+                        continue;
+                    }
                 }
             }
             merged.add(next);
@@ -469,6 +476,7 @@ final class RtLightCollector {
                 && Math.abs(a.vMin - b.vMin) <= COPLANAR_EPS
                 && Math.abs(a.vMax - b.vMax) <= COPLANAR_EPS
                 && Math.abs(a.uMax - b.uMin) <= COPLANAR_EPS
+                && b.uMax > a.uMax
                 && (b.uMax - a.uMin) <= MAX_MERGE_EXTENT + COPLANAR_EPS
                 && radianceCompatible(a, b);
     }
@@ -480,6 +488,7 @@ final class RtLightCollector {
                 && Math.abs(a.uMin - b.uMin) <= COPLANAR_EPS
                 && Math.abs(a.uMax - b.uMax) <= COPLANAR_EPS
                 && Math.abs(a.vMax - b.vMin) <= COPLANAR_EPS
+                && b.vMax > a.vMax
                 && (b.vMax - a.vMin) <= MAX_MERGE_EXTENT + COPLANAR_EPS
                 && radianceCompatible(a, b);
     }

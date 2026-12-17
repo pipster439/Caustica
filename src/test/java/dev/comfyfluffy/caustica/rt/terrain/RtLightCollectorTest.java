@@ -78,5 +78,36 @@ final class RtLightCollectorTest {
                 0.0f, 0.3535f, -0.3535f,
                 50.0f, 40.0f, 10.0f);
         assertNull(tilted);
+
+        // Small skewed quad must be rejected by relative area tolerance rather than passing a 1.0 floor.
+        RtLightCollector.CoplanarRect skewedSmall = RtLightCollector.tryBuildCoplanarRect(
+                0.5f, 0.5f, 0.5f, 0.01f,
+                0.0f, 1.0f, 0.0f, 7,
+                0.05f, 0.0f, 0.0f,
+                0.0f, 0.0f, 0.08f,
+                50.0f, 40.0f, 10.0f);
+        assertNull(skewedSmall);
+    }
+
+    @Test
+    void mergesEighthBlockAlignedQuadsAndConservesPowerAcrossSubMillimeterOverlap() {
+        // 1/8-block coordinates (0.125, 0.375) with tiny float jitter must land in the same key
+        // bucket and conserve exact total power against the emitted geometric area.
+        RtLightCollector.CoplanarRect a = new RtLightCollector.CoplanarRect(
+                2, 5, 1.1249999f,
+                0.0f, 1.0005f, 0.1249999f, 0.8750001f,
+                100.0f, 60.0f, 20.0f);
+        RtLightCollector.CoplanarRect b = new RtLightCollector.CoplanarRect(
+                2, 5, 1.1250001f,
+                1.0f, 2.0f, 0.1250001f, 0.8749999f,
+                100.0f, 60.0f, 20.0f);
+        float expectedPowerR = a.area * a.leR + b.area * b.leR;
+
+        List<RtLightCollector.CoplanarRect> merged = RtLightCollector.mergeCoplanarRects(List.of(a, b));
+        assertEquals(1, merged.size());
+        RtLightCollector.CoplanarRect r = merged.get(0);
+        float geomArea = (r.uMax - r.uMin) * (r.vMax - r.vMin);
+        assertEquals(geomArea, r.area, 1.0e-5f);
+        assertEquals(expectedPowerR, geomArea * r.leR, 1.0e-3f);
     }
 }

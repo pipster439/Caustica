@@ -49,6 +49,11 @@ float2 texSizePx(Sampler2D t) {
     return float2(w, h);
 }
 
+float3 safeNormalize(float3 v, float3 fallback) {
+    float len2 = dot(v, v);
+    return len2 > 1.0e-20 ? v * rsqrt(len2) : fallback;
+}
+
 float rayConeHitWidth(uint rayCone) {
     float2 cone = unpackHalf2(rayCone);
     return max(cone.x + cone.y * max(RayTCurrent(), 0.0), RAY_CONE_MIN_WIDTH);
@@ -554,7 +559,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 pp2 = mul(o2w, HitTriangleVertexPosition(2));
         float particleLod = rayConeTextureLod(rayCone, texSizePx(entityAlbedoTex[NonUniformResourceIndex(pslot)]),
                 pp0, pp1, pp2, uvb[p0], uvb[p1], uvb[p2]);
-        float3 pn = normalize(pr.normal.xyz);
+        float3 pn = safeNormalize(pr.normal.xyz, -WorldRayDirection());
         if (dot(pn, WorldRayDirection()) > 0.0) {
             pn = -pn;
         }
@@ -583,7 +588,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     // Dynamic entities: instances with this custom-index flag bit carry real captured ModelPart
     // geometry; the low bits index the entity geometry table, not the section table.
     if ((InstanceID() & ENTITY_BIT) != 0u) {
-        uint eidx = InstanceID() & ~ENTITY_BIT;
+        uint eidx = InstanceID() & IDX_MASK;
         EntityGeom g = ConstPtr<EntityGeom>(pc.entityTableAddr)[eidx];
         uint pid = PrimitiveIndex() + g.triBase[GeometryIndex()];
         Prim pr = ConstPtr<Prim>(g.primAddr)[pid];
@@ -595,7 +600,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         // Keep the unflipped face normal for the normal-map TBN and orient the shading normal
         // toward the viewer separately.
         float3 vdir = -WorldRayDirection();
-        float3 windingNormal = normalize(mul(entityO2w, pr.normal.xyz));
+        float3 windingNormal = safeNormalize(mul(entityO2w, pr.normal.xyz), vdir);
         float3 n = windingNormal;
         bool entering = dot(WorldRayDirection(), n) < 0.0;
         if (dot(n, vdir) < 0.0) {
@@ -686,7 +691,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         uint bucket = GeometryIndex();
         uint primIndex = PrimitiveIndex() + (bucket == BUCKET_WATER ? lod.waterTriBase : 0u);
         LodPrim pr = ConstPtr<LodPrim>(lod.primAddr)[primIndex];
-        float3 n = normalize(pr.normal);
+        float3 n = safeNormalize(pr.normal, -WorldRayDirection());
         bool entering = dot(WorldRayDirection(), n) < 0.0;
         if (dot(n, -WorldRayDirection()) < 0.0) {
             n = -n;
@@ -694,7 +699,6 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         float3 geometricNormal = n;
         float3 albedo = bt709ToAcesCg(max(pr.albedo, float3(0.0)));
         bool water = bucket == BUCKET_WATER;
-        bool lava = !water && (pr.flags & LOD_PRIM_LAVA) != 0u;
         float metalness = water
                 ? 0.0
                 : float((pr.flags & LOD_PRIM_METALNESS_MASK) >> LOD_PRIM_METALNESS_SHIFT) / 255.0;
@@ -739,7 +743,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     float3 tp0 = HitTriangleVertexPosition(0);
     float3 tp1 = HitTriangleVertexPosition(1);
     float3 tp2 = HitTriangleVertexPosition(2);
-    float3 windingNormal = normalize(pr.normal.xyz);
+    float3 windingNormal = safeNormalize(pr.normal.xyz, -WorldRayDirection());
     if ((pr.flags & TERRAIN_PRIM_FOLIAGE) != 0u) {
         // Waving foliage moves its BLAS vertices in place; derive the shading normal from the
         // deformed triangle so lighting and the normal-map TBN follow the sway instead of the
@@ -825,38 +829,36 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     // Water (tint.w == 1) carries the pure biome water tint (no grey water-texture multiply): raygen
     // shades the surface as a clear dielectric and only needs the tint to derive the per-channel
     // Beer–Lambert absorption. Opaque terrain uses textured albedo.
+    uint material = materialHeader.model == MATERIAL_WATER ? MATERIAL_WATER : MATERIAL_OPAQUE;
     float3 tint709 = srgbToLinear(tint);
-    float3 albedo709 = srgbToLinear(blockAlbedoAtlas.SampleLevel(blockSampleUv, blockLod).rgb) * tint709;
-    packAlbedo(payload, bt709ToAcesCg(
-            materialHeader.model == MATERIAL_WATER ? tint709 : albedo709));
+    float3 albedo709 = material == MATERIAL_WATER
+            ? tint709
+            : srgbToLinear(blockAlbedoAtlas.SampleLevel(blockSampleUv, blockLod).rgb) * tint709;
+    float3 baseAlbedoAces = bt709ToAcesCg(albedo709);
     payload.hitT = RayTCurrent();
     payload.motionPrev = half3(0.0h, 0.0h, 0.0h); // static terrain: camera-only motion vector
-    uint material = materialHeader.model == MATERIAL_WATER ? MATERIAL_WATER : MATERIAL_OPAQUE;
 
     // Water normally uses the dedicated fluid header, whose features may carry water_still LabPBR
     // pages; disabling the water material toggle forces the neutral profile fallback instead.
     MaterialHeader evalHeader = materialHeader;
-    if (materialHeader.model == MATERIAL_WATER
+    if (material == MATERIAL_WATER
             && (ConstPtr<WorldPush>(pc.worldPushAddr)[0].flags & WORLD_FLAG_WATER_MATERIAL) == 0u) {
         evalHeader.features = 0u;
     }
-    Surface surface = evaluateMaterial(evalHeader, uv, rayCone, unpackAlbedo(payload), n,
+    Surface surface = evaluateMaterial(evalHeader, uv, rayCone, baseAlbedoAces, n,
             windingNormal, tp0, tp1, tp2, uv0, uv1, uv2, vdir,
             evalHeader.params.x, evalHeader.params.y, emission, nonSolid);
     n = surface.normal;
     // Water albedo is its absorption tint, not a surface reflectance; keep it independent of
     // normal-map AO so Beer–Lambert extinction is not darkened by a material AO channel.
-    float3 finalAlbedo = material == MATERIAL_WATER
-            ? unpackAlbedo(payload)
-            : unpackAlbedo(payload) * surface.ao;
     // Block-breaking overlay: opaque/cutout terrain (water skips — fluids aren't breakable). Decal
     // axis selection and block lookup use the unperturbed geometric normal, not the perturbed shading
     // normal, so normal-map bumps cannot shift the selected face axes or neighboring block.
-    if (material != MATERIAL_WATER) {
-        finalAlbedo = bt709ToAcesCg(applyBreaking(
-                albedo709 * surface.ao, rayCone, WorldRayOrigin(),
-                WorldRayDirection(), RayTCurrent(), geometricNormal));
-    }
+    float3 finalAlbedo = material == MATERIAL_WATER
+            ? baseAlbedoAces
+            : bt709ToAcesCg(applyBreaking(
+                    albedo709 * surface.ao, rayCone, WorldRayOrigin(),
+                    WorldRayDirection(), RayTCurrent(), geometricNormal));
     float3 finalNormal = n;
     float finalRoughness = surface.roughness;
     float finalMetalness = surface.metalness;

@@ -173,17 +173,49 @@ WeatherMediaAces evaluateSecondaryMedia(float3 ro, float3 rd, float segmentT, fl
     return result;
 }
 
+// Water in-scatter uses the same upper-hemisphere sky radiance as the visible sky. Computed
+// lazily on water/submerged segments so dry/indoor pixels skip the sky-view LUT fetch and keep
+// live VGPR count low across the bounce loop.
+float3 computeWaterSkyRadiance(SkyState pathSky, CelestialLight pathCelestialLight) {
+    if (pathSky.skyMode == SKY_MODE_EARTH) {
+        // Attenuate night zenith/airglow transmission into water in-scatter so dark night water
+        // matches the surrounding terrain instead of glowing blue while land is dark.
+        float dayWeight = smoothstep(-0.08, 0.12, pathSky.sunDir.y);
+        float nightWaterScale = lerp(0.22, 1.0, dayWeight);
+        float3 waterSky = bt709ToAcesCg(
+                (skyViewRadiance(skyViewLut, float3(0.0, 1.0, 0.0), pathSky)
+                        + pathSky.airglowLuminance) * weatherStormSkyScale(worldPush))
+                * nightWaterScale;
+        if (pathCelestialLight.isMoon) {
+            waterSky += bt709ToAcesCg(pathCelestialLight.illuminance)
+                    * (WATER_MOON_AMBIENT_GAIN * INV_PI * weatherStormSkyScale(worldPush));
+        }
+        return waterSky;
+    }
+    float3 ambientUp = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), pathSky, worldPush);
+    if (pathSky.skyMode == SKY_MODE_END) {
+        ambientUp += float3(END_STAR_LUMINANCE_CDM2 * 0.10);
+    }
+    return bt709ToAcesCg(ambientUp);
+}
+
+float3 computeWaterDirectFill(CelestialLight pathCelestialLight) {
+    return weatherUnderwaterGodRaysEnabled(worldPush)
+            ? bt709ToAcesCg(pathCelestialLight.illuminance)
+                    * (weatherShaftTransmittance(worldPush) * WATER_DIRECT_FILL)
+            : float3(0.0);
+}
+
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
 // to colour the NEE sun/moonlight, the miss shader reads it to tint the visible discs and stars.
 public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                         bool primaryOpaqueCached,
                         uint2 pix, uint2 dimensions, uint pixelIndex,
                         uint sampleIndex, SkyState pathSky,
-                        CelestialLight pathCelestialLight, float3 waterSkyRadiance,
+                        CelestialLight pathCelestialLight,
                         float3 prefixRadiance,
                         float prefixTransmittance,
                         inout bool restirWritten,
-                        inout bool restirGiWritten,
                         inout bool restirGiNonOwnerCached,
                         inout bool restirGiNonOwnerCovered) {
     // The primary pass consumes the camera-to-dielectric interface and queues the post-interface
@@ -226,10 +258,6 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             ? (((worldPush.flags & 1u) != 0u)
                     ? worldPush.camOffset.y + max(worldPush.waterAnchor.w, 0.0) : ro.y)
             : 0.0;
-    float3 waterDirectFill = weatherUnderwaterGodRaysEnabled(worldPush)
-            ? bt709ToAcesCg(pathCelestialLight.illuminance)
-                    * (weatherShaftTransmittance(worldPush) * WATER_DIRECT_FILL)
-            : float3(0.0);
     // Sky-disc gate (see world.rmiss): the sun/moon disc is shown to the primary ray and to rays spawned
     // by a specular/dielectric bounce (mirror reflections + refractions of the sun/moon), but hidden from
     // diffuse-sampled continuation rays — those are already covered by the sun NEE, so the tiny disc
@@ -350,11 +378,12 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             if (miss && medium.current.water) {
                 float missDistance = WATER_MISS_SCATTER_DISTANCE;
                 float skyVis = waterSegmentSkyVisibility(ro, rd, missDistance, waterSurfaceValid, waterSurfaceY);
-                float3 localWaterSky = waterSkyRadiance * skyVis;
+                float3 localWaterSky = computeWaterSkyRadiance(pathSky, pathCelestialLight) * skyVis;
                 if (weatherUnderwaterGodRaysEnabled(worldPush)) {
                     float depth = waterSurfaceValid
                             ? waterDepthAtSurface(ro, rd, missDistance, waterSurfaceY) : 0.0;
-                    L += throughput * (waterInScatterDepth(localWaterSky, waterDirectFill * skyVis,
+                    L += throughput * (waterInScatterDepth(localWaterSky,
+                            computeWaterDirectFill(pathCelestialLight) * skyVis,
                             medium.current.extinction, depth, missDistance)
                             + waterGodRayShafts(ro, rd, 0.0, missDistance, waterSurfaceY,
                                     waterSurfaceValid, pathCelestialLight,
@@ -370,11 +399,12 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             if (!miss) {
                 if (medium.current.water) {
                     float skyVis = waterSegmentSkyVisibility(ro, rd, payload.hitT, waterSurfaceValid, waterSurfaceY);
-                    float3 localWaterSky = waterSkyRadiance * skyVis;
+                    float3 localWaterSky = computeWaterSkyRadiance(pathSky, pathCelestialLight) * skyVis;
                     if (weatherUnderwaterGodRaysEnabled(worldPush)) {
                         float depth = waterSurfaceValid
                                 ? waterDepthAtSurface(ro, rd, payload.hitT, waterSurfaceY) : 0.0;
-                        L += throughput * (waterInScatterDepth(localWaterSky, waterDirectFill * skyVis,
+                        L += throughput * (waterInScatterDepth(localWaterSky,
+                                computeWaterDirectFill(pathCelestialLight) * skyVis,
                                 medium.current.extinction, depth, payload.hitT)
                                 + waterGodRayShafts(ro, rd, 0.0, payload.hitT, waterSurfaceY,
                                         waterSurfaceValid, pathCelestialLight,
@@ -704,10 +734,11 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
         float3 p = hitPos + n * SURF_BIAS;
         float3 v = -rd; // view direction (toward the camera / incoming ray)
 
+        float3 vertexDirect = float3(0.0);
         bool localRisOn = risOn && (!farLod || (bounce == 0 && hitDepth == 0));
         bool gateEmitter = localRisOn && emitterInList;
         if (!skipDirectLighting && emission > 0.0 && (!gateEmitter || allowDirectEmitter)) {
-            L += throughput * albedo * emission;
+            vertexDirect += throughput * albedo * emission;
         }
 
         // NEE: direct light from the dominant celestial body (sun by day, moon by night) — Lambert
@@ -716,13 +747,18 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
         // celestialRadianceWeight carries the sun's limb darkening and the moon's phase mask; its mean
         // over the disc is one, so the look package's total irradiance remains the energy anchor.
         float3 lightDir = celestialLight.dir;
-        float lightHalfAngle = celestialLight.halfAngle;
-        if (lightHalfAngle > 0.0) {
-            lightDir = sampleCelestialDisc(lightDir, lightHalfAngle, seed);
+        float radianceWeight = 0.0;
+        float ndl = 0.0;
+        float backNdl = 0.0;
+        if (!skipDirectLighting && hasCelestialLight) {
+            float lightHalfAngle = celestialLight.halfAngle;
+            if (lightHalfAngle > 0.0) {
+                lightDir = sampleCelestialDisc(lightDir, lightHalfAngle, seed);
+            }
+            radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
+            ndl = max(0.0, dot(n, lightDir));
+            backNdl = max(0.0, dot(-n, lightDir));
         }
-        float radianceWeight = celestialRadianceWeight(celestialLight, lightDir);
-        float ndl = max(0.0, dot(n, lightDir));
-        float backNdl = max(0.0, dot(-n, lightDir));
         bool evalFrontCelestial = !skipDirectLighting && hasCelestialLight && ndl > 0.0
                 && radianceWeight > 0.0;
         bool evalBackCelestial = !skipDirectLighting && sss > 0.0 && !farLod
@@ -757,7 +793,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                     vis *= exp(-medium.current.extinction * shadow.waterHitT);
                 }
                 if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
-                    L += unshadowedSun * vis;
+                    vertexDirect += unshadowedSun * vis;
                 }
             }
         }
@@ -787,7 +823,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                     float flashG = ggxG1(flashNdv, rough) * ggxG1(flashNdl, rough);
                     float3 flashF = fresnelSchlick(flashVdh, F0);
                     flashBrdf += (flashD * flashG) * flashF / (4.0 * flashNdv * flashNdl);
-                    L += throughput * flashBrdf
+                    vertexDirect += throughput * flashBrdf
                             * bt709ToAcesCg(weatherLightningIlluminance(worldPush))
                             * flashNdl * flashVis;
                 }
@@ -810,7 +846,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                         medium.current.water, medium.current.extinction, directRadiance);
                 // One reservoir per pixel replaces the per-sample primary emitter RIS estimate;
                 // scale by spp so the final /spp store preserves the direct-light energy.
-                L += throughput * directRadiance * float(max(worldPush.spp, 1u));
+                vertexDirect += throughput * directRadiance * float(max(worldPush.spp, 1u));
                 restirWritten = true;
             } else if (!(restirActive() && bounce == 0 && hitDepth == 0)) {
                 Reservoir r;
@@ -824,7 +860,7 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
                     r = risInitialDeep(hitPos, n, v, rd, diffAlb, F0, rough, false, activeSss,
                             pix, dimensions, seed, proposalSeed);
                 }
-                L += throughput * shadeReservoirUnderwater(r, hitPos, n, v, rd, diffAlb, F0,
+                vertexDirect += throughput * shadeReservoirUnderwater(r, hitPos, n, v, rd, diffAlb, F0,
                                                  rough, false, activeSss,
                                                  medium.current.water, medium.current.extinction);
             }
@@ -832,8 +868,9 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
         // Dynamic point lights use the same Cook–Torrance split as celestial NEE, with one uniformly
         // selected light per vertex and a finite support radius. Their shadow rays go through the same
         // TLAS, so held items and burning mobs cast real ray-traced shadows.
-        if (!skipDirectLighting && (!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u)) {
-            L += throughput * (bounce >= 2
+        if (!skipDirectLighting && dynamicLightsActive()
+                && (!farLod || (worldPush.flags & WORLD_FLAG_LOD_DYNAMIC_LIGHTS) != 0u)) {
+            vertexDirect += throughput * (bounce >= 2
                     ? shadeDynamicLightsNeeDeepUnderwater(hitPos, n, v, diffAlb, F0, rough,
                             false, seed, medium.current.water, medium.current.extinction)
                     : shadeDynamicLightsNeeUnderwater(hitPos, n, v, diffAlb, F0, rough,
@@ -861,9 +898,21 @@ public float3 tracePath(PathSegment seg, PackedPathSegment rawFirstPacked,
             visB *= radianceWeight;
             if (max(visB.r, max(visB.g, visB.b)) > 0.0) {
                 float cosT = dot(lightDir, rd);
-                L += throughput * diffAlb * sss * SSS_STRENGTH * hg(cosT, SSS_G) * backNdl * celestialLight.illuminance * visB;
+                vertexDirect += throughput * diffAlb * sss * SSS_STRENGTH * hg(cosT, SSS_G)
+                        * backNdl * celestialLight.illuminance * visB;
             }
         }
+        // Exposure-adaptive firefly cap on diffuse/rough-glossy indirect bounces so Russian-roulette
+        // rescaling cannot turn a single near-emitter bounce hit into a bright speckle, while
+        // preserving primary surfaces, exact mirrors, and dielectric reflections/refractions.
+        if (bounce >= 1 && !showCelestial && !allowDirectEmitter) {
+            float maxBounceLum = restirGiMaxEstimateLuminance(worldPush.preExposure);
+            float bounceLum = luminance(vertexDirect);
+            if (bounceLum > maxBounceLum && bounceLum > 1.0e-20) {
+                vertexDirect *= maxBounceLum / bounceLum;
+            }
+        }
+        L += vertexDirect;
 
         // ReSTIR GI resamples the diffuse lobe's first bounce direct lighting and sky fill across
         // pixels and frames. Owner pixels compute/write the reservoir once per frame and scale the
@@ -1010,36 +1059,11 @@ void main() {
     celestialLight = pathCelestialLight;
     // The path integral is ACEScg end to end; sky.slang works in linear BT.709, so this is the one seam.
     celestialLight.illuminance = bt709ToAcesCg(celestialLight.illuminance);
-    // Water in-scatter uses the same upper-hemisphere sky radiance as the visible sky. Earth samples the
-    // sky-view LUT once per dispatch; Nether and End take their dimension sky ambient directly from
-    // weatherSkyAmbient, with a small starfield floor in the End to keep deep water readable.
-    float3 waterSkyRadiance;
-    if (pathSky.skyMode == SKY_MODE_EARTH) {
-        // Attenuate night zenith/airglow transmission into water in-scatter so dark night water
-        // matches the surrounding terrain instead of glowing blue while land is dark.
-        float dayWeight = smoothstep(-0.08, 0.12, pathSky.sunDir.y);
-        float nightWaterScale = lerp(0.22, 1.0, dayWeight);
-        waterSkyRadiance = bt709ToAcesCg(
-                (skyViewRadiance(skyViewLut, float3(0.0, 1.0, 0.0), pathSky)
-                        + pathSky.airglowLuminance) * weatherStormSkyScale(worldPush))
-                * nightWaterScale;
-        if (pathCelestialLight.isMoon) {
-            waterSkyRadiance += bt709ToAcesCg(pathCelestialLight.illuminance)
-                    * (WATER_MOON_AMBIENT_GAIN * INV_PI * weatherStormSkyScale(worldPush));
-        }
-    } else {
-        float3 ambientUp = weatherSkyAmbient(skyViewLut, float3(0.0, 1.0, 0.0), pathSky, worldPush);
-        if (pathSky.skyMode == SKY_MODE_END) {
-            ambientUp += float3(END_STAR_LUMINANCE_CDM2 * 0.10);
-        }
-        waterSkyRadiance = bt709ToAcesCg(ambientUp);
-    }
     // Pass A stores any primary dielectric interface emission here before Pass B overwrites outImage.
     float3 primaryInterfaceEmission = outImage.Load(pix).rgb;
     uint spp = max(worldPush.spp, 1u);
     float3 frameRadiance = float3(0.0, 0.0, 0.0);
     bool restirWritten = false;
-    bool restirGiWritten = false;
     float3 prefixRadiance = float3(0.0, 0.0, 0.0);
     float prefixTransmittance = 1.0;
     float pixelPrefixTransmittance = 1.0;
@@ -1089,11 +1113,10 @@ void main() {
                     float surfaceY = worldPush.camOffset.y + max(worldPush.waterAnchor.w, 0.0);
                     float skyVis = waterSegmentSkyVisibility(camOrigin, camDir, prefixDistance,
                             true, surfaceY);
-                    float3 localWaterSky = waterSkyRadiance * skyVis;
+                    float3 localWaterSky = computeWaterSkyRadiance(pathSky, pathCelestialLight) * skyVis;
                     if (weatherUnderwaterGodRaysEnabled(worldPush)) {
                         float depth = waterDepthAtSurface(camOrigin, camDir, prefixDistance, surfaceY);
-                        float3 directFill = bt709ToAcesCg(pathCelestialLight.illuminance)
-                                * (weatherShaftTransmittance(worldPush) * WATER_DIRECT_FILL * skyVis);
+                        float3 directFill = computeWaterDirectFill(pathCelestialLight) * skyVis;
                         prefixRadiance += waterInScatterDepth(localWaterSky, directFill, waterExt,
                                 depth, prefixDistance);
                         prefixRadiance += waterGodRayShafts(camOrigin, camDir, 0.0, prefixDistance,
@@ -1112,9 +1135,9 @@ void main() {
         for (uint s = 0u; s < spp; ++s) {
             frameRadiance += tracePath(segment, packed, primaryOpaqueCached,
                     uint2(pix), dimensions, pixelIndex,
-                    s + leaf * spp, pathSky, pathCelestialLight, waterSkyRadiance,
+                    s + leaf * spp, pathSky, pathCelestialLight,
                     hasPrefix ? prefixRadiance : float3(0.0),
-                    hasPrefix ? prefixTransmittance : 1.0, restirWritten, restirGiWritten,
+                    hasPrefix ? prefixTransmittance : 1.0, restirWritten,
                     restirGiNonOwnerCached, restirGiNonOwnerCovered);
         }
         if (packed.nextRecord == PATH_NO_NEXT) {

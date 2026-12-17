@@ -74,6 +74,23 @@ final class RtLightGridTest {
                 0, 0, 0, () -> false));
     }
 
+    @Test
+    void fallsBackToNullWhenDenseVolumeOrPackedDimensionExceedsLimit() {
+        // 300 x 300 x 50 = 4.5M cells > MAX_DENSE_GRID_CELLS (4M) -> null fallback.
+        assertNull(RtLightGrid.build(List.of(
+                new RtLightGrid.SectionLights(0, 1, 0, 0, 0, 1.0),
+                new RtLightGrid.SectionLights(1, 1, 293, 43, 293, 1.0)), 0, 0, 0, () -> false));
+        // Exceeds 10-bit per-axis packed grid dimension (1024) -> early null fallback.
+        assertNull(RtLightGrid.build(List.of(
+                new RtLightGrid.SectionLights(0, 1, 0, 0, 0, 1.0),
+                new RtLightGrid.SectionLights(1, 1, 1020, 0, 0, 1.0)), 0, 0, 0, () -> false));
+        // Extreme coordinate span that would overflow 64-bit volume if unchecked -> clean null.
+        assertNull(RtLightGrid.build(List.of(
+                new RtLightGrid.SectionLights(0, 1, -1_000_000, -1_000_000, -1_000_000, 1.0),
+                new RtLightGrid.SectionLights(1, 1, 1_000_000, 1_000_000, 1_000_000, 1.0)),
+                0, 0, 0, () -> false));
+    }
+
     private static double aliasProbability(RtLightGrid.Data data, int first, int count,
                                            int targetFirstLight) {
         double probability = 0.0;
