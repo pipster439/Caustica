@@ -253,25 +253,31 @@ WeatherMediaAces sampleHalfResFogMedia(uint2 pix, uint2 renderDims, float tFull,
     return result;
 }
 
+[noinline]
 WeatherFogSample mediaMarchFog(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts,
                                int quality, uint2 jitterPixel) {
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     MediaRayQueryShadowTracer tracer;
-    return weatherMarchFogWithQualityAt(ro, rd, tMin, tMax, worldPush, mediaPathSky,
+    return weatherMarchFogWithQualityAt(ro, rd, tMin, tMax, push, mediaPathSky,
             mediaPathCelestialLight, allowShafts, skyViewLut, pc.dynamicLightAddr,
             cloudTransmittanceMap, quality, jitterPixel, tracer);
 }
 
+[noinline]
 float3 mediaGodRayShafts(float3 ro, float3 rd, float tMin, float tMax, bool allowShafts,
                          int qualityOverride, uint2 jitterPixel) {
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
     MediaRayQueryShadowTracer tracer;
-    return weatherGodRayShaftsImplAt(ro, rd, tMin, tMax, worldPush, mediaPathSky,
+    return weatherGodRayShaftsImplAt(ro, rd, tMin, tMax, push, mediaPathSky,
             mediaPathCelestialLight, allowShafts, qualityOverride, cloudTransmittanceMap,
             jitterPixel, tracer);
 }
 
+[noinline]
 WeatherMediaAces fullResFogFallback(float3 ro, float3 rd, float tMax, bool allowShafts,
                                     bool silhouetteFast, uint2 jitterPixel) {
-    int quality = silhouetteFast ? 0 : clamp(int(worldPush.weatherFogExtra.x), 0, 2);
+    WorldPush push = ConstPtr<WorldPush>(pc.worldPushAddr)[0];
+    int quality = silhouetteFast ? 0 : clamp(int(push.weatherFogExtra.x), 0, 2);
     WeatherFogSample fog = mediaMarchFog(ro, rd, 0.0, tMax, allowShafts, quality, jitterPixel);
     float3 shafts = mediaGodRayShafts(ro, rd, 0.0, tMax, allowShafts, silhouetteFast ? 0 : -1,
             jitterPixel);

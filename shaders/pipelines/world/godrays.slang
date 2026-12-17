@@ -41,7 +41,7 @@ public float3 weatherGodRayShaftsImplAt<T : IWeatherShadowTracer>(
     }
     int quality = qualityOverride >= 0 ? clamp(qualityOverride, 0, 2)
             : clamp(int(push.weatherGodRays.y), 0, 2);
-    int samples = quality == 0 ? 3 : (quality == 1 ? 5 : 8);
+    int samples = quality == 0 ? 2 : (quality == 1 ? 3 : 6);
     float span = end - start;
     // Concentrate strata near the camera on long outdoor spans using exact bin widths [t0, t1]
     // so foreground canopy/building shafts get finer sampling while preserving total span energy.
@@ -86,10 +86,15 @@ public float3 weatherGodRayShaftsImplAt<T : IWeatherShadowTracer>(
         float caveSigma;
         weatherFogSigmas(p, push, densityBase, baseY, falloff, densityScale,
                 surfaceSigma, caveSigma);
-        float sigma = surfaceSigma + caveSigma + ambientMistSigma(p, push);
+        float mistSigma = ambientMistSigma(p, push);
+        float sigma = surfaceSigma + caveSigma + mistSigma;
         if (sigma > 1.0e-7 && dt > 0.0) {
             float stepT = exp(-min(sigma * dt, 60.0));
-            float stepWeight = transmittance * (1.0 - stepT);
+            // Sheltered dust motes scatter Tyndall beams more visibly at side angles than outdoor
+            // haze; boost only the scattering weight of the cave-dust fraction without altering
+            // segment extinction.
+            float dustBoost = 1.0 + 0.85 * (caveSigma / sigma);
+            float stepWeight = transmittance * (1.0 - stepT) * dustBoost;
             if (shaftGainLuma * stepWeight > 1.0e-5) {
                 float2 rnd = float2(
                         weatherBlueNoiseJitter(jitterPixel, push.frameIndex, 0x91u + uint(i) * 13u),
