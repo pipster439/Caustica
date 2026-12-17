@@ -168,6 +168,7 @@ public final class VisualTestDriver {
             case "ambient-particles-ab" -> buildAmbientParticlesAb(client);
             case "connected-textures-ab" -> buildConnectedTexturesAb(client);
             case "visual-polish-accept" -> buildVisualPolishAccept(client);
+            case "round2-accept" -> buildRound2Accept(client);
             default -> {
             }
         }
@@ -536,6 +537,122 @@ public final class VisualTestDriver {
         step(client, 80, () -> {
             logState(client, "indoor-held-glowstone");
             capture(client, "indoor-held-glowstone");
+        });
+    }
+
+    private static void buildRound2Accept(Minecraft client) {
+        // 1 & 2. Enclosed oak cabin at night with offhand glowstone: still haze/black-level + fast spin disocclusion.
+        prepareOverworld(client, "18000");
+        command(client, "forceload add -32 -48 32 32");
+        command(client, "fill -6 119 -28 6 126 -16 oak_planks");
+        command(client, "fill -5 120 -27 5 125 -17 air");
+        command(client, "setblock -4 124 -18 minecraft:lantern");
+        command(client, "tp @s 0.5 120.0 -22.0 0 4");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:air");
+        command(client, "item replace entity @s weapon.offhand with minecraft:glowstone");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.set(
+                    CausticaConfig.Rt.Weather.CAVE_DUST_DENSITY.defaultValue());
+            CausticaConfig.Rt.Lights.DYNAMIC_LIGHTS.set(true);
+            CausticaConfig.Rt.Lights.HELD_ITEM_LIGHTING.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_ENABLED.set(true);
+            CausticaConfig.Rt.Lights.RESTIR_GI_ENABLED.set(true);
+        });
+        step(client, 100, () -> {
+            logState(client, "cabin-glowstone-still");
+            capture(client, "cabin-glowstone-still");
+        });
+        step(client, 20, () -> restirSpinYawPerTick = 12.0f);
+        step(client, 2, () -> {
+            logState(client, "cabin-spin-disocclusion");
+            capture(client, "cabin-spin-disocclusion");
+            restirSpinYawPerTick = 0.0f;
+        });
+
+        // 3. Flat stone wall lit by cyan soul_lantern + orange lantern + top glowstone (ReSTIR DI blotches & Mach bands).
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        command(client, "fill -16 119 -8 16 119 14 stone");
+        command(client, "fill -16 120 -8 16 132 14 air");
+        command(client, "fill -16 120 10 16 130 10 smooth_stone");
+        command(client, "setblock -4 121 9 minecraft:soul_lantern");
+        command(client, "setblock 4 121 9 minecraft:lantern");
+        command(client, "setblock 0 128 9 minecraft:glowstone");
+        command(client, "setblock -8 124 9 minecraft:glowstone");
+        command(client, "tp @s 0.5 122.0 1.5 0 -4");
+        step(client, 100, () -> {
+            logState(client, "stone-wall-restir-mix");
+            capture(client, "stone-wall-restir-mix");
+        });
+
+        // 4. Outdoor foggy sky elevation with low cloud deck and mid-distance cherry grove / LOD horizon.
+        command(client, "time set 3000");
+        command(client, "fill -24 119 -8 24 119 48 grass_block");
+        command(client, "fill -24 120 -8 24 134 20 air");
+        command(client, "fill -24 120 21 24 134 48 air");
+        command(client, "fill -12 120 26 -12 124 26 cherry_log");
+        command(client, "fill -14 124 24 -10 127 28 cherry_leaves");
+        command(client, "fill 12 120 30 12 124 30 cherry_log");
+        command(client, "fill 10 124 28 14 127 32 cherry_leaves");
+        command(client, "setblock -11 120 25 minecraft:lantern");
+        command(client, "setblock 11 120 29 minecraft:lantern");
+        command(client, "tp @s 0.5 120.5 0.5 0 -11");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.35f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0020f);
+            CausticaConfig.Rt.Weather.CLOUDS_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+        });
+        step(client, 100, () -> {
+            logState(client, "fog-horizon-band");
+            capture(client, "fog-horizon-band");
+        });
+
+        // 5. Heavy rain over flat ground (near vacuum, horizontal depth cutoff, streak quality).
+        command(client, "time set 11000");
+        command(client, "tp @s 0.5 120.5 0.5 0 16");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.MANUAL_THUNDER.set(0.0f);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0005f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(true);
+            CausticaConfig.Rt.Weather.RAIN_WETNESS.set(true);
+        });
+        step(client, 100, () -> {
+            logState(client, "rain-near-ground");
+            capture(client, "rain-near-ground");
+        });
+
+        // 6. Night snowfall with offhand glowstone looking up at snowy sky.
+        command(client, "time set 18000");
+        command(client, "fillbiome -24 110 -16 24 140 48 minecraft:snowy_plains");
+        command(client, "item replace entity @s weapon.offhand with minecraft:glowstone");
+        command(client, "tp @s 0.5 120.5 0.5 0 -8");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(1.0f);
+            CausticaConfig.Rt.Weather.SNOW_ENABLED.set(true);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0004f);
+        });
+        step(client, 100, () -> {
+            logState(client, "snow-night-glowstone");
+            capture(client, "snow-night-glowstone");
+        });
+
+        // 7. Held light first-person self-shadow check on enclosed stone floor/wall.
+        command(client, "fillbiome -24 110 -16 24 140 48 minecraft:plains");
+        command(client, "fill -6 119 -28 6 126 -16 smooth_stone");
+        command(client, "fill -5 120 -27 5 125 -17 air");
+        command(client, "item replace entity @s weapon.mainhand with minecraft:glowstone");
+        command(client, "item replace entity @s weapon.offhand with minecraft:air");
+        command(client, "tp @s 0.5 120.0 -22.0 0 65");
+        step(client, 10, () -> {
+            CausticaConfig.Rt.Weather.MANUAL_RAIN.set(0.0f);
+            CausticaConfig.Rt.Weather.REALISTIC_RAIN.set(false);
+            CausticaConfig.Rt.Weather.FOG_DENSITY.set(0.0001f);
+        });
+        step(client, 100, () -> {
+            logState(client, "held-self-shadow");
+            capture(client, "held-self-shadow");
         });
     }
 
